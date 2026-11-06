@@ -9,11 +9,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/hashicorp/terraform-plugin-framework/path"
-	"github.com/hashicorp/terraform-plugin-framework/resource"
-	"github.com/hashicorp/terraform-plugin-framework/tfsdk"
 	"github.com/hashicorp/terraform-plugin-framework/types"
-	"github.com/hashicorp/terraform-plugin-go/tftypes"
 	"github.com/tinkerbell-community/terraform-provider-capi/internal/capi"
 )
 
@@ -128,62 +124,6 @@ func TestParseImportID(t *testing.T) {
 		k, ns, name := parseImportID(id)
 		if k != want[0] || ns != want[1] || name != want[2] {
 			t.Errorf("%q → %q %q %q, want %v", id, k, ns, name, want)
-		}
-	}
-}
-
-func TestClusterResource_ImportState(t *testing.T) {
-	ctx := context.Background()
-	resp := &resource.SchemaResponse{}
-	NewClusterResource().Schema(ctx, resource.SchemaRequest{}, resp)
-	if resp.Diagnostics.HasError() {
-		t.Fatal(resp.Diagnostics)
-	}
-	r, ok := NewClusterResource().(*clusterResource)
-	if !ok {
-		t.Fatal("NewClusterResource must return a *clusterResource")
-	}
-	importInto := func(id string) (*resource.ImportStateResponse, tfsdk.State) {
-		st := tfsdk.State{
-			Schema: resp.Schema,
-			Raw:    tftypes.NewValue(resp.Schema.Type().TerraformType(ctx), nil),
-		}
-		out := &resource.ImportStateResponse{State: st}
-		r.ImportState(ctx, resource.ImportStateRequest{ID: id}, out)
-		return out, out.State
-	}
-
-	out, st := importInto("capi-system/prod")
-	if out.Diagnostics.HasError() {
-		t.Fatal(out.Diagnostics)
-	}
-	var name, id, namespace string
-	_ = st.GetAttribute(ctx, path.Root("name"), &name)
-	_ = st.GetAttribute(ctx, path.Root("id"), &id)
-	_ = st.GetAttribute(ctx, path.Root("namespace"), &namespace)
-	if name != "prod" || id != "prod" || namespace != "capi-system" {
-		t.Errorf("name %q id %q namespace %q", name, id, namespace)
-	}
-	var status statusModel
-	if d := st.GetAttribute(ctx, path.Root("status"), &status); d.HasError() {
-		t.Fatal(d)
-	}
-	if status.Phase.ValueString() != "ready" {
-		t.Errorf("an imported cluster is ready: %+v", status)
-	}
-
-	out, st = importInto("prod")
-	if out.Diagnostics.HasError() {
-		t.Fatal(out.Diagnostics)
-	}
-	_ = st.GetAttribute(ctx, path.Root("namespace"), &namespace)
-	if namespace != "default" {
-		t.Errorf("a bare name imports from the default namespace, got %q", namespace)
-	}
-
-	for _, bad := range []string{"ns/", "/tmp/kubeconfig:ns/prod"} {
-		if out, _ := importInto(bad); !out.Diagnostics.HasError() {
-			t.Errorf("%q is not a valid import ID", bad)
 		}
 	}
 }

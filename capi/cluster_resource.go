@@ -23,7 +23,6 @@ import (
 	"github.com/hashicorp/terraform-plugin-framework/resource"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/booldefault"
-	"github.com/hashicorp/terraform-plugin-framework/resource/schema/boolplanmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/dynamicplanmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/int64default"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/listdefault"
@@ -178,7 +177,7 @@ func (r *clusterResource) Schema(
 						MarkdownDescription: "Infrastructure provider name as clusterctl knows it (`tinkerbell`, `docker`). Changing it replaces the cluster.",
 						Required:            true,
 						PlanModifiers: []planmodifier.String{
-							stringplanmodifier.RequiresReplace(),
+							stringRequiresReplaceIfRecorded(),
 						},
 					},
 					"spec": schema.DynamicAttribute{
@@ -195,7 +194,7 @@ func (r *clusterResource) Schema(
 						MarkdownDescription: "Control-plane provider name (`talos`, `kubeadm`). Changing it replaces the cluster.",
 						Optional:            true,
 						PlanModifiers: []planmodifier.String{
-							stringplanmodifier.RequiresReplace(),
+							stringRequiresReplaceIfRecorded(),
 						},
 					},
 					"replicas": schema.Int64Attribute{
@@ -258,7 +257,7 @@ func (r *clusterResource) Schema(
 						Computed:            true,
 						Default:             booldefault.StaticBool(false),
 						PlanModifiers: []planmodifier.Bool{
-							boolplanmodifier.RequiresReplace(),
+							boolRequiresReplaceIfRecorded(),
 						},
 					},
 					"providers": schema.SingleNestedAttribute{
@@ -1100,7 +1099,11 @@ func (r *clusterResource) ModifyPlan(
 	if resp.Diagnostics.HasError() {
 		return
 	}
-	if plan.Class.IsNull() != state.Class.IsNull() && !plan.Class.IsUnknown() {
+	// Switching between class and direct mode replaces the cluster. A state
+	// that records neither (imported before import read the cluster) says
+	// nothing about the mode, so it is updated, not replaced.
+	stateHasMode := !state.Class.IsNull() || !state.Infrastructure.IsNull()
+	if stateHasMode && plan.Class.IsNull() != state.Class.IsNull() && !plan.Class.IsUnknown() {
 		resp.RequiresReplace = append(resp.RequiresReplace, path.Root("class"))
 	}
 	if status != nil && !status.Phase.IsNull() &&
@@ -1212,8 +1215,18 @@ func (r *clusterResource) Update(
 	resp.Diagnostics.Append(d...)
 	cp, d := loadCheckpoint(ctx, req.Private)
 	resp.Diagnostics.Append(d...)
+	imported, d := importPending(ctx, req.Private)
+	resp.Diagnostics.Append(d...)
 	if resp.Diagnostics.HasError() {
 		return
+	}
+	// The first update after an import applies nothing that would re-point
+	// the live Cluster at other objects.
+	if imported {
+		resp.Diagnostics.Append(r.verifyAdoption(ctx, &plan, &state, cp)...)
+		if resp.Diagnostics.HasError() {
+			return
+		}
 	}
 	r.run(ctx, &plan, &state, seedSecrets, cp, &resp.Diagnostics)
 	// Recorded whatever the outcome: a failed run's progress is what the
@@ -1221,6 +1234,9 @@ func (r *clusterResource) Update(
 	resp.Diagnostics.Append(saveCheckpoint(ctx, resp.Private, keptCheckpoint(cp))...)
 	if resp.Diagnostics.HasError() {
 		return
+	}
+	if imported {
+		resp.Diagnostics.Append(clearImportMarker(ctx, resp.Private)...)
 	}
 	if plan.ProviderSecrets.IsNull() || plan.ProviderSecrets.IsUnknown() {
 		plan.ProviderSecrets = state.ProviderSecrets
@@ -1674,65 +1690,6 @@ func (r *clusterResource) Delete(
 			fmt.Sprintf("Failed to delete cluster: %s", err),
 		)
 	}
-}
-
-// ImportState imports a cluster by `[namespace/]name` from the management
-// cluster the provider block names. A self-managed cluster is imported the
-// same way through its own kubeconfig in the provider block; later reads
-// derive the connection once `provider_secrets` is known, so a cluster stood
-// up by other tooling is managed like any other.
-func (r *clusterResource) ImportState(
-	ctx context.Context,
-	req resource.ImportStateRequest,
-	resp *resource.ImportStateResponse,
-) {
-	importedID, d := importID(ctx, req, namespacedImportID)
-	resp.Diagnostics.Append(d...)
-	if resp.Diagnostics.HasError() {
-		return
-	}
-	id := strings.TrimSpace(importedID)
-	namespace, name := "default", id
-	if i := strings.LastIndex(id, "/"); i >= 0 {
-		namespace, name = strings.TrimSpace(id[:i]), strings.TrimSpace(id[i+1:])
-	}
-	if name == "" || strings.Contains(id, ":") {
-		resp.Diagnostics.AddError(
-			"Invalid import ID",
-			fmt.Sprintf("Expected [namespace/]name, got %q.", importedID),
-		)
-		return
-	}
-	if namespace == "" {
-		namespace = "default"
-	}
-	resp.Diagnostics.Append(resp.State.SetAttribute(ctx, path.Root("id"), name)...)
-	resp.Diagnostics.Append(resp.State.SetAttribute(ctx, path.Root("name"), name)...)
-	resp.Diagnostics.Append(resp.State.SetAttribute(ctx, path.Root("namespace"), namespace)...)
-	resp.Diagnostics.Append(
-		resp.State.SetAttribute(
-			ctx,
-			path.Root("status"),
-			types.ObjectValueMust(statusAttrTypes(), map[string]attr.Value{
-				"phase": types.StringValue(
-					string(capi.PhaseReady),
-				),
-				"error":             types.StringNull(),
-				"endpoint":          types.StringNull(),
-				"ca_certificate":    types.StringNull(),
-				"description":       types.StringNull(),
-				"bootstrap_cluster": types.StringNull(),
-				"conditions": types.ListNull(
-					types.ObjectType{AttrTypes: conditionAttrTypes()},
-				),
-			}),
-		)...)
-	resp.Diagnostics.Append(
-		setIdentity(
-			ctx,
-			resp.Identity,
-			namespacedIdentity(types.StringValue(namespace), types.StringValue(name)),
-		)...)
 }
 
 // --- connections ---

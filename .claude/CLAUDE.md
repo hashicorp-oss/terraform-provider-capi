@@ -231,9 +231,17 @@ manifests: `internal/capi/testdata/golden/` (`UPDATE_GOLDEN=1 go test
   power the Kairos node off; otherwise `DeleteCluster` (wait for the Cluster
   to vanish; self-managed = reverse pivot through a fresh kind cluster,
   `deleteSelfManaged`, resumable). Failures are errors, never warnings.
-- **Import**: `[namespace/]name` on the provider block's management cluster;
-  status phase `ready`. A self-managed cluster is imported through its own
-  kubeconfig in the provider block.
+- **Import** (`cluster_import.go`, `internal/capi/adopt.go`; spec
+  `2026-11-06-cluster-import-design.md`): `[namespace/]name` on the provider
+  block's management cluster. `ReadLiveCluster`/`Inputs` read the version,
+  network, class or providers, replicas and the control plane's template
+  (`machine_spec` when generator-named, else a ref) into the state Create
+  would store, so the canonical configuration plans no change; an unreadable
+  cluster fails the import. Private key `import` makes the first Update run
+  `CheckAdoption` (refuse to re-point refs) before applying. Provider and
+  `self_managed` replace only when state recorded a value. A cluster that
+  holds its own Cluster object imports as external with a warning
+  (self-managed import is not built yet).
 
 ### 3.6 State upgrades (`cluster_resource_upgrade.go`)
 

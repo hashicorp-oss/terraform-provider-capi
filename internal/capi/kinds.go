@@ -260,3 +260,35 @@ func storageVersion(crd apiextv1.CustomResourceDefinition) string {
 	}
 	return ""
 }
+
+// ProviderOf is the reverse of Resolve: the provider whose CRD defines the
+// group and kind, and the GVK to use for it (the version Resolve would
+// pick). A kind no installed provider CRD defines is ErrKindNotFound.
+func (c *KindCatalog) ProviderOf(
+	gk schema.GroupKind,
+) (ProviderKey, schema.GroupVersionKind, error) {
+	for _, crd := range c.crds {
+		if crd.Spec.Group != gk.Group || crd.Spec.Names.Kind != gk.Kind {
+			continue
+		}
+		key, ok := providerKeyFromLabel(crd.Labels[providerLabel])
+		if !ok {
+			return ProviderKey{}, schema.GroupVersionKind{}, fmt.Errorf(
+				"CRD %s has an unrecognised %s label %q",
+				crd.Name,
+				providerLabel,
+				crd.Labels[providerLabel],
+			)
+		}
+		ver, err := c.versionFor(crd)
+		if err != nil {
+			return ProviderKey{}, schema.GroupVersionKind{}, err
+		}
+		return key, gk.WithVersion(ver), nil
+	}
+	return ProviderKey{}, schema.GroupVersionKind{}, fmt.Errorf(
+		"%w: %s (no installed provider defines it)",
+		ErrKindNotFound,
+		gk,
+	)
+}

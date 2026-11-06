@@ -60,6 +60,7 @@ func TestIdentity_EveryResourceHasOne(t *testing.T) {
 // identity.
 func TestClusterResource_ImportByIdentity(t *testing.T) {
 	ctx := context.Background()
+	stubImportedCluster(t, talosTopology(), false)
 	server, err := providerserver.NewProtocol6WithError(New("test")())()
 	if err != nil {
 		t.Fatal(err)

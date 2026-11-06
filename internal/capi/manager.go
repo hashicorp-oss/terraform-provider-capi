@@ -278,16 +278,7 @@ func (m *Manager) CreateCluster(
 	// Step 3: Generate the cluster manifest from the installed provider CRDs
 	m.logger.Printf("Generating cluster manifest for %s", opts.Name)
 
-	manifest, err := m.generator.Generate(ctx, mgmtCluster, GenerateOptions{
-		ClusterName:       opts.Name,
-		Namespace:         namespace,
-		KubernetesVersion: opts.KubernetesVersion,
-		Providers:         opts.Providers,
-		Network:           opts.Network,
-		Infrastructure:    opts.Infrastructure,
-		ControlPlane:      opts.ControlPlane,
-		Class:             opts.Class,
-	})
+	manifest, err := m.generator.Generate(ctx, mgmtCluster, generateOptions(opts, namespace))
 	if err != nil {
 		return fail(fmt.Errorf("generating cluster manifest: %w", err))
 	}
@@ -1303,4 +1294,38 @@ func isRetryableMoveError(err error) bool {
 	}
 
 	return false
+}
+
+// generateOptions are the manifest generator's options for a create.
+func generateOptions(opts CreateClusterOptions, namespace string) GenerateOptions {
+	return GenerateOptions{
+		ClusterName:       opts.Name,
+		Namespace:         namespace,
+		KubernetesVersion: opts.KubernetesVersion,
+		Providers:         opts.Providers,
+		Network:           opts.Network,
+		Infrastructure:    opts.Infrastructure,
+		ControlPlane:      opts.ControlPlane,
+		Class:             opts.Class,
+	}
+}
+
+// RenderCluster renders the objects CreateCluster would apply for opts on
+// the management cluster opts.ManagementKubeconfig names, without applying
+// anything: what the first update after an import compares with the live
+// cluster (see CheckAdoption).
+func (m *Manager) RenderCluster(
+	ctx context.Context,
+	opts CreateClusterOptions,
+) ([]*unstructured.Unstructured, error) {
+	namespace := opts.Namespace
+	if namespace == "" {
+		namespace = "default"
+	}
+	mgmt := &Cluster{Name: "management", KubeconfigPath: opts.ManagementKubeconfig}
+	manifest, err := m.generator.Generate(ctx, mgmt, generateOptions(opts, namespace))
+	if err != nil {
+		return nil, fmt.Errorf("rendering cluster %s: %w", opts.Name, err)
+	}
+	return DecodeDocuments(manifest)
 }

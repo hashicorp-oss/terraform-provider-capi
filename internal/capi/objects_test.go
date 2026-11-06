@@ -29,6 +29,10 @@ var testKinds = map[schema.GroupVersionKind]string{
 	{Group: "cluster.x-k8s.io", Version: "v1beta2", Kind: "ClusterClass"}:                             "clusterclasses",
 	{Group: "controlplane.cluster.x-k8s.io", Version: "v1beta1", Kind: "TalosControlPlane"}:           "taloscontrolplanes",
 	{Group: "", Version: "v1", Kind: "Secret"}:                                                        "secrets",
+	{Group: "cluster.x-k8s.io", Version: "v1beta2", Kind: "Cluster"}:                                  "clusters",
+	{Group: "infrastructure.cluster.x-k8s.io", Version: "v1beta2", Kind: "DockerCluster"}:             "dockerclusters",
+	{Group: "infrastructure.cluster.x-k8s.io", Version: "v1beta2", Kind: "DockerMachineTemplate"}:     "dockermachinetemplates",
+	{Group: "controlplane.cluster.x-k8s.io", Version: "v1beta2", Kind: "KubeadmControlPlane"}:         "kubeadmcontrolplanes",
 }
 
 // newFakeObjectClient builds an ObjectClient on client-go's fake dynamic

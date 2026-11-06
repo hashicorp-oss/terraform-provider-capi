@@ -207,6 +207,7 @@ func TestClusterResource_ModifyPlan_DestroyNeedsTheBootstrapHost(t *testing.T) {
 	imported := &resource.ImportStateResponse{
 		State: tfsdk.State{Schema: schemaResp.Schema, Raw: tftypes.NewValue(typ, nil)},
 	}
+	stubImportedCluster(t, talosTopology(), false)
 	r.ImportState(ctx, resource.ImportStateRequest{ID: "tinkerbell/prod"}, imported)
 	st := imported.State
 	mgmt, _ := types.ObjectValue(managementAttrTypes(), map[string]attr.Value{
