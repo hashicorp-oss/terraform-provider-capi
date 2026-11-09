@@ -24,6 +24,7 @@ import (
 	"github.com/hashicorp/terraform-plugin-framework/types/basetypes"
 	"github.com/tinkerbell-community/terraform-provider-capi/capi/validators"
 	"github.com/tinkerbell-community/terraform-provider-capi/internal/capi"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	k8sschema "k8s.io/apimachinery/pkg/runtime/schema"
 )
@@ -580,7 +581,7 @@ func (r *machineDeploymentResource) Create(
 	}
 	ctx, cancel := context.WithTimeout(ctx, createTimeout)
 	defer cancel()
-	r.apply(ctx, &data, resp.Private, &resp.Diagnostics)
+	r.apply(ctx, &data, resp.Private, nil, &resp.Diagnostics)
 	if resp.Diagnostics.HasError() {
 		return
 	}
@@ -615,9 +616,28 @@ func (r *machineDeploymentResource) Update(
 	}
 	ctx, cancel := context.WithTimeout(ctx, updateTimeout)
 	defer cancel()
-	r.apply(ctx, &data, resp.Private, &resp.Diagnostics)
+	// The first update after an import takes the group's fields over from
+	// the manager that applied it before (import_takeover.go).
+	takeOver, d := takeOverAfterImport(ctx, req.Private)
+	resp.Diagnostics.Append(d...)
+	if takeOver != nil {
+		var state machineDeploymentResourceModel
+		resp.Diagnostics.Append(req.State.Get(ctx, &state)...)
+		if resp.Diagnostics.HasError() {
+			return
+		}
+		r.adoptImported(ctx, &state, req.Private, takeOver, &resp.Diagnostics)
+	}
 	if resp.Diagnostics.HasError() {
 		return
+	}
+	r.apply(ctx, &data, resp.Private, takeOver, &resp.Diagnostics)
+	if resp.Diagnostics.HasError() {
+		return
+	}
+	if takeOver != nil {
+		addTakeOverWarning(&resp.Diagnostics, takeOver.Summary())
+		resp.Diagnostics.Append(clearImportMarker(ctx, resp.Private)...)
 	}
 	resp.Diagnostics.Append(resp.State.Set(ctx, &data)...)
 	resp.Diagnostics.Append(
@@ -633,11 +653,13 @@ func (r *machineDeploymentResource) Update(
 }
 
 // apply renders and applies the group, waits for its rollout and fills the
-// computed attributes.
+// computed attributes. A takeOver report (the first update after an import)
+// applies in take-over mode.
 func (r *machineDeploymentResource) apply(
 	ctx context.Context,
 	data *machineDeploymentResourceModel,
 	private privateReadWriter,
+	takeOver *capi.TakeOverReport,
 	diags *diag.Diagnostics,
 ) {
 	client, cleanup, d := objectClientFor(ctx, data.Cluster)
@@ -645,6 +667,9 @@ func (r *machineDeploymentResource) apply(
 	diags.Append(d...)
 	if diags.HasError() {
 		return
+	}
+	if takeOver != nil {
+		client = client.WithTakeOver(takeOver)
 	}
 	facts, _, err := r.facts(
 		ctx,
@@ -1093,6 +1118,16 @@ func (r *machineDeploymentResource) Delete(
 	}
 	ctx, cancel := context.WithTimeout(ctx, deleteTimeout)
 	defer cancel()
+	// Deleting a group no update touched since its import: the old manager
+	// still owns the topology entry, and removing it would leave it there.
+	takeOver, d := takeOverAfterImport(ctx, req.Private)
+	resp.Diagnostics.Append(d...)
+	if takeOver != nil {
+		r.adoptImported(ctx, &data, req.Private, takeOver, &resp.Diagnostics)
+	}
+	if resp.Diagnostics.HasError() {
+		return
+	}
 	client, cleanup, d := objectClientFor(ctx, data.Cluster)
 	defer cleanup()
 	resp.Diagnostics.Append(d...)
@@ -1407,6 +1442,100 @@ func (r *machineDeploymentResource) ImportState(
 				data.Name,
 			),
 		)...)
+	resp.Diagnostics.Append(markImported(ctx, resp.Private)...)
+}
+
+// adoptImported re-applies the group as the import read it (state) in
+// take-over mode: what the update after it drops from the group is then
+// removed instead of staying with the manager that applied it before. A
+// cluster that is gone leaves nothing to adopt.
+func (r *machineDeploymentResource) adoptImported(
+	ctx context.Context,
+	state *machineDeploymentResourceModel,
+	private privateReader,
+	takeOver *capi.TakeOverReport,
+	diags *diag.Diagnostics,
+) {
+	client, cleanup, d := objectClientFor(ctx, state.Cluster)
+	defer cleanup()
+	diags.Append(d...)
+	if diags.HasError() {
+		return
+	}
+	facts, _, err := r.facts(
+		ctx,
+		client,
+		state.Namespace.ValueString(),
+		clusterRefName(ctx, state.Cluster),
+	)
+	if errors.Is(err, capi.ErrObjectNotFound) {
+		return
+	}
+	if err != nil {
+		diags.AddError("Reading cluster", err.Error())
+		return
+	}
+	in, d := r.inputs(ctx, state, facts)
+	diags.Append(d...)
+	rec, d := loadTemplateRecord(ctx, private)
+	diags.Append(d...)
+	if diags.HasError() {
+		return
+	}
+	if err := adoptNodeGroup(ctx, client.WithTakeOver(takeOver), in, rec.Current); err != nil {
+		diags.AddError("Taking over the imported node group", err.Error())
+	}
+}
+
+// adoptNodeGroup applies what the group in renders, without forcing: its
+// topology entry under the group's own manager, or its templates (under
+// their recorded names) and MachineDeployment.
+func adoptNodeGroup(
+	ctx context.Context,
+	client *capi.ObjectClient,
+	in nodeGroupInputs,
+	recorded map[string]capi.RecordedTemplate,
+) error {
+	if in.topologyMode() {
+		_, entry := renderTopologyEntry(in)
+		return reapplyImported(ctx, client.WithFieldManager(nodeGroupFieldManager(in.Name)), entry)
+	}
+	catalog, err := client.Catalog(ctx)
+	if err != nil {
+		return fmt.Errorf("reading management cluster: %w", err)
+	}
+	infra, boot, _, err := nodeGroupTemplates(catalog, &in, recorded)
+	if err != nil {
+		return fmt.Errorf("rendering the group's templates: %w", err)
+	}
+	for _, obj := range []*unstructured.Unstructured{&infra, &boot, renderMachineDeployment(in)} {
+		if err := reapplyImported(ctx, client, obj); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// reapplyImported applies an object as an import read it, without forcing:
+// a field another manager holds at a different value means the state no
+// longer describes the live object.
+func reapplyImported(
+	ctx context.Context,
+	client *capi.ObjectClient,
+	obj *unstructured.Unstructured,
+) error {
+	if _, err := client.Apply(ctx, obj, false); err != nil {
+		var status *apierrors.StatusError
+		if apierrors.IsConflict(err) && errors.As(err, &status) {
+			err = fmt.Errorf(
+				"it no longer matches the live object, where other field managers own the "+
+					"fields that differ; refresh the state or import it again: %s",
+				status.ErrStatus.Message,
+			)
+		}
+		return fmt.Errorf("re-applying the imported %s %s: %w", obj.GetKind(), obj.GetName(), err)
+	}
+	return nil
 }
 
 // UpgradeState takes a node group to version 2: a cluster reference, and

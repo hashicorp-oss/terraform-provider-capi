@@ -277,7 +277,7 @@ func (r *objectResource) Create(
 	}
 	ctx, cancel := context.WithTimeout(ctx, createTimeout)
 	defer cancel()
-	r.apply(ctx, &data, &resp.Diagnostics)
+	r.apply(ctx, &data, nil, &resp.Diagnostics)
 	if resp.Diagnostics.HasError() {
 		return
 	}
@@ -304,9 +304,20 @@ func (r *objectResource) Update(
 	}
 	ctx, cancel := context.WithTimeout(ctx, updateTimeout)
 	defer cancel()
-	r.apply(ctx, &data, &resp.Diagnostics)
+	// The first update after an import takes the fields it applies over
+	// from the managers that applied them before (import_takeover.go).
+	takeOver, d := takeOverAfterImport(ctx, req.Private)
+	resp.Diagnostics.Append(d...)
 	if resp.Diagnostics.HasError() {
 		return
+	}
+	r.apply(ctx, &data, takeOver, &resp.Diagnostics)
+	if resp.Diagnostics.HasError() {
+		return
+	}
+	if takeOver != nil {
+		addTakeOverWarning(&resp.Diagnostics, takeOver.Summary())
+		resp.Diagnostics.Append(clearImportMarker(ctx, resp.Private)...)
 	}
 	resp.Diagnostics.Append(resp.State.Set(ctx, &data)...)
 	resp.Diagnostics.Append(
@@ -317,6 +328,7 @@ func (r *objectResource) Update(
 func (r *objectResource) apply(
 	ctx context.Context,
 	data *objectResourceModel,
+	takeOver *capi.TakeOverReport,
 	diags *diag.Diagnostics,
 ) {
 	client, cleanup, d := objectClientFor(ctx, data.Cluster)
@@ -324,6 +336,10 @@ func (r *objectResource) apply(
 	diags.Append(d...)
 	if diags.HasError() {
 		return
+	}
+	// The first update after an import (import_takeover.go).
+	if takeOver != nil {
+		client = client.WithTakeOver(takeOver)
 	}
 	gvk, err := r.resolveGVK(ctx, client, data)
 	if err != nil {
@@ -542,6 +558,7 @@ func (r *objectResource) ImportState(
 	data := importedObjectModel(ref, kind, gvk, live)
 	resp.Diagnostics.Append(r.readInto(&data, live)...)
 	resp.Diagnostics.Append(resp.State.Set(ctx, &data)...)
+	resp.Diagnostics.Append(markImported(ctx, resp.Private)...)
 	resp.Diagnostics.Append(
 		setIdentity(ctx, resp.Identity, objectIdentity(data.Kind, data.Namespace, data.Name))...)
 }

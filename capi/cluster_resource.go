@@ -1325,7 +1325,7 @@ func (r *clusterResource) Create(
 		}
 	}
 	rec := &templateRecord{Current: map[string]capi.RecordedTemplate{}}
-	r.run(ctx, &data, nil, seedSecrets, cp, rec, &resp.Diagnostics)
+	r.run(ctx, &data, nil, seedSecrets, cp, rec, nil, &resp.Diagnostics)
 	resp.Diagnostics.Append(saveTemplateRecord(ctx, resp.Private, rec)...)
 	if resp.Diagnostics.HasError() {
 		return
@@ -1373,11 +1373,15 @@ func (r *clusterResource) Update(
 		return
 	}
 	// The first update after an import applies nothing that would re-point
-	// the live Cluster at other objects.
+	// the live Cluster at other objects, and takes the cluster's fields over
+	// from the managers that applied it before (import_takeover.go).
+	var takeOver *capi.TakeOverReport
 	if imported {
+		takeOver = &capi.TakeOverReport{}
 		rec, d := loadTemplateRecord(ctx, req.Private)
 		resp.Diagnostics.Append(d...)
-		resp.Diagnostics.Append(r.verifyAdoption(ctx, &plan, &state, cp, rec.Current)...)
+		resp.Diagnostics.Append(
+			r.adoptImported(ctx, &plan, &state, cp, rec.Current, takeOver)...)
 		if resp.Diagnostics.HasError() {
 			return
 		}
@@ -1390,7 +1394,7 @@ func (r *clusterResource) Update(
 	}
 	rec, d := loadTemplateRecord(ctx, req.Private)
 	resp.Diagnostics.Append(d...)
-	r.run(ctx, &plan, &state, seedSecrets, cp, rec, &resp.Diagnostics)
+	r.run(ctx, &plan, &state, seedSecrets, cp, rec, takeOver, &resp.Diagnostics)
 	resp.Diagnostics.Append(saveTemplateRecord(ctx, resp.Private, rec)...)
 	// Recorded whatever the outcome: a failed run's progress is what the
 	// next one resumes from.
@@ -1399,6 +1403,7 @@ func (r *clusterResource) Update(
 		return
 	}
 	if imported {
+		addTakeOverWarning(&resp.Diagnostics, takeOver.Summary())
 		resp.Diagnostics.Append(clearImportMarker(ctx, resp.Private)...)
 	}
 	if plan.ProviderSecrets.IsNull() || plan.ProviderSecrets.IsUnknown() {
@@ -1421,12 +1426,14 @@ func (r *clusterResource) run(
 	seedSecrets map[string]string,
 	cp *capi.Checkpoint,
 	rec *templateRecord,
+	takeOver *capi.TakeOverReport,
 	diags *diag.Diagnostics,
 ) {
 	opts, d := buildCreateOptions(ctx, data)
 	diags.Append(d...)
 	if opts != nil {
 		opts.Recorded = rec.Current
+		opts.TakeOver = takeOver
 	}
 	if diags.HasError() {
 		return

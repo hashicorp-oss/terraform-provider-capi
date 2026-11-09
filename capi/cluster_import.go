@@ -157,8 +157,7 @@ func (r *clusterResource) ImportState(
 		return
 	}
 	resp.Diagnostics.Append(resp.State.Set(ctx, &data)...)
-	resp.Diagnostics.Append(
-		savePrivateJSON(ctx, resp.Private, privateKeyImport, importMarker{Version: 1})...)
+	resp.Diagnostics.Append(markImported(ctx, resp.Private)...)
 	if self {
 		resp.Diagnostics.AddWarning(
 			"Cluster manages itself",
@@ -351,14 +350,17 @@ func clearImportMarker(ctx context.Context, w privateWriter) diag.Diagnostics {
 	return w.SetKey(ctx, privateKeyImport, nil)
 }
 
-// verifyAdoption is the first update after an import: render what the
-// update would apply and refuse when it would re-point the live Cluster at
-// other objects, before anything is applied.
-func (r *clusterResource) verifyAdoption(
+// adoptImported is the first update after an import, before anything else
+// is applied: render what the update would apply and refuse when it would
+// re-point the live Cluster at other objects; then re-apply the cluster as
+// the import read it (state) and take its fields over from the managers
+// that applied it before, so what the update drops is removed.
+func (r *clusterResource) adoptImported(
 	ctx context.Context,
 	plan, state *clusterResourceModel,
 	cp *capi.Checkpoint,
 	recorded map[string]capi.RecordedTemplate,
+	takeOver *capi.TakeOverReport,
 ) diag.Diagnostics {
 	var diags diag.Diagnostics
 	kubeconfig, cleanup, err := r.managementKubeconfig(ctx, state, cp)
@@ -400,6 +402,18 @@ func (r *clusterResource) verifyAdoption(
 				"(control_plane.infrastructure for the control plane's machine template, class for a topology cluster), "+
 				"or stop managing the cluster with `terraform state rm`.",
 		)
+		return diags
+	}
+	imported, d := buildCreateOptions(ctx, state)
+	diags.Append(d...)
+	if diags.HasError() {
+		return diags
+	}
+	imported.Recorded = recorded
+	imported.ManagementKubeconfig = kubeconfig
+	imported.TakeOver = takeOver
+	if err := r.manager.AdoptCluster(ctx, *imported); err != nil {
+		diags.AddError("Taking over the imported cluster", err.Error())
 	}
 	return diags
 }

@@ -27,7 +27,9 @@ import (
 	apiextv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	k8sschema "k8s.io/apimachinery/pkg/runtime/schema"
+	k8stypes "k8s.io/apimachinery/pkg/types"
 	utilyaml "k8s.io/apimachinery/pkg/util/yaml"
+	k8stesting "k8s.io/client-go/testing"
 )
 
 // stubImportedCluster makes imports read in instead of a live cluster.
@@ -538,14 +540,22 @@ current-context: m
 `
 
 // The first update after an import renders the configuration and refuses
-// to apply it when it would re-point the live Cluster at other objects.
-func TestClusterResource_VerifyAdoption(t *testing.T) {
+// to apply it when it would re-point the live Cluster at other objects;
+// otherwise it re-applies the imported cluster, without forcing, to take
+// its fields over.
+func TestClusterResource_AdoptImported(t *testing.T) {
 	ctx := context.Background()
 	gen := capi.NewManifestGenerator(
 		fixtureKinds{fixtureCatalog(t, "core.yaml", "docker-kubeadm.yaml")},
 	)
+	var client *capi.ObjectClient
 	r := &clusterResource{
-		manager: capi.NewManager(capi.WithManifestGenerator(gen)),
+		manager: capi.NewManager(
+			capi.WithManifestGenerator(gen),
+			capi.WithObjectClients(func(*capi.Cluster) (*capi.ObjectClient, error) {
+				return client, nil
+			}),
+		),
 	}
 	ref := map[string]string{
 		"api_group":   "infrastructure.cluster.x-k8s.io",
@@ -588,6 +598,11 @@ func TestClusterResource_VerifyAdoption(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	var kinds []k8sschema.GroupVersionKind
+	for _, o := range rendered {
+		kinds = append(kinds, o.GroupVersionKind())
+	}
+	client, fake := fakeObjectClient(t, kinds...)
 	live := &capi.LiveCluster{}
 	for _, o := range rendered {
 		switch o.GetKind() {
@@ -601,8 +616,36 @@ func TestClusterResource_VerifyAdoption(t *testing.T) {
 	liveClusterFor = func(context.Context, string, string, string) (*capi.LiveCluster, error) { return live, nil }
 	t.Cleanup(func() { liveClusterFor = prev })
 
-	if d := r.verifyAdoption(ctx, &plan, &state, &capi.Checkpoint{}, nil); d.HasError() {
+	if d := r.adoptImported(
+		ctx,
+		&plan,
+		&state,
+		&capi.Checkpoint{},
+		nil,
+		&capi.TakeOverReport{},
+	); d.HasError() {
 		t.Fatalf("matching cluster refused: %v", d)
+	}
+	var applied []string
+	for _, a := range fake.Actions() {
+		pa, ok := a.(k8stesting.PatchActionImpl)
+		if !ok || pa.GetPatchType() != k8stypes.ApplyPatchType {
+			continue
+		}
+		if pa.PatchOptions.Force == nil || *pa.PatchOptions.Force {
+			t.Errorf(
+				"%s re-applied with force: an imported state that no longer matches must conflict",
+				pa.GetName(),
+			)
+		}
+		applied = append(applied, pa.GetName())
+	}
+	if len(applied) != len(rendered) {
+		t.Errorf(
+			"re-applied %v, want every object of the imported cluster (%d)",
+			applied,
+			len(rendered),
+		)
 	}
 
 	// ...until other tooling named its control plane differently.
@@ -613,7 +656,7 @@ func TestClusterResource_VerifyAdoption(t *testing.T) {
 		"controlPlaneRef",
 		"name",
 	)
-	d = r.verifyAdoption(ctx, &plan, &state, &capi.Checkpoint{}, nil)
+	d = r.adoptImported(ctx, &plan, &state, &capi.Checkpoint{}, nil, &capi.TakeOverReport{})
 	if !d.HasError() {
 		t.Fatal("a Cluster with another control plane was accepted")
 	}
