@@ -12,6 +12,7 @@ import (
 	"github.com/hashicorp/terraform-plugin-framework/diag"
 	"github.com/hashicorp/terraform-plugin-framework/types"
 	"github.com/hashicorp/terraform-plugin-framework/types/basetypes"
+	"github.com/tinkerbell-community/terraform-provider-capi/internal/capi"
 )
 
 // externalConnection opens the existing management cluster `management`
@@ -176,4 +177,41 @@ func sameManagementConnection(ctx context.Context, state, plan *clusterResourceM
 		s.Kubeconfig.Equal(p.Kubeconfig) &&
 		s.Kubernetes.Equal(p.Kubernetes) &&
 		s.Cluster.Equal(p.Cluster)
+}
+
+// previousManagementManifests is what the last run applied to the
+// management cluster before the cluster objects: the state's inventory, as
+// rendered once the cluster has pivoted when it has, and its
+// manifests.management. Nil on create.
+func previousManagementManifests(
+	ctx context.Context,
+	state *clusterResourceModel,
+	pivoted bool,
+) ([][]byte, diag.Diagnostics) {
+	if state == nil {
+		return nil, nil
+	}
+	opts, d := buildCreateOptions(ctx, state)
+	var diags diag.Diagnostics
+	if d.HasError() || opts == nil {
+		// Not pruning is safer than failing the apply over the old state.
+		diags.AddWarning(
+			"Previous management manifests unavailable",
+			fmt.Sprintf(
+				"Nothing removed from manifests.management or inventory is deleted this run: %v",
+				d,
+			),
+		)
+		return nil, diags
+	}
+	var out [][]byte
+	inventory, err := capi.InventoryManifest(*opts, pivoted)
+	if err != nil {
+		diags.AddError("Rendering the previous inventory", err.Error())
+		return nil, diags
+	}
+	if inventory != nil {
+		out = append(out, inventory)
+	}
+	return append(out, opts.ManagementManifests...), diags
 }

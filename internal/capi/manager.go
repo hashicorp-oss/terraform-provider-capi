@@ -51,6 +51,7 @@ type Manager struct {
 	addons        AddonInstaller
 	quiescer      Quiescer
 	secrets       SecretReader
+	objects       func(*Cluster) (*ObjectClient, error)
 	logger        *log.Logger
 }
 
@@ -139,7 +140,10 @@ func NewManager(opts ...ManagerOption) *Manager {
 		infoRetriever: infoRetriever,
 		describer:     infoRetriever,
 		quiescer:      NewTinkerbellQuiescer(),
-		logger:        log.New(os.Stderr, "[capi] ", log.LstdFlags),
+		objects: func(c *Cluster) (*ObjectClient, error) {
+			return NewObjectClient(c, DefaultFieldManager)
+		},
+		logger: log.New(os.Stderr, "[capi] ", log.LstdFlags),
 	}
 
 	for _, opt := range opts {
@@ -299,6 +303,29 @@ func (m *Manager) CreateCluster(
 		}
 		if err := m.applier.Apply(ctx, mgmtCluster, pre); err != nil {
 			return fail(fmt.Errorf("applying pre-template manifest %d: %w", i, err))
+		}
+	}
+	// What the last run applied and this one no longer lists goes. On a
+	// cluster that manages itself the inventory is compared as it stands
+	// after the pivot, bootstrap machine included.
+	if len(opts.PreviousManagementManifests) > 0 {
+		current := opts.ManagementManifests
+		if inventory, err := inventoryManifest(
+			opts,
+			namespace,
+			opts.ManagementKubeconfig != "",
+		); err != nil {
+			return fail(fmt.Errorf("rendering inventory: %w", err))
+		} else if inventory != nil {
+			current = append([][]byte{inventory}, current...)
+		}
+		if err := m.pruneManagementObjects(
+			ctx,
+			mgmtCluster,
+			opts.PreviousManagementManifests,
+			current,
+		); err != nil {
+			return fail(fmt.Errorf("pruning management manifests: %w", err))
 		}
 	}
 
@@ -712,6 +739,9 @@ func (m *Manager) DeleteCluster(ctx context.Context, opts DeleteClusterOptions) 
 			waitOpts,
 		); err != nil {
 			return err
+		}
+		if err := m.deleteManifestObjects(ctx, mgmtCluster, opts.ManagementManifests); err != nil {
+			return fmt.Errorf("deleting management manifests: %w", err)
 		}
 		if !opts.UninstallSet.Empty() {
 			m.logger.Printf(

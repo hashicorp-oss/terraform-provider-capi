@@ -218,6 +218,11 @@ type CreateClusterOptions struct {
 	// SkipInit skips running clusterctl init.
 	SkipInit bool
 
+	// PreviousManagementManifests are what the last run applied before the
+	// cluster objects (its inventory rendering and ManagementManifests):
+	// objects no longer listed are deleted. Empty on create.
+	PreviousManagementManifests [][]byte
+
 	// InitNoDefaults asks clusterctl init for no default bootstrap or
 	// control-plane provider (the "-" provider), so a cluster on an existing
 	// management cluster installs exactly the providers it lists.
@@ -751,6 +756,11 @@ type DeleteClusterOptions struct {
 	// Wait bounds the wait for the Cluster object to disappear after it is
 	// deleted. Zero uses DefaultWaitOptions.
 	Wait WaitOptions
+
+	// ManagementManifests are deleted from an external management cluster,
+	// last first, once the cluster is gone (its inventory rendering and
+	// manifests.management).
+	ManagementManifests [][]byte
 
 	// UninstallSet lists the providers to remove from an external
 	// management cluster (clusterctl delete, keeping CRDs and namespaces)

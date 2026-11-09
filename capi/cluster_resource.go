@@ -440,7 +440,7 @@ func (r *clusterResource) Schema(
 				Optional:            true,
 				Attributes: map[string]schema.Attribute{
 					"management": schema.ListAttribute{
-						MarkdownDescription: "Multi-document YAML strings applied to the management cluster before the cluster objects: IPAM pools and their credentials, extra Secrets, anything the cluster objects reference. Applied with server-side apply on every create and update, and again on the workload cluster after a self-managed pivot. With a pivot this is also where the workload cluster's addons go, as CAAPH `HelmChartProxy` and `ClusterResourceSet` objects (the `helm` addon provider installs CAAPH): CAAPH brings them up on the workload cluster as soon as its control plane is initialized, and the pivot waits for them before management moves. On an external management cluster, prefer `capi_helm_chart_proxy` and `capi_cluster_resource_set`.",
+						MarkdownDescription: "Objects that live on the management cluster (Hardware, rufio Machines and their BMC Secrets, IP pools, HelmChartProxies, ClusterResourceSets, any CR), as YAML or JSON documents (several per element allowed). Applied before the cluster objects, carried to the cluster itself by a self-managed pivot, and owned for the cluster's life: an edited object is re-applied, a removed one deleted from whichever cluster manages this one, and on an existing management cluster all of them are deleted after the cluster on destroy.",
 						ElementType:         types.StringType,
 						Optional:            true,
 					},
@@ -1367,6 +1367,15 @@ func (r *clusterResource) run(
 		return
 	}
 	opts.ProviderSecrets = seedSecrets
+	if state != nil {
+		previous, d := previousManagementManifests(
+			ctx,
+			state,
+			pivotComplete(extractStatus(ctx, state)) || cp.Done(capi.StepMoved),
+		)
+		diags.Append(d...)
+		opts.PreviousManagementManifests = previous
+	}
 
 	mgmt, _ := extractManagement(ctx, data)
 	selfManaged := mgmt != nil && mgmt.SelfManaged.ValueBool()
@@ -1709,6 +1718,9 @@ func (r *clusterResource) Delete(
 	deleteOpts.Spec = *spec
 	deleteOpts.Wait = spec.Wait
 	if !selfManaged {
+		manifests, d := previousManagementManifests(ctx, &data, true)
+		resp.Diagnostics.Append(d...)
+		deleteOpts.ManagementManifests = manifests
 		adopted, d := loadAdoptedProviders(ctx, req.Private)
 		resp.Diagnostics.Append(d...)
 		set, d := uninstallSet(ctx, &data, adopted)

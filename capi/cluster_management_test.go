@@ -355,3 +355,31 @@ func TestClusterResource_ImportState_ConnectionSuffix(t *testing.T) {
 		t.Error("config_path must be absolute")
 	}
 }
+
+func TestPreviousManagementManifests(t *testing.T) {
+	ctx := context.Background()
+	if got, d := previousManagementManifests(ctx, nil, false); d.HasError() || got != nil {
+		t.Fatalf("create: %v %v", got, d)
+	}
+	state := externalModel(t, ctx, "admin@talos")
+	list, d := types.ListValueFrom(ctx, types.StringType, []string{
+		"apiVersion: v1\nkind: ConfigMap\nmetadata: {name: a}\n",
+		"",
+		"apiVersion: v1\nkind: ConfigMap\nmetadata: {name: b}\n",
+	})
+	if d.HasError() {
+		t.Fatal(d)
+	}
+	state.Manifests = mustObject(t, ctx, manifestsAttrTypes(), manifestsModel{Management: list})
+	got, d := previousManagementManifests(ctx, state, false)
+	if d.HasError() {
+		t.Fatal(d)
+	}
+	ids, err := capi.ManifestIdentities(got)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(ids) != 2 || ids[0].Name != "a" || ids[1].Name != "b" {
+		t.Errorf("previous = %+v, want a and b", ids)
+	}
+}
