@@ -63,23 +63,25 @@ users:
   user: {token: tb}
 `
 
-func TestProviderConnect(t *testing.T) {
+func TestConnectKubernetes(t *testing.T) {
 	ctx := context.Background()
-	t.Setenv("KUBE_CONFIG_PATH", "")
-	t.Setenv("KUBE_CONFIG_PATHS", "")
+	nullBlock := types.ObjectNull(kubernetesConfigAttrTypes())
 
-	// Nothing configured: no connection, and a clear error.
-	m := capiProviderModel{
-		Kubeconfig: types.StringNull(),
-		Kubernetes: types.ObjectNull(kubernetesConfigAttrTypes()),
-	}
-	if _, err := m.connect(ctx); !errors.Is(err, errNoManagementConnection) {
+	// Nothing configured: no connection, and the environment is never read.
+	t.Setenv("KUBE_CONFIG_PATH", filepath.Join(t.TempDir(), "ignored"))
+	if _, err := connectKubernetes(
+		ctx,
+		types.StringNull(),
+		nullBlock,
+	); !errors.Is(
+		err,
+		errNoKubernetesConnection,
+	) {
 		t.Fatalf("err = %v", err)
 	}
 
 	// Kubeconfig content is written to a private file.
-	m.Kubeconfig = types.StringValue(twoContextKubeconfig)
-	conn, err := m.connect(ctx)
+	conn, err := connectKubernetes(ctx, types.StringValue(twoContextKubeconfig), nullBlock)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -101,8 +103,7 @@ func TestProviderConnect(t *testing.T) {
 	k := nullKubernetesBlock()
 	k.ConfigPath = types.StringValue(path)
 	k.ConfigContext = types.StringValue("b")
-	m = capiProviderModel{Kubeconfig: types.StringNull(), Kubernetes: kubernetesBlock(t, ctx, k)}
-	conn, err = m.connect(ctx)
+	conn, err = connectKubernetes(ctx, types.StringNull(), kubernetesBlock(t, ctx, k))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -120,8 +121,7 @@ func TestProviderConnect(t *testing.T) {
 	k.ClusterCACertificate = types.StringValue(
 		"-----BEGIN CERTIFICATE-----\nx\n-----END CERTIFICATE-----\n",
 	)
-	m = capiProviderModel{Kubeconfig: types.StringNull(), Kubernetes: kubernetesBlock(t, ctx, k)}
-	conn, err = m.connect(ctx)
+	conn, err = connectKubernetes(ctx, types.StringNull(), kubernetesBlock(t, ctx, k))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -130,37 +130,5 @@ func TestProviderConnect(t *testing.T) {
 		len(c.CertificateAuthorityData) == 0 ||
 		cfg.AuthInfos["management"].Token != "secret" {
 		t.Errorf("host connection: %+v", cfg)
-	}
-
-	// The environment is the last resort.
-	t.Setenv("KUBE_CONFIG_PATH", path)
-	m = capiProviderModel{
-		Kubeconfig: types.StringNull(),
-		Kubernetes: types.ObjectNull(kubernetesConfigAttrTypes()),
-	}
-	if conn, err = m.connect(ctx); err != nil || conn.KubeconfigPath == "" {
-		t.Errorf("env: %v %v", conn, err)
-	}
-}
-
-func TestProviderData_ManagementIsBuiltOnce(t *testing.T) {
-	ctx := context.Background()
-	pd := &providerData{
-		model: capiProviderModel{
-			Kubeconfig: types.StringValue(twoContextKubeconfig),
-			Kubernetes: types.ObjectNull(kubernetesConfigAttrTypes()),
-		},
-	}
-	a, err := pd.management(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	b, _ := pd.management(ctx)
-	if a != b {
-		t.Error("the connection is built once")
-	}
-	var nilPD *providerData
-	if _, d := nilPD.managementOrDiag(ctx); !d.HasError() {
-		t.Error("an unconfigured provider is an error")
 	}
 }

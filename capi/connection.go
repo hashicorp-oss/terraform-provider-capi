@@ -10,10 +10,8 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"sync"
 
 	"github.com/hashicorp/terraform-plugin-framework/attr"
-	"github.com/hashicorp/terraform-plugin-framework/diag"
 	"github.com/hashicorp/terraform-plugin-framework/types"
 	"github.com/hashicorp/terraform-plugin-framework/types/basetypes"
 	"github.com/tinkerbell-community/terraform-provider-capi/internal/capi"
@@ -21,74 +19,42 @@ import (
 	clientcmdapi "k8s.io/client-go/tools/clientcmd/api"
 )
 
-// errNoManagementConnection is returned by providerData.management when the
-// provider block names no management cluster.
-var errNoManagementConnection = errors.New(
-	"the provider block configures no management cluster: set `kubeconfig` or the `kubernetes` block",
-)
+// providerData is what Configure hands every resource, data source,
+// ephemeral resource and action. The provider block names no cluster: each
+// resource reaches one through its cluster reference (or, for capi_cluster,
+// its management block), so there is nothing to share.
+type providerData struct{}
 
-// providerData is what every resource, data source and ephemeral resource
-// receives from Configure: the provider configuration and, built once on
-// first use, the connection to the management cluster it names. Building it
-// lazily keeps a `capi_cluster` that bootstraps its own management cluster
-// working with an empty provider block.
-type providerData struct {
-	model capiProviderModel
-
-	once sync.Once
-	conn *managementConnection
-	err  error
+// kubernetesConfigModel configures the Kubernetes client for the management cluster.
+type kubernetesConfigModel struct {
+	Host                  types.String `tfsdk:"host"`
+	Username              types.String `tfsdk:"username"`
+	Password              types.String `tfsdk:"password"`
+	Insecure              types.Bool   `tfsdk:"insecure"`
+	TLSServerName         types.String `tfsdk:"tls_server_name"`
+	ClientCertificate     types.String `tfsdk:"client_certificate"`
+	ClientKey             types.String `tfsdk:"client_key"`
+	ClusterCACertificate  types.String `tfsdk:"cluster_ca_certificate"`
+	ConfigPaths           types.List   `tfsdk:"config_paths"`
+	ConfigPath            types.String `tfsdk:"config_path"`
+	ConfigContext         types.String `tfsdk:"config_context"`
+	ConfigContextAuthInfo types.String `tfsdk:"config_context_auth_info"`
+	ConfigContextCluster  types.String `tfsdk:"config_context_cluster"`
+	Token                 types.String `tfsdk:"token"`
+	ProxyURL              types.String `tfsdk:"proxy_url"`
 }
 
-// managementConnection is the management cluster the provider block names,
-// as a kubeconfig file: clusterctl and the rest of the capi package take a
-// path, so content from the configuration (an ephemeral kubeconfig, say) is
-// written to a private file for the life of the process.
+// managementConnection is a cluster to talk to, as a kubeconfig file:
+// clusterctl and the rest of the capi package take a path, so a connection
+// from the configuration is written to a private file.
 type managementConnection struct {
 	KubeconfigPath string
 	Cluster        *capi.Cluster
 }
 
-// management returns the connection, building it on first use.
-func (p *providerData) management(ctx context.Context) (*managementConnection, error) {
-	p.once.Do(func() {
-		p.conn, p.err = p.model.connect(ctx)
-	})
-	return p.conn, p.err
-}
-
-// managementOrDiag is management with the error as a diagnostic.
-func (p *providerData) managementOrDiag(
-	ctx context.Context,
-) (*managementConnection, diag.Diagnostics) {
-	var diags diag.Diagnostics
-	if p == nil {
-		diags.AddError("Provider not configured", errNoManagementConnection.Error())
-		return nil, diags
-	}
-	conn, err := p.management(ctx)
-	if err != nil {
-		diags.AddError("Management cluster connection", err.Error())
-		return nil, diags
-	}
-	return conn, diags
-}
-
 // errNoKubernetesConnection is returned by connectKubernetes when neither
 // kubeconfig content nor a kubernetes block names a cluster.
 var errNoKubernetesConnection = errors.New("no kubeconfig content or kubernetes connection given")
-
-// connect materialises the provider block's management cluster as a
-// kubeconfig file. Precedence: `kubeconfig` content, then the `kubernetes`
-// block (a config path with optional context overrides, or a host with
-// credentials), then the KUBE_CONFIG_PATH environment.
-func (m capiProviderModel) connect(ctx context.Context) (*managementConnection, error) {
-	conn, err := connectKubernetesWith(ctx, m.Kubeconfig, m.Kubernetes, true)
-	if errors.Is(err, errNoKubernetesConnection) {
-		return nil, errNoManagementConnection
-	}
-	return conn, err
-}
 
 // connectKubernetes materialises a connection as a private kubeconfig file:
 // `kubeconfig` content, else the `kubernetes` block (a host with
@@ -98,17 +64,6 @@ func connectKubernetes(
 	ctx context.Context,
 	kubeconfig types.String,
 	kubernetes types.Object,
-) (*managementConnection, error) {
-	return connectKubernetesWith(ctx, kubeconfig, kubernetes, false)
-}
-
-// connectKubernetesWith is connectKubernetes, reading KUBE_CONFIG_PATH(S)
-// when environment is set and the block names no file.
-func connectKubernetesWith(
-	ctx context.Context,
-	kubeconfig types.String,
-	kubernetes types.Object,
-	environment bool,
 ) (*managementConnection, error) {
 	if !kubeconfig.IsNull() && !kubeconfig.IsUnknown() &&
 		strings.TrimSpace(kubeconfig.ValueString()) != "" {
@@ -168,7 +123,7 @@ func connectKubernetesWith(
 		return writeConnection(cfg)
 	}
 
-	// Only what the configuration or the environment names, never the
+	// Only what the configuration names, never the
 	// current user's default kubeconfig: a management cluster is chosen, not
 	// stumbled into.
 	rules := &clientcmd.ClientConfigLoadingRules{}
@@ -177,9 +132,6 @@ func connectKubernetesWith(
 		return nil, err
 	}
 	rules.ExplicitPath = explicit
-	if rules.ExplicitPath == "" && environment {
-		rules.ExplicitPath = os.Getenv("KUBE_CONFIG_PATH")
-	}
 	if !k.ConfigPaths.IsNull() && !k.ConfigPaths.IsUnknown() && len(k.ConfigPaths.Elements()) > 0 {
 		var paths []string
 		if d := k.ConfigPaths.ElementsAs(ctx, &paths, false); d.HasError() {
@@ -191,8 +143,6 @@ func connectKubernetesWith(
 			}
 		}
 		rules.Precedence = paths
-	} else if env := os.Getenv("KUBE_CONFIG_PATHS"); environment && env != "" && rules.ExplicitPath == "" {
-		rules.Precedence = filepath.SplitList(env)
 	}
 	if rules.ExplicitPath == "" && len(rules.Precedence) == 0 {
 		return nil, errNoKubernetesConnection

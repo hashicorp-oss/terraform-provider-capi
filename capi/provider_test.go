@@ -25,21 +25,16 @@ func testAccPreCheck(t *testing.T) {
 	// function.
 }
 
-func TestProviderSchema_ManagementConnection(t *testing.T) {
+func TestProviderSchema_NoConnection(t *testing.T) {
 	resp := &provider.SchemaResponse{}
 	New("test")().Schema(context.Background(), provider.SchemaRequest{}, resp)
 	if resp.Diagnostics.HasError() {
 		t.Fatal(resp.Diagnostics)
 	}
-	for _, name := range []string{"kubeconfig", "kubernetes"} {
-		if _, ok := resp.Schema.Attributes[name]; !ok {
-			t.Errorf("provider schema lacks %q", name)
-		}
-	}
-	if _, ok := resp.Schema.Attributes["endpoint"]; ok {
-		t.Error("the placeholder endpoint attribute is gone")
-	}
-	if !resp.Schema.Attributes["kubeconfig"].IsSensitive() {
-		t.Error("kubeconfig must be sensitive")
+	if n := len(resp.Schema.Attributes); n != 0 {
+		t.Errorf(
+			"provider schema has %d attributes, want none: every resource names its cluster",
+			n,
+		)
 	}
 }

@@ -1316,7 +1316,7 @@ func (r *clusterResource) Update(
 }
 
 // run is the create workflow and the update that follows it: against the
-// provider block's management cluster for an ordinary cluster; through a
+// management cluster `management` names for an ordinary cluster; through a
 // bootstrap cluster for a self-managed one that has not pivoted yet
 // (a fresh create, or one being resumed); against the cluster itself once
 // it has. state is nil on create.

@@ -188,7 +188,7 @@ func (r *machineHealthCheckResource) Schema(
 ) {
 	resp.Schema = schema.Schema{
 		Version:             1,
-		MarkdownDescription: "A MachineHealthCheck of a cluster on the management cluster the provider block names: which machines are watched (one of `machine_deployment`, `control_plane` or `selector`), what makes one unhealthy, and when remediation is allowed. The object's API version follows the installed core provider; the v1beta2 and legacy spec shapes render from the same configuration. Import with `namespace/name[@<context>]`.",
+		MarkdownDescription: "A MachineHealthCheck of a cluster, on its management cluster: which machines are watched (one of `machine_deployment`, `control_plane` or `selector`), what makes one unhealthy, and when remediation is allowed. The object's API version follows the installed core provider; the v1beta2 and legacy spec shapes render from the same configuration. Import with `namespace/name[@<context>]`.",
 		Attributes: map[string]schema.Attribute{
 			"id": schema.StringAttribute{
 				Computed:      true,
