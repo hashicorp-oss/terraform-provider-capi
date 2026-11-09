@@ -31,6 +31,7 @@ import (
 	"strings"
 	"time"
 
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/client-go/tools/clientcmd"
 )
@@ -304,12 +305,18 @@ func (m *Manager) CreateCluster(
 		if err := m.applier.Apply(ctx, mgmtCluster, pre); err != nil {
 			return fail(fmt.Errorf("applying pre-template manifest %d: %w", i, err))
 		}
+		if err := m.takeOverApplied(ctx, mgmtCluster, opts.TakeOver, pre); err != nil {
+			return fail(fmt.Errorf("pre-template manifest %d: %w", i, err))
+		}
 	}
 
 	// Step 4: Apply the manifest to the management cluster
 	m.logger.Printf("Applying cluster manifest for %s", opts.Name)
 	if err := m.applier.Apply(ctx, mgmtCluster, generated.Manifest); err != nil {
 		return fail(fmt.Errorf("applying cluster manifest: %w", err))
+	}
+	if err := m.takeOverApplied(ctx, mgmtCluster, opts.TakeOver, generated.Manifest); err != nil {
+		return fail(fmt.Errorf("cluster manifest: %w", err))
 	}
 	// What the last run applied and this one no longer lists goes, once
 	// the cluster objects that may have referred to it are applied. On a
@@ -1351,6 +1358,81 @@ func generateOptions(opts CreateClusterOptions, namespace string) GenerateOption
 		Variables:         opts.TopologyVariables,
 		Recorded:          opts.Recorded,
 	}
+}
+
+// takeOverApplied takes the fields of every object in manifest, as the
+// applier just applied them, over from other field managers (takeover.go).
+// A nil report is a run that is not the first after an import: nothing.
+func (m *Manager) takeOverApplied(
+	ctx context.Context,
+	cluster *Cluster,
+	report *TakeOverReport,
+	manifest []byte,
+) error {
+	if report == nil {
+		return nil
+	}
+	objs, err := DecodeDocuments(manifest)
+	if err != nil {
+		return err
+	}
+	client, err := m.objects(cluster)
+	if err != nil {
+		return fmt.Errorf("connecting to %s: %w", cluster.Name, err)
+	}
+	// The applier's manager: what it applied is what this one owns.
+	client = client.WithFieldManager(DefaultFieldManager).WithTakeOver(report)
+	for _, obj := range objs {
+		if _, err := client.TakeOver(
+			ctx,
+			obj.GroupVersionKind(),
+			obj.GetNamespace(),
+			obj.GetName(),
+		); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// AdoptCluster re-applies the cluster objects opts renders, which describe
+// the cluster as an import read it, under this provider's field manager
+// without forcing conflicts, and takes their fields over from the managers
+// that applied them before (opts.TakeOver). The first update after an import
+// runs it before applying the configuration: once this provider's manager
+// owns what was imported, a field or list item that update drops is
+// removed instead of staying with the old manager.
+func (m *Manager) AdoptCluster(ctx context.Context, opts CreateClusterOptions) error {
+	objs, err := m.RenderCluster(ctx, opts)
+	if err != nil {
+		return err
+	}
+	mgmt := &Cluster{Name: "management", KubeconfigPath: opts.ManagementKubeconfig}
+	client, err := m.objects(mgmt)
+	if err != nil {
+		return fmt.Errorf("connecting to the management cluster: %w", err)
+	}
+	client = client.WithFieldManager(DefaultFieldManager).WithTakeOver(opts.TakeOver)
+	for _, obj := range objs {
+		if _, err := client.Apply(ctx, obj, false); err != nil {
+			var status *apierrors.StatusError
+			if apierrors.IsConflict(err) && errors.As(err, &status) {
+				err = fmt.Errorf(
+					"it no longer matches the live object, where other field managers own the "+
+						"fields that differ; refresh the state or import the cluster again: %s",
+					status.ErrStatus.Message,
+				)
+			}
+			return fmt.Errorf(
+				"re-applying the imported %s %s/%s: %w",
+				obj.GetKind(),
+				obj.GetNamespace(),
+				obj.GetName(),
+				err,
+			)
+		}
+	}
+	return nil
 }
 
 // RenderCluster renders the objects CreateCluster would apply for opts on

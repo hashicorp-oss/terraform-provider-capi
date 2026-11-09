@@ -239,6 +239,12 @@ type CreateClusterOptions struct {
 	// objects no longer listed are deleted. Empty on create.
 	PreviousManagementManifests [][]byte
 
+	// TakeOver, set on the first update after an import, makes every
+	// management object the run applies take its fields over from the
+	// field managers that applied it before, and records what it took
+	// (see takeover.go).
+	TakeOver *TakeOverReport
+
 	// InitNoDefaults asks clusterctl init for no default bootstrap or
 	// control-plane provider (the "-" provider), so a cluster on an existing
 	// management cluster installs exactly the providers it lists.

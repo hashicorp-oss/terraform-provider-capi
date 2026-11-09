@@ -41,6 +41,9 @@ type ObjectClient struct {
 	mapper       meta.RESTMapper
 	resetMapper  func()
 	fieldManager string
+	// takeOver, when set, makes every apply take the fields it owns over
+	// from other field managers (WithTakeOver).
+	takeOver *TakeOverReport
 }
 
 // NewObjectClient connects to a cluster's API with client-go.
@@ -177,6 +180,14 @@ func (c *ObjectClient) Apply(
 			obj.GetName(),
 			err,
 		)
+	}
+	if c.takeOver != nil {
+		written, taken, err := c.takeOverLive(ctx, res, live)
+		if err != nil {
+			return nil, err
+		}
+		c.takeOver.add(gvk, obj.GetNamespace(), obj.GetName(), taken)
+		live = written
 	}
 	return live, nil
 }
