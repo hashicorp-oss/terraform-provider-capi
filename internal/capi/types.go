@@ -811,8 +811,10 @@ type Condition struct {
 // RecordedTemplate is a generated template's name and the hash of the spec
 // it was generated from.
 type RecordedTemplate struct {
-	Name string `json:"name"`
-	Hash string `json:"hash"`
+	Name       string `json:"name"`
+	Hash       string `json:"hash"`
+	APIVersion string `json:"api_version,omitempty"`
+	Kind       string `json:"kind,omitempty"`
 }
 
 // ClassSpec is the ClusterClass a cluster generates from its own specs:

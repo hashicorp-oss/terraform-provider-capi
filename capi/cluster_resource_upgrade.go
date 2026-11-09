@@ -387,6 +387,31 @@ func upgradeV5JSON(raw []byte) ([]byte, error) {
 	if err := json.Unmarshal(raw, &state); err != nil {
 		return nil, fmt.Errorf("decoding v5 state: %w", err)
 	}
+	if class, ok := state["class"]; ok && len(class) > 0 && string(class) != "null" {
+		var ref struct {
+			Name      string `json:"name"`
+			Namespace string `json:"namespace"`
+		}
+		_ = json.Unmarshal(class, &ref)
+		var name, namespace string
+		_ = json.Unmarshal(state["name"], &name)
+		_ = json.Unmarshal(state["namespace"], &namespace)
+		if ref.Namespace == "" {
+			ref.Namespace = namespace
+		}
+		return nil, fmt.Errorf(
+			"capi_cluster %s/%s uses ClusterClass %s/%s by reference; schema 6 generates the class from the cluster's own specs. "+
+				"Remove it from state and import it: terraform state rm <address> && terraform import <address> %s/%s@<context>",
+			namespace,
+			name,
+			ref.Namespace,
+			ref.Name,
+			namespace,
+			name,
+		)
+	}
+	state["class"] = nullJSON
+	state["variables"] = nullJSON
 	mgmt, err := rawObject(state["management"])
 	if err != nil {
 		return nil, fmt.Errorf("management: %w", err)

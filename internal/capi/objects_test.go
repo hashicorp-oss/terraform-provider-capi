@@ -324,3 +324,50 @@ func TestKindCatalog_ProvidersAndByKind(t *testing.T) {
 		t.Error("unknown label")
 	}
 }
+
+func TestCollectRetiredTemplates(t *testing.T) {
+	ctx := context.Background()
+	md := testObject(
+		gvkMD,
+		"md-0",
+		map[string]any{"template": map[string]any{"spec": map[string]any{
+			"infrastructureRef": map[string]any{
+				"apiGroup": "infrastructure.cluster.x-k8s.io",
+				"kind":     "TinkerbellMachineTemplate",
+				"name":     "worker-old",
+			},
+		}}},
+	)
+	client, fake := newFakeObjectClient(t, md)
+	catalog := NewKindCatalog(
+		loadTestCRDs(t, "core.yaml", "capt.yaml", "cacppt.yaml", "cabpt.yaml"),
+	)
+	retired := []RecordedTemplate{
+		{
+			Name:       "worker-old",
+			APIVersion: "infrastructure.cluster.x-k8s.io/v1beta1",
+			Kind:       "TinkerbellMachineTemplate",
+		},
+		{
+			Name:       "worker-older",
+			APIVersion: "infrastructure.cluster.x-k8s.io/v1beta1",
+			Kind:       "TinkerbellMachineTemplate",
+		},
+	}
+	kept, err := CollectRetiredTemplates(ctx, client, catalog, "capi", retired)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(kept) != 1 || kept[0].Name != "worker-old" {
+		t.Errorf("kept = %+v, want the referenced worker-old", kept)
+	}
+	var deleted []string
+	for _, a := range fake.Actions() {
+		if d, ok := a.(k8stesting.DeleteAction); ok {
+			deleted = append(deleted, d.GetName())
+		}
+	}
+	if len(deleted) != 1 || deleted[0] != "worker-older" {
+		t.Errorf("deleted = %v, want worker-older", deleted)
+	}
+}

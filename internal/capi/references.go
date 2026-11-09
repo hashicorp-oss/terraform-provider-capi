@@ -189,3 +189,34 @@ func (c *ObjectClient) ListTemplates(
 	}
 	return out, nil
 }
+
+// CollectRetiredTemplates deletes the retired templates nothing in the
+// namespace references any more and returns the ones still referenced
+// (a MachineSet mid-rollout, a ClusterClass), to try again later.
+func CollectRetiredTemplates(
+	ctx context.Context,
+	c *ObjectClient,
+	catalog *KindCatalog,
+	namespace string,
+	retired []RecordedTemplate,
+) ([]RecordedTemplate, error) {
+	if len(retired) == 0 {
+		return nil, nil
+	}
+	refs, err := TemplateReferences(ctx, c, catalog, namespace)
+	if err != nil {
+		return retired, err
+	}
+	var kept []RecordedTemplate
+	for _, t := range retired {
+		if len(refs.Referrers(t.Kind, t.Name)) > 0 {
+			kept = append(kept, t)
+			continue
+		}
+		gvk := schema.FromAPIVersionAndKind(t.APIVersion, t.Kind)
+		if err := c.Delete(ctx, gvk, namespace, t.Name); err != nil {
+			return append(kept, t), err
+		}
+	}
+	return kept, nil
+}

@@ -69,7 +69,8 @@ type clusterResourceModel struct {
 	Network        types.Object   `tfsdk:"network"`        // clusterNetworkModel
 	Infrastructure types.Object   `tfsdk:"infrastructure"` // infrastructureSpecModel
 	ControlPlane   types.Object   `tfsdk:"control_plane"`  // controlPlaneSpecModel
-	Class          types.Object   `tfsdk:"class"`          // classRefModel
+	Class          types.Object   `tfsdk:"class"`          // classModel
+	Variables      types.Dynamic  `tfsdk:"variables"`      // spec.topology.variables
 	Management     types.Object   `tfsdk:"management"`     // managementModel
 	Manifests      types.Object   `tfsdk:"manifests"`      // manifestsModel
 	Inventory      types.Object   `tfsdk:"inventory"`
@@ -838,20 +839,165 @@ func extractControlPlane(
 	return &spec, diags
 }
 
-// extractClass reads the class block, nil when unset.
-func extractClass(
+// classModel is the class block: the ClusterClass the cluster generates.
+type classModel struct {
+	Name      types.String  `tfsdk:"name"`
+	Variables types.Dynamic `tfsdk:"variables"`
+	Patches   types.Dynamic `tfsdk:"patches"`
+	Workers   types.Dynamic `tfsdk:"workers"`
+	Bootstrap types.Object  `tfsdk:"bootstrap"` // classBootstrapModel
+}
+
+// classBootstrapModel names the worker classes' bootstrap provider.
+type classBootstrapModel struct {
+	Provider types.String `tfsdk:"provider"`
+}
+
+func classAttrTypes() map[string]attr.Type {
+	return map[string]attr.Type{
+		"name":      types.StringType,
+		"variables": types.DynamicType,
+		"patches":   types.DynamicType,
+		"workers":   types.DynamicType,
+		"bootstrap": types.ObjectType{AttrTypes: classBootstrapAttrTypes()},
+	}
+}
+
+func classBootstrapAttrTypes() map[string]attr.Type {
+	return map[string]attr.Type{"provider": types.StringType}
+}
+
+// classWorkerKeys are the attributes of a class.workers entry.
+var classWorkerKeys = map[string]bool{
+	"machine_spec":   true,
+	"bootstrap_spec": true,
+	"failure_domain": true,
+	"labels":         true,
+	"annotations":    true,
+}
+
+// extractClassSpec reads the class block as the engine's ClassSpec; nil
+// without a class.
+func extractClassSpec(
 	ctx context.Context,
 	data *clusterResourceModel,
-) (*capi.ClassRef, diag.Diagnostics) {
+) (*capi.ClassSpec, diag.Diagnostics) {
 	if data.Class.IsNull() || data.Class.IsUnknown() {
 		return nil, nil
 	}
-	var ref classRefModel
-	diags := data.Class.As(ctx, &ref, basetypes.ObjectAsOptions{})
-	return &capi.ClassRef{
-		Name:      ref.Name.ValueString(),
-		Namespace: ref.Namespace.ValueString(),
-	}, diags
+	var m classModel
+	diags := data.Class.As(ctx, &m, basetypes.ObjectAsOptions{})
+	if diags.HasError() {
+		return nil, diags
+	}
+	spec := &capi.ClassSpec{Name: m.Name.ValueString()}
+	if !m.Bootstrap.IsNull() && !m.Bootstrap.IsUnknown() {
+		var b classBootstrapModel
+		diags.Append(m.Bootstrap.As(ctx, &b, basetypes.ObjectAsOptions{})...)
+		spec.BootstrapProvider = b.Provider.ValueString()
+	}
+	for _, f := range []struct {
+		d    types.Dynamic
+		into *[]any
+		name string
+	}{{m.Variables, &spec.Variables, "class.variables"}, {m.Patches, &spec.Patches, "class.patches"}} {
+		v, d := dynamicToGo(f.d, f.name)
+		diags.Append(d...)
+		if v == nil {
+			continue
+		}
+		list, ok := v.([]any)
+		if !ok {
+			diags.AddError("Invalid "+f.name, f.name+" must be a list, as CAPI defines it.")
+			continue
+		}
+		*f.into = list
+	}
+	workers, d := classWorkers(m.Workers)
+	diags.Append(d...)
+	spec.Workers = workers
+	return spec, diags
+}
+
+// classWorkers reads class.workers: an object keyed by worker class whose
+// values carry machine_spec and bootstrap_spec (required), failure_domain,
+// labels and annotations.
+func classWorkers(d types.Dynamic) (map[string]capi.WorkerClassSpec, diag.Diagnostics) {
+	v, diags := dynamicToGo(d, "class.workers")
+	if v == nil || diags.HasError() {
+		return nil, diags
+	}
+	byName, ok := v.(map[string]any)
+	if !ok {
+		diags.AddError(
+			"Invalid class.workers",
+			"class.workers must be an object keyed by worker class.",
+		)
+		return nil, diags
+	}
+	out := map[string]capi.WorkerClassSpec{}
+	for name, raw := range byName {
+		entry, ok := raw.(map[string]any)
+		_, hasMachine := entry["machine_spec"]
+		_, hasBootstrap := entry["bootstrap_spec"]
+		if !ok || !hasMachine || !hasBootstrap {
+			diags.AddError("Invalid class.workers", fmt.Sprintf(
+				"class.workers.%s: machine_spec and bootstrap_spec are required.", name))
+			continue
+		}
+		for k := range entry {
+			if !classWorkerKeys[k] {
+				diags.AddError("Invalid class.workers", fmt.Sprintf(
+					"class.workers.%s: unknown attribute %q (machine_spec, bootstrap_spec, failure_domain, labels, annotations).",
+					name,
+					k,
+				))
+			}
+		}
+		w := capi.WorkerClassSpec{}
+		w.MachineSpec, _ = entry["machine_spec"].(map[string]any)
+		w.BootstrapSpec, _ = entry["bootstrap_spec"].(map[string]any)
+		if w.MachineSpec == nil {
+			w.MachineSpec = map[string]any{}
+		}
+		if w.BootstrapSpec == nil {
+			w.BootstrapSpec = map[string]any{}
+		}
+		w.FailureDomain, _ = entry["failure_domain"].(string)
+		w.Labels = stringsOf(entry["labels"])
+		w.Annotations = stringsOf(entry["annotations"])
+		out[name] = w
+	}
+	return out, diags
+}
+
+// stringsOf reads an object of strings; nil otherwise.
+func stringsOf(v any) map[string]string {
+	m, ok := v.(map[string]any)
+	if !ok || len(m) == 0 {
+		return nil
+	}
+	out := make(map[string]string, len(m))
+	for k, x := range m {
+		if s, ok := x.(string); ok {
+			out[k] = s
+		}
+	}
+	return out
+}
+
+// extractTopologyVariables reads the top-level variables object.
+func extractTopologyVariables(data *clusterResourceModel) (map[string]any, diag.Diagnostics) {
+	v, diags := dynamicToGo(data.Variables, "variables")
+	if v == nil || diags.HasError() {
+		return nil, diags
+	}
+	m, ok := v.(map[string]any)
+	if !ok {
+		diags.AddError("Invalid variables", "variables must be an object keyed by variable name.")
+		return nil, diags
+	}
+	return m, diags
 }
 
 // extractNetwork returns the Cluster.spec network settings (zero when unset).
@@ -1228,9 +1374,12 @@ func buildCreateOptions(
 		diags.Append(d...)
 		opts.ControlPlane.Spec = spec
 	}
-	class, d := extractClass(ctx, data)
+	class, d := extractClassSpec(ctx, data)
 	diags.Append(d...)
-	opts.ClassRef = class
+	opts.Class = class
+	vars, d := extractTopologyVariables(data)
+	diags.Append(d...)
+	opts.TopologyVariables = vars
 
 	// Wait
 	wait, d := extractWait(ctx, data)

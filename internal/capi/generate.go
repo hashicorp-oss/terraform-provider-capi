@@ -303,7 +303,12 @@ func TemplateObject(
 		obj.SetLabels(map[string]string{clusterNameLabel: cluster})
 	}
 	obj.Object["spec"] = full
-	return obj, RecordedTemplate{Name: name, Hash: h}, nil
+	return obj, RecordedTemplate{
+		Name:       name,
+		Hash:       h,
+		APIVersion: gvk.GroupVersion().String(),
+		Kind:       gvk.Kind,
+	}, nil
 }
 
 // topologyOnClassRef generates a Cluster whose spec.topology refers to an

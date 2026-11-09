@@ -41,13 +41,3 @@ func templateRefOptional(desc string) schema.SingleNestedAttribute {
 	a.Required, a.Optional = false, true
 	return a
 }
-
-// classRefModel is the ref other resources take.
-type classRefModel struct {
-	Name      types.String `tfsdk:"name"`
-	Namespace types.String `tfsdk:"namespace"`
-}
-
-func classRefAttrTypes() map[string]attr.Type {
-	return map[string]attr.Type{"name": types.StringType, "namespace": types.StringType}
-}

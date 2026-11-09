@@ -218,18 +218,40 @@ func (r *clusterResource) Schema(
 				},
 			},
 			"class": schema.SingleNestedAttribute{
-				MarkdownDescription: "Topology mode: the ClusterClass the cluster instantiates, by name (exclusive with `infrastructure`). `kubernetes_version` is required. Switching between a class and a direct control plane replaces the cluster.",
+				MarkdownDescription: "Topology mode: the cluster generates its own ClusterClass and is a topology of it. The class's templates come from the same inputs as direct mode (`infrastructure.spec` is the infrastructure ClusterTemplate, `control_plane.spec` the ControlPlaneTemplate, `control_plane.machine_spec` its machine template) plus one worker class per `workers` entry. Templates are named `<cluster>[-<role>]-<8 hex of the spec>` (or keep the name an import recorded), so a spec change is a new template and a rollout, and old ones are deleted once nothing uses them. `kubernetes_version` is required. Switching between a class and direct mode, or renaming the class, replaces the cluster.",
 				Optional:            true,
 				Attributes: map[string]schema.Attribute{
 					"name": schema.StringAttribute{
-						MarkdownDescription: "ClusterClass name.",
-						Required:            true,
-					},
-					"namespace": schema.StringAttribute{
-						MarkdownDescription: "ClusterClass namespace, when not the cluster's.",
+						MarkdownDescription: "ClusterClass name. Default the cluster's name; set it to adopt a live class of another name.",
 						Optional:            true,
 					},
+					"variables": schema.DynamicAttribute{
+						MarkdownDescription: "`ClusterClass.spec.variables`, a list as CAPI defines it.",
+						Optional:            true,
+					},
+					"patches": schema.DynamicAttribute{
+						MarkdownDescription: "`ClusterClass.spec.patches`, a list as CAPI defines it.",
+						Optional:            true,
+					},
+					"workers": schema.DynamicAttribute{
+						MarkdownDescription: "Worker classes, an object keyed by class name: `{ <class> = { machine_spec = {...}, bootstrap_spec = {...}, failure_domain, labels, annotations } }`. `machine_spec` is the infrastructure MachineTemplate spec, `bootstrap_spec` the bootstrap ConfigTemplate spec. Node groups are `capi_machine_deployment` with `class = { name = \"<class>\" }`.",
+						Optional:            true,
+					},
+					"bootstrap": schema.SingleNestedAttribute{
+						MarkdownDescription: "The worker classes' bootstrap provider.",
+						Optional:            true,
+						Attributes: map[string]schema.Attribute{
+							"provider": schema.StringAttribute{
+								MarkdownDescription: "Bootstrap provider name. Default `control_plane.provider` (talos, kubeadm).",
+								Optional:            true,
+							},
+						},
+					},
 				},
+			},
+			"variables": schema.DynamicAttribute{
+				MarkdownDescription: "`Cluster.spec.topology.variables`, an object keyed by variable name. Requires `class`.",
+				Optional:            true,
 			},
 
 			"ref": clusterRefComputedAttribute(
@@ -992,72 +1014,7 @@ func (r *clusterResource) ValidateConfig(
 	if resp.Diagnostics.HasError() {
 		return
 	}
-	hasClass := !data.Class.IsNull()
-	if hasClass && !data.Infrastructure.IsNull() {
-		resp.Diagnostics.AddAttributeError(
-			path.Root("infrastructure"),
-			"Invalid cluster configuration",
-			"class and infrastructure are exclusive: a ClusterClass brings its own infrastructure template.",
-		)
-	}
-	if hasClass && data.KubernetesVersion.IsNull() {
-		resp.Diagnostics.AddAttributeError(
-			path.Root("kubernetes_version"),
-			"Invalid cluster configuration",
-			"kubernetes_version is required with a class (Cluster.spec.topology.version).",
-		)
-	}
-	if !hasClass && !data.Class.IsUnknown() && data.Infrastructure.IsNull() {
-		resp.Diagnostics.AddAttributeError(
-			path.Root("infrastructure"),
-			"Invalid cluster configuration",
-			"One of infrastructure (direct mode) or class (topology mode) is required.",
-		)
-	}
-	cp, d := extractControlPlane(ctx, &data)
-	resp.Diagnostics.Append(d...)
-	if cp != nil {
-		if hasClass {
-			if !cp.Provider.IsNull() || !cp.Infrastructure.IsNull() || !cp.MachineSpec.IsNull() ||
-				!cp.Spec.IsNull() {
-				resp.Diagnostics.AddAttributeError(
-					path.Root("control_plane"),
-					"Invalid cluster configuration",
-					"With a class, control_plane takes only replicas: the ClusterClass defines the control plane.",
-				)
-			}
-		} else if !data.Class.IsUnknown() {
-			if cp.Provider.IsNull() && !cp.Provider.IsUnknown() {
-				resp.Diagnostics.AddAttributeError(
-					path.Root("control_plane").AtName("provider"),
-					"Invalid cluster configuration",
-					"control_plane.provider is required without a class.",
-				)
-			}
-			if cp.Infrastructure.IsNull() && !cp.Infrastructure.IsUnknown() &&
-				cp.MachineSpec.IsNull() &&
-				!cp.MachineSpec.IsUnknown() {
-				resp.Diagnostics.AddAttributeError(
-					path.Root("control_plane").AtName("infrastructure"),
-					"Invalid cluster configuration",
-					"control_plane.infrastructure (a template ref) or control_plane.machine_spec is required without a class.",
-				)
-			}
-			if !cp.Infrastructure.IsNull() && !cp.MachineSpec.IsNull() {
-				resp.Diagnostics.AddAttributeError(
-					path.Root("control_plane").AtName("machine_spec"),
-					"Invalid cluster configuration",
-					"control_plane.infrastructure and control_plane.machine_spec are exclusive.",
-				)
-			}
-		}
-	} else if !hasClass && !data.Class.IsUnknown() && !data.ControlPlane.IsUnknown() {
-		resp.Diagnostics.AddAttributeError(
-			path.Root("control_plane"),
-			"Invalid cluster configuration",
-			"control_plane is required without a class.",
-		)
-	}
+	validateClusterShape(ctx, &data, &resp.Diagnostics)
 	mgmt, d := extractManagement(ctx, &data)
 	resp.Diagnostics.Append(d...)
 	validateManagementConnection(&data, mgmt, &resp.Diagnostics)
@@ -1068,6 +1025,85 @@ func (r *clusterResource) ValidateConfig(
 			"Invalid cluster configuration",
 			"management.bootstrap needs management.self_managed = true: a bootstrap cluster only exists to pivot from.",
 		)
+	}
+}
+
+// validateClusterShape checks the combinations of infrastructure,
+// control_plane, class and variables the schema cannot express.
+func validateClusterShape(
+	ctx context.Context,
+	data *clusterResourceModel,
+	diags *diag.Diagnostics,
+) {
+	invalid := func(p path.Path, msg string) {
+		diags.AddAttributeError(p, "Invalid cluster configuration", msg)
+	}
+	hasClass := !data.Class.IsNull() && !data.Class.IsUnknown()
+	if data.Class.IsNull() && !data.Variables.IsNull() {
+		invalid(path.Root("variables"), "variables sets spec.topology.variables and needs class.")
+	}
+	if !data.Class.IsUnknown() && data.Infrastructure.IsNull() {
+		invalid(
+			path.Root("infrastructure"),
+			"infrastructure is required: it names the infrastructure provider (and, with a class, the ClusterTemplate's spec).",
+		)
+	}
+	if hasClass && data.KubernetesVersion.IsNull() {
+		invalid(
+			path.Root("kubernetes_version"),
+			"kubernetes_version is required with a class (Cluster.spec.topology.version).",
+		)
+	}
+	if hasClass {
+		var m classModel
+		diags.Append(data.Class.As(ctx, &m, basetypes.ObjectAsOptions{})...)
+		if !m.Workers.IsUnknown() {
+			_, d := classWorkers(m.Workers)
+			diags.Append(d...)
+		}
+	}
+	cp, d := extractControlPlane(ctx, data)
+	diags.Append(d...)
+	if cp == nil {
+		if !data.Class.IsUnknown() && !data.ControlPlane.IsUnknown() {
+			invalid(path.Root("control_plane"), "control_plane is required.")
+		}
+		return
+	}
+	if cp.Provider.IsNull() && !cp.Provider.IsUnknown() {
+		invalid(
+			path.Root("control_plane").AtName("provider"),
+			"control_plane.provider is required.",
+		)
+	}
+	if hasClass {
+		if !cp.Infrastructure.IsNull() {
+			invalid(
+				path.Root("control_plane").AtName("infrastructure"),
+				"control_plane.infrastructure (a template ref) is for direct mode; with a class the control plane's machine template comes from control_plane.machine_spec.",
+			)
+		}
+		if cp.MachineSpec.IsNull() && !cp.MachineSpec.IsUnknown() {
+			invalid(
+				path.Root("control_plane").AtName("machine_spec"),
+				"control_plane.machine_spec is required with a class.",
+			)
+		}
+		return
+	}
+	if data.Class.IsUnknown() {
+		return
+	}
+	if cp.Infrastructure.IsNull() && !cp.Infrastructure.IsUnknown() &&
+		cp.MachineSpec.IsNull() && !cp.MachineSpec.IsUnknown() {
+		invalid(
+			path.Root("control_plane").AtName("infrastructure"),
+			"control_plane.infrastructure (a template ref) or control_plane.machine_spec is required without a class.",
+		)
+	}
+	if !cp.Infrastructure.IsNull() && !cp.MachineSpec.IsNull() {
+		invalid(path.Root("control_plane").AtName("machine_spec"),
+			"control_plane.infrastructure and control_plane.machine_spec are exclusive.")
 	}
 }
 
@@ -1185,6 +1221,10 @@ func (r *clusterResource) ModifyPlan(
 	if stateHasMode && plan.Class.IsNull() != state.Class.IsNull() && !plan.Class.IsUnknown() {
 		resp.RequiresReplace = append(resp.RequiresReplace, path.Root("class"))
 	}
+	if !state.Class.IsNull() && !plan.Class.IsNull() && !plan.Class.IsUnknown() &&
+		className(ctx, &state) != className(ctx, &plan) {
+		resp.RequiresReplace = append(resp.RequiresReplace, path.Root("class").AtName("name"))
+	}
 	resp.Diagnostics.Append(
 		resp.Plan.SetAttribute(ctx, path.Root("ref"), plannedRef(ctx, &state, &plan))...)
 	if pm, _ := extractManagement(ctx, &plan); pm != nil && !pm.SelfManaged.IsUnknown() &&
@@ -1270,7 +1310,9 @@ func (r *clusterResource) Create(
 			return
 		}
 	}
-	r.run(ctx, &data, nil, seedSecrets, cp, &resp.Diagnostics)
+	rec := &templateRecord{Current: map[string]capi.RecordedTemplate{}}
+	r.run(ctx, &data, nil, seedSecrets, cp, rec, &resp.Diagnostics)
+	resp.Diagnostics.Append(saveTemplateRecord(ctx, resp.Private, rec)...)
 	if resp.Diagnostics.HasError() {
 		return
 	}
@@ -1330,7 +1372,10 @@ func (r *clusterResource) Update(
 			return
 		}
 	}
-	r.run(ctx, &plan, &state, seedSecrets, cp, &resp.Diagnostics)
+	rec, d := loadTemplateRecord(ctx, req.Private)
+	resp.Diagnostics.Append(d...)
+	r.run(ctx, &plan, &state, seedSecrets, cp, rec, &resp.Diagnostics)
+	resp.Diagnostics.Append(saveTemplateRecord(ctx, resp.Private, rec)...)
 	// Recorded whatever the outcome: a failed run's progress is what the
 	// next one resumes from.
 	resp.Diagnostics.Append(saveCheckpoint(ctx, resp.Private, keptCheckpoint(cp))...)
@@ -1359,10 +1404,14 @@ func (r *clusterResource) run(
 	data, state *clusterResourceModel,
 	seedSecrets map[string]string,
 	cp *capi.Checkpoint,
+	rec *templateRecord,
 	diags *diag.Diagnostics,
 ) {
 	opts, d := buildCreateOptions(ctx, data)
 	diags.Append(d...)
+	if opts != nil {
+		opts.Recorded = rec.Current
+	}
 	if diags.HasError() {
 		return
 	}
@@ -1476,6 +1525,10 @@ func (r *clusterResource) run(
 		return
 	}
 	result, err := mgr.CreateCluster(ctx, *opts)
+	if err == nil && result != nil {
+		rec.apply(result.Templates)
+		rec.collect(ctx, opts.ManagementKubeconfig, data.Namespace.ValueString(), diags)
+	}
 	if opts.Checkpoint != nil {
 		stampBootstrap(cp, bootstrapKind)
 	}
@@ -2426,4 +2479,17 @@ func validateAddonsModel(
 			}
 		}
 	}
+}
+
+// className is the generated ClusterClass's name: class.name, or the
+// cluster's.
+func className(ctx context.Context, data *clusterResourceModel) string {
+	var m classModel
+	if d := data.Class.As(ctx, &m, basetypes.ObjectAsOptions{}); d.HasError() {
+		return ""
+	}
+	if n := m.Name.ValueString(); n != "" {
+		return n
+	}
+	return data.Name.ValueString()
 }

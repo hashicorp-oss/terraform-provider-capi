@@ -231,21 +231,22 @@ func TestUpgradeState_V4ToV5(t *testing.T) {
 	}
 }
 
-func TestUpgradeState_V4ToV5_ClusterClass(t *testing.T) {
+func TestUpgradeState_V4ClusterClassRefused(t *testing.T) {
 	ctx := context.Background()
 	raw := strings.Replace(v4State, `"cluster_class": false`, `"cluster_class": true`, 1)
-	out := upgradeFrom(t, ctx, 4, raw)
-	class, _ := extractClass(ctx, &out)
-	if class == nil || class.Name != "prod" || class.Namespace != "" {
-		t.Errorf("class = %+v (a generated ClusterClass carried the cluster's name)", class)
-	}
-	if !out.Infrastructure.IsNull() {
-		t.Error("a class cluster has no infrastructure block")
-	}
-	cp, _ := extractControlPlane(ctx, &out)
-	if cp == nil || cp.Replicas.ValueInt64() != 3 || !cp.Provider.IsNull() ||
-		!cp.MachineSpec.IsNull() {
-		t.Errorf("control_plane = %+v (only replicas survive with a class)", cp)
+	up := (&clusterResource{}).UpgradeState(ctx)[4]
+	resp := &resource.UpgradeStateResponse{}
+	up.StateUpgrader(
+		ctx,
+		resource.UpgradeStateRequest{RawState: &tfprotov6.RawState{JSON: []byte(raw)}},
+		resp,
+	)
+	if !resp.Diagnostics.HasError() ||
+		!strings.Contains(resp.Diagnostics.Errors()[0].Detail(), "state rm") {
+		t.Errorf(
+			"a v4 ClusterClass cluster upgrades to a class reference, which v6 refuses: %v",
+			resp.Diagnostics,
+		)
 	}
 }
 

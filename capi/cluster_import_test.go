@@ -228,7 +228,6 @@ func TestClusterResource_ImportThenPlan_TopologyIsNoOp(t *testing.T) {
 		setting{path.Root("namespace"), "tinkerbell"},
 		setting{path.Root("kubernetes_version"), "v1.37.0"},
 		setting{path.Root("class").AtName("name"), "talos"},
-		setting{path.Root("class").AtName("namespace"), "tinkerbell"},
 		setting{
 			path.Root("network").AtName("control_plane_endpoint").AtName("host"),
 			"10.1.40.100",
@@ -286,7 +285,6 @@ func TestClusterResource_ImportThenPlan_ChangeIsUpdate(t *testing.T) {
 		setting{path.Root("namespace"), "tinkerbell"},
 		setting{path.Root("kubernetes_version"), "v1.38.0"},
 		setting{path.Root("class").AtName("name"), "talos"},
-		setting{path.Root("class").AtName("namespace"), "tinkerbell"},
 		setting{path.Root("control_plane").AtName("replicas"), int64(5)},
 	)
 	_, resp := importThenPlan(t, "tinkerbell/talos", config)

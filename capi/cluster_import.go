@@ -193,7 +193,8 @@ func importedModel(
 		ProviderSecrets:   types.DynamicNull(),
 		Infrastructure:    types.ObjectNull(infrastructureSpecAttrTypes()),
 		ControlPlane:      types.ObjectNull(controlPlaneSpecAttrTypes()),
-		Class:             types.ObjectNull(classRefAttrTypes()),
+		Class:             types.ObjectNull(classAttrTypes()),
+		Variables:         types.DynamicNull(),
 		Management:        types.ObjectNull(managementAttrTypes()),
 		Ref:               types.ObjectNull(clusterRefAttrTypes()),
 		Manifests:         types.ObjectNull(manifestsAttrTypes()),
@@ -206,9 +207,13 @@ func importedModel(
 	diags.Append(d...)
 
 	if in.Class != nil {
-		data.Class, d = types.ObjectValueFrom(ctx, classRefAttrTypes(), classRefModel{
-			Name:      types.StringValue(in.Class.Name),
-			Namespace: stringOrNull(in.Class.Namespace),
+		// The class's name only, until import reads the class itself.
+		data.Class, d = types.ObjectValueFrom(ctx, classAttrTypes(), classModel{
+			Name:      stringOrNull(in.Class.Name),
+			Variables: types.DynamicNull(),
+			Patches:   types.DynamicNull(),
+			Workers:   types.DynamicNull(),
+			Bootstrap: types.ObjectNull(classBootstrapAttrTypes()),
 		})
 		diags.Append(d...)
 	}

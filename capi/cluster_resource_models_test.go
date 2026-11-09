@@ -90,8 +90,8 @@ func TestClusterResource_Schema_V6Shape(t *testing.T) {
 	if !ok || !class.Optional {
 		t.Fatal("class must be an optional SingleNestedAttribute")
 	}
-	if n, ok := class.Attributes["name"].(schema.StringAttribute); !ok || !n.Required {
-		t.Error("class.name must be required")
+	if n, ok := class.Attributes["name"].(schema.StringAttribute); !ok || !n.Optional {
+		t.Error("class.name must be optional (default: the cluster's name)")
 	}
 	for _, gone := range []string{"skip_init", "namespace", "addons"} {
 		if _, ok := mgmt.Attributes[gone]; ok {
@@ -240,7 +240,8 @@ func baseModel(t *testing.T, ctx context.Context) *clusterResourceModel {
 			templateRef(t, ctx, "DockerMachineTemplate", "cp-aaaa"),
 			types.DynamicNull(),
 		),
-		Class:           types.ObjectNull(classRefAttrTypes()),
+		Class:           types.ObjectNull(classAttrTypes()),
+		Variables:       types.DynamicNull(),
 		Management:      types.ObjectNull(managementAttrTypes()),
 		Manifests:       types.ObjectNull(manifestsAttrTypes()),
 		Inventory:       types.ObjectNull(inventoryAttrTypes()),
@@ -431,17 +432,12 @@ func TestExtractControlPlaneAndClass(t *testing.T) {
 		cp.Replicas.ValueInt64() != 1 {
 		t.Errorf("control plane = %+v %v", cp, diags)
 	}
-	if class, _ := extractClass(ctx, data); class != nil {
+	if class, _ := extractClassSpec(ctx, data); class != nil {
 		t.Error("no class by default")
 	}
-	data.Class = mustObject(
-		t,
-		ctx,
-		classRefAttrTypes(),
-		classRefModel{Name: types.StringValue("main"), Namespace: types.StringValue("classes")},
-	)
-	class, diags := extractClass(ctx, data)
-	if diags.HasError() || class == nil || class.Name != "main" || class.Namespace != "classes" {
+	data.Class = classModelValue(t, ctx, "main", nil)
+	class, diags := extractClassSpec(ctx, data)
+	if diags.HasError() || class == nil || class.Name != "main" {
 		t.Errorf("class = %+v %v", class, diags)
 	}
 }
@@ -800,36 +796,11 @@ func TestBuildCreateOptions_ClassAndNoWait(t *testing.T) {
 	ctx := context.Background()
 	data := baseModel(t, ctx)
 	data.KubernetesVersion = types.StringValue("v1.34.0")
-	data.Infrastructure = types.ObjectNull(infrastructureSpecAttrTypes())
-	data.Class = mustObject(
-		t,
-		ctx,
-		classRefAttrTypes(),
-		classRefModel{Name: types.StringValue("main"), Namespace: types.StringNull()},
-	)
-	data.ControlPlane = controlPlaneValue(
-		t,
-		ctx,
-		"",
-		3,
-		types.ObjectNull(templateRefAttrTypes()),
-		types.DynamicNull(),
-	)
 	empty, _ := types.ListValueFrom(ctx, types.StringType, []string{})
 	data.Wait = mustObject(t, ctx, waitAttrTypes(), waitModel{Conditions: empty})
 	opts, diags := buildCreateOptions(ctx, data)
 	if diags.HasError() {
 		t.Fatal(diags)
-	}
-	if opts.ClassRef == nil || opts.ClassRef.Name != "main" || opts.Infrastructure.Provider != "" ||
-		opts.ControlPlane.Template != nil ||
-		*opts.ControlPlane.Replicas != 3 {
-		t.Errorf(
-			"class options = %+v %+v %+v",
-			opts.ClassRef,
-			opts.Infrastructure,
-			opts.ControlPlane,
-		)
 	}
 	if opts.WaitForReady {
 		t.Error("an empty condition list waits for nothing")

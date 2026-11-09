@@ -494,3 +494,31 @@ func gvkFor(apiVersion, kind string) k8sschema.GroupVersionKind {
 	gv, _ := k8sschema.ParseGroupVersion(apiVersion)
 	return gv.WithKind(kind)
 }
+
+// dynamicFromGo builds a dynamic attribute value from any plain Go value
+// (nil is null).
+func dynamicFromGo(v any) (types.Dynamic, diag.Diagnostics) {
+	var diags diag.Diagnostics
+	if v == nil {
+		return types.DynamicNull(), diags
+	}
+	a, err := attrFromGo(v)
+	if err != nil {
+		diags.AddError("Reading value", err.Error())
+		return types.DynamicNull(), diags
+	}
+	return types.DynamicValue(a), diags
+}
+
+// dynamicToGo reads a dynamic attribute as a plain Go value; nil when unset.
+func dynamicToGo(d types.Dynamic, where string) (any, diag.Diagnostics) {
+	var diags diag.Diagnostics
+	if d.IsNull() || d.IsUnknown() || d.IsUnderlyingValueNull() || d.IsUnderlyingValueUnknown() {
+		return nil, diags
+	}
+	v, err := goFromAttr(d)
+	if err != nil {
+		diags.AddError("Invalid "+where, fmt.Sprintf("%s: %s.", where, err))
+	}
+	return v, diags
+}
