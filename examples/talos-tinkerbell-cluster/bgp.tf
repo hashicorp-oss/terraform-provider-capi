@@ -162,10 +162,10 @@ locals {
 # Cilium's side of the peering, for a cluster whose Cilium nothing else
 # configures (cluster-bootstrap's base chart renders these objects on talos;
 # leave bgp.cilium_peering off there so they keep one owner). Applied through
-# the cluster's kubeconfig Secret once Cilium's CRDs are on the cluster: install
-# Cilium first (a capi_helm_chart_proxy) and add it to depends_on.
+# the cluster's kubeconfig Secret once Cilium's operator has registered its
+# CRDs, which var.cilium installs (cilium.tf).
 locals {
-  cilium_bgp_objects = [
+  cilium_bgp_objects = concat([
     {
       apiVersion = "cilium.io/v2"
       kind       = "CiliumBGPAdvertisement"
@@ -216,7 +216,22 @@ locals {
         }]
       }
     },
-  ]
+    ],
+
+    # The addresses LoadBalancer Services get, inside what the fabric
+    # re-originates (checked on var.bgp) and so away from the VIP. A Service
+    # labelled ip-pool=none opts out, for one that a narrower pool of its own
+    # serves.
+    [for blocks in [var.bgp.load_balancer_cidrs] : {
+      apiVersion = "cilium.io/v2"
+      kind       = "CiliumLoadBalancerIPPool"
+      metadata   = { name = "ip-pool" }
+      spec = {
+        blocks          = [for cidr in blocks : { cidr = cidr }]
+        serviceSelector = { matchExpressions = [{ key = "ip-pool", operator = "NotIn", values = ["none"] }] }
+      }
+    } if length(blocks) > 0],
+  )
 }
 
 resource "capi_cluster_resource_set" "cilium_bgp" {
@@ -229,4 +244,6 @@ resource "capi_cluster_resource_set" "cilium_bgp" {
   manifests = [join("---\n", [for object in local.cilium_bgp_objects : yamlencode(object)])]
   prune     = true
   timeouts  = { create = "30m", update = "30m" }
+
+  depends_on = [capi_helm_chart_proxy.cilium]
 }

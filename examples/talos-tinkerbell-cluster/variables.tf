@@ -134,9 +134,17 @@ variable "bgp" {
     of the veth session. All four must differ.
 
     `cilium_peering` also delivers Cilium's side (CiliumBGPClusterConfig,
-    CiliumBGPPeerConfig, CiliumBGPAdvertisement) to the cluster as a
-    ClusterResourceSet. Leave it off where something else owns those objects;
-    cluster-bootstrap's base chart renders them on talos.
+    CiliumBGPPeerConfig, CiliumBGPAdvertisement, and with
+    `load_balancer_cidrs` the CiliumLoadBalancerIPPool `ip-pool`) to the
+    cluster as a ClusterResourceSet. Leave it off where something else owns
+    those objects; cluster-bootstrap's base chart renders them on talos.
+
+    `load_balancer_cidrs` are the blocks Cilium hands to LoadBalancer
+    Services. Each must lie inside one of `service_lb_cidrs`, or the fabric
+    never re-originates the addresses Cilium allocates from it. A pool can be
+    narrower than what the fabric carries: on talos the public /29 is
+    re-originated but kept out of the general pool, and the public Gateway's
+    own /32 pool holds it.
 
     Do not also pass the BGP documents in strategic_patches: Talos appends
     lists when it merges two patches of one document, so neighbours, addresses
@@ -165,6 +173,7 @@ variable "bgp" {
     workload_instance    = optional(string, "workload")
     cilium_peering       = optional(bool, false)
     advertisement_labels = optional(map(string), { advertise = "bgp" })
+    load_balancer_cidrs  = optional(list(string), [])
   })
   default  = {}
   nullable = false
@@ -173,6 +182,49 @@ variable "bgp" {
     condition     = length(distinct([var.bgp.upstream_asn, var.bgp.local_asn, var.bgp.workload_asn, var.bgp.cilium_asn])) == 4
     error_message = "bgp.upstream_asn, local_asn, workload_asn and cilium_asn must all differ."
   }
+
+  # Containment by masking the block's base to each CIDR's length; try()
+  # stands in for a short-circuit, since a mixed-family pair has no common
+  # prefix length.
+  validation {
+    condition = alltrue([
+      for block in var.bgp.load_balancer_cidrs : anytrue([
+        for cidr in var.bgp.service_lb_cidrs : try(
+          tonumber(split("/", block)[1]) >= tonumber(split("/", cidr)[1]) &&
+          cidrsubnet("${cidrhost(block, 0)}/${split("/", cidr)[1]}", 0, 0) == cidrsubnet(cidr, 0, 0),
+          false
+        )
+      ])
+    ])
+    error_message = "Every bgp.load_balancer_cidrs block must lie inside one of bgp.service_lb_cidrs: the fabric re-originates only those, so an address Cilium allocates outside them is never reachable."
+  }
+}
+
+variable "cilium" {
+  description = <<-EOT
+    Installs Cilium on the cluster through CAAPH (a HelmChartProxy) when set.
+    Leave it null where something else installs Cilium; cluster-bootstrap's
+    core module does on talos.
+
+    The release carries what Talos needs: no kube-proxy, the API through
+    KubePrism (localhost:7445), cgroups already mounted, and the agent's
+    capabilities. It also carries a cluster-pool IPAM over pod_cidr, the prefix
+    the fabric re-originates, and the BGP control plane when bgp.enabled. The
+    Talos side is the caller's to supply in strategic_patches: kube-proxy off
+    (KubeProxyConfig `enabled: false`) and the generated Flannel removed
+    (KubeFlannelCNIConfig `$patch: delete`).
+
+    `values` is merged over those defaults by top-level key: a key given here
+    replaces the module's whole value for it (set `ipam`, and the pod pool
+    with it is yours to restate). `version` must be a published chart tag;
+    quay keeps only recent patch releases. talos runs 1.20.2.
+  EOT
+  type = object({
+    version    = string
+    repository = optional(string, "oci://quay.io/cilium/charts")
+    values     = optional(any, {})
+  })
+  default = null
 }
 
 variable "pod_cidr" {

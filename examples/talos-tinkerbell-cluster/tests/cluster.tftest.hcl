@@ -328,6 +328,11 @@ run "control_planes_originate_the_endpoint" {
     condition     = length(capi_cluster_resource_set.cilium_bgp) == 0
     error_message = "Cilium's objects are not delivered unless asked for"
   }
+
+  assert {
+    condition     = length(capi_helm_chart_proxy.cilium) == 0
+    error_message = "Cilium is not installed unless asked for"
+  }
 }
 
 run "bgp_off_renders_no_documents" {
@@ -366,6 +371,114 @@ run "cilium_peering_delivers_the_cilium_objects" {
       strcontains(capi_cluster_resource_set.cilium_bgp[0].manifests[0], s)
     ])
     error_message = "Cilium peers with the local workload instance from its veth end"
+  }
+
+  assert {
+    condition     = !strcontains(capi_cluster_resource_set.cilium_bgp[0].manifests[0], "CiliumLoadBalancerIPPool")
+    error_message = "no pool without load_balancer_cidrs: something else hands out the addresses"
+  }
+}
+
+# cluster-bootstrap's pools: the general one, written verbatim as the live
+# object has it (host bits and all), and the public /29, which the fabric
+# re-originates but the general pool leaves to the public Gateway's own pool.
+run "cilium_peering_delivers_the_pool" {
+  command = plan
+
+  variables {
+    bgp = {
+      service_lb_cidrs    = ["10.1.1.64/26", "104.191.234.24/29"]
+      load_balancer_cidrs = ["10.1.1.100/26"]
+      cilium_peering      = true
+    }
+  }
+
+  assert {
+    condition = anytrue([
+      for d in split("---\n", capi_cluster_resource_set.cilium_bgp[0].manifests[0]) :
+      yamldecode(d).kind == "CiliumLoadBalancerIPPool" && yamldecode(d).spec.blocks == [{ cidr = "10.1.1.100/26" }]
+    ])
+    error_message = "the pool carries exactly load_balancer_cidrs"
+  }
+}
+
+run "rejects_a_pool_the_fabric_does_not_reoriginate" {
+  command = plan
+
+  variables {
+    bgp = {
+      service_lb_cidrs    = ["10.1.1.64/26"]
+      load_balancer_cidrs = ["10.1.1.0/24"]
+      cilium_peering      = true
+    }
+  }
+
+  expect_failures = [var.bgp]
+}
+
+run "cilium_installs_ahead_of_the_cluster" {
+  command = plan
+
+  variables {
+    cilium = { version = "1.20.2" }
+  }
+
+  assert {
+    condition     = capi_helm_chart_proxy.cilium[0].cluster == "talos" && capi_helm_chart_proxy.cilium[0].namespace == "tinkerbell"
+    error_message = "the proxy selects the cluster by name, in the Cluster's namespace"
+  }
+
+  assert {
+    condition     = capi_helm_chart_proxy.cilium[0].chart.repository == "oci://quay.io/cilium/charts" && capi_helm_chart_proxy.cilium[0].chart.version == "1.20.2"
+    error_message = "the chart comes from quay at the pinned version"
+  }
+
+  assert {
+    condition     = capi_helm_chart_proxy.cilium[0].release.namespace == "kube-system"
+    error_message = "Cilium runs in kube-system"
+  }
+
+  assert {
+    condition = (
+      yamldecode(capi_helm_chart_proxy.cilium[0].release.values).k8sServicePort == 7445 &&
+      yamldecode(capi_helm_chart_proxy.cilium[0].release.values).kubeProxyReplacement == true &&
+      yamldecode(capi_helm_chart_proxy.cilium[0].release.values).cgroup.autoMount.enabled == false
+    )
+    error_message = "the release carries Talos' requirements: KubePrism, no kube-proxy, Talos-mounted cgroups"
+  }
+
+  assert {
+    condition = (
+      yamldecode(capi_helm_chart_proxy.cilium[0].release.values).bgpControlPlane.enabled == true &&
+      yamldecode(capi_helm_chart_proxy.cilium[0].release.values).ipam.operator.clusterPoolIPv4PodCIDRList == ["10.42.0.0/16"]
+    )
+    error_message = "the BGP control plane is on and node pod CIDRs come from the prefix the fabric imports"
+  }
+}
+
+run "cilium_values_replace_by_top_level_key" {
+  command = plan
+
+  variables {
+    cilium = {
+      version = "1.20.2"
+      values  = { routingMode = "native", ipam = { mode = "kubernetes" } }
+    }
+  }
+
+  assert {
+    condition     = yamldecode(capi_helm_chart_proxy.cilium[0].release.values).routingMode == "native"
+    error_message = "a new key is added"
+  }
+
+  assert {
+    condition     = yamldecode(capi_helm_chart_proxy.cilium[0].release.values).ipam == { mode = "kubernetes" }
+    error_message = "a key the module sets is replaced whole, not merged into"
+  }
+
+  assert {
+    condition     = yamldecode(capi_helm_chart_proxy.cilium[0].release.values).k8sServicePort == 7445
+    error_message = "keys not given keep the module's values"
   }
 }
 

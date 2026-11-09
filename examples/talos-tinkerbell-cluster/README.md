@@ -8,7 +8,10 @@ Hardware inventory with BMCs.
 
 The control planes run Talos native BGP, as cluster-bootstrap's config-patches
 module renders it, so the cluster endpoint answers from the first control
-plane CAPI brings up (see "The endpoint").
+plane CAPI brings up (see "The endpoint"). Cilium peers with Talos on its own
+node instead of with the router. The module can install Cilium and deliver
+its side of the peering, or leave both to whatever already owns them (see
+"Cilium").
 
 It runs against an existing management cluster: the one the `capi` provider
 block names. In cluster-bootstrap that is the cluster itself, stood up by
@@ -57,6 +60,19 @@ them (cluster-bootstrap's `module.data_lookup.documents` includes them when its
 appends lists, so neighbours, addresses and the watcher's arguments would be
 doubled.
 
+On talos, Cilium and its BGP objects come from cluster-bootstrap's core module,
+so `cilium` stays unset and `bgp.cilium_peering` off. A cluster that nothing
+else sets up gets both from the module:
+
+```hcl
+  cilium = { version = "1.20.2" }
+  bgp = {
+    service_lb_cidrs    = ["10.1.1.64/26", "104.191.234.24/29"] # what the fabric re-originates
+    load_balancer_cidrs = ["10.1.1.64/26"]                      # what Cilium hands to Services
+    cilium_peering      = true
+  }
+```
+
 ## The endpoint
 
 `virtual_ip` is both `Cluster.spec.controlPlaneEndpoint` and an anycast /32
@@ -76,23 +92,6 @@ through the VIP from the start. A Cilium-announced VIP is not reachable at
 that point, because nothing runs yet to announce it. Talos puts the endpoint
 in the apiserver certificate itself.
 
-Cilium peers with a `workload` BGP instance on its own node instead of with
-the router. The instance is bound to a VRF and reached over a veth pair:
-
-- Peering over the veth keeps two BGP speakers from contending for TCP/179.
-- The fabric re-originates what Cilium advertises: the pod and service CIDRs
-  and `bgp.service_lb_cidrs`.
-
-`bgp.cilium_peering = true` also delivers Cilium's three objects
-(CiliumBGPClusterConfig, CiliumBGPPeerConfig, CiliumBGPAdvertisement) to the
-cluster as a `capi_cluster_resource_set`. Turn it on for a cluster whose Cilium
-comes from a `capi_helm_chart_proxy`. Leave it off on talos, where
-cluster-bootstrap's base chart owns those objects.
-
-The documents and the Cilium objects are the ones in cluster-bootstrap's
-`clustarr/talos-bgp.yaml` and `clustarr/cilium-bgp.yaml`. That file's
-`certExtraSANs` addition is not needed here, because the VIP is the endpoint.
-
 Plan fails, with a precondition on the control-plane template, when:
 
 - the VIP lies inside `node_ip_range`, where IPAM could hand it to a node;
@@ -109,6 +108,76 @@ addresses. The original Cilium peering used the same AS, so a router set up
 for that needs no change. With `bgp.enabled = false`, something else must
 answer on `virtual_ip` before the first control plane can be reached.
 
+## Cilium
+
+Cilium peers with a `workload` BGP instance on its own node instead of with
+the router. The instance is bound to a VRF and reached over a veth pair:
+
+- Peering over the veth keeps two BGP speakers from contending for TCP/179.
+- Cilium dials the VRF end (`fda1:b2c3:d4e5:1::1`) from its own end
+  (`veth-workload`) as AS 4200000003, to the instance's AS 4200000002. The
+  session runs over IPv6 and carries IPv4 prefixes.
+- The workload instance keeps what it learns out of the host's routing table.
+  The fabric re-originates the pod and service CIDRs and
+  `bgp.service_lb_cidrs` from it.
+- `CiliumBGPClusterConfig` selects the control planes, the only nodes with a
+  Talos instance to peer with. Workers advertise nothing.
+
+The module covers two pieces, each opt-in:
+
+- **`cilium`** installs Cilium through a `capi_helm_chart_proxy`, with
+  Talos' requirements (kube-proxy replacement, KubePrism on
+  `localhost:7445`, Talos-mounted cgroups, the agent's capabilities), a
+  cluster-pool IPAM over `pod_cidr`, and the BGP control plane. `values`
+  replaces those by top-level key. The proxy selects the cluster by name, so
+  it is created before `capi_cluster`, which depends on it. Until a CNI runs,
+  no node is Ready. A proxy created after the Cluster would wait behind the
+  Cluster's `Available` wait and never get the chance to install. Your
+  `strategic_patches` still have to turn kube-proxy off and remove the
+  generated Flannel (KubeProxyConfig `enabled: false`, KubeFlannelCNIConfig
+  `$patch: delete`), as cluster-bootstrap's config-patches module does.
+- **`bgp.cilium_peering`** delivers Cilium's BGP objects as a
+  `capi_cluster_resource_set`: CiliumBGPClusterConfig, CiliumBGPPeerConfig and
+  CiliumBGPAdvertisement, plus, with `bgp.load_balancer_cidrs`, the
+  CiliumLoadBalancerIPPool `ip-pool`. The pool must lie inside
+  `bgp.service_lb_cidrs`, and `var.bgp` rejects one that does not, because
+  the fabric re-originates only those prefixes. The pool may be narrower. On
+  talos, the public /29 is re-originated but kept out of the general pool: the
+  public Gateway's own /32 pool holds its address. A Service labelled
+  `ip-pool=none` opts out of the general pool.
+
+The Talos documents and the Cilium objects are the ones cluster-bootstrap
+renders: `modules/data-lookup/modules/config-patches/bgp.tf` and the core base
+chart's `templates/cilium.yaml`.
+
+## Turning it on for a running cluster
+
+A cluster created with `bgp.enabled` has nothing to cut over. For one whose
+Cilium peers with the router directly, cluster-bootstrap's
+`docs/PROJECTED_APPLY.md` records how the talos cutover went on 2026-11-05:
+
+- **Talos first, then Cilium straight after.** The fabric connects from the
+  same address and AS as Cilium's existing router session, and the router
+  keeps only one of the two. On talos it took a fabric session and dropped
+  Cilium's routes. The old VIP, the LoadBalancer addresses and the public
+  Gateway went dark for one to two minutes, until Cilium moved onto the veth.
+- **Moving Cilium withdraws its addresses for up to two minutes.** That lasts
+  until the fabric sessions reconnect on their next retry. Pick a quiet
+  moment.
+- **The control planes take the documents together.** Here the documents
+  arrive as a new control-plane template revision. With in-place updates on,
+  CACPPT applies them to every control plane within seconds and with no
+  canary. talos used `talosctl patch` one node at a time instead. To control
+  the order, apply the documents by hand before the apply that lands them, as
+  that file describes.
+- **Keep the old endpoint valid while clients move.**
+  - Add it to the apiserver certificate in `strategic_patches` (a
+    KubeAPIServerConfig with `certExtraSANs`; Talos appends to the list).
+  - Keep it served by its Cilium LoadBalancer Service, from a pool inside
+    `bgp.service_lb_cidrs`.
+  - Workers keep the endpoint their configuration was generated with until
+    they are replaced. KubePrism keeps them working meanwhile.
+
 ## Where each object went
 
 | cluster-bootstrap (`kubectl_manifest` unless noted) | Here |
@@ -124,7 +193,9 @@ answer on `virtual_ip` before the first control plane can be reached.
 | UniFi `Instance`, `IPPool` | `capi_object.unifi_instance`, `capi_object.ip_pool` |
 | `module.node`: `Hardware`, rufio `Machine`, BMC `Secret`, `kubernetes_labels.variant` | `capi_hardware.node[*]` |
 | Control-plane BGP documents (data-lookup's config-patches, passed in `strategic_patches`) | `local.bgp_documents`, appended to the control-plane template only (bgp.tf) |
-| Cilium BGP objects (core base chart) | `capi_cluster_resource_set.cilium_bgp`, opt-in |
+| Cilium `helm_release` (core module) | `capi_helm_chart_proxy.cilium`, opt-in (`cilium`) |
+| Cilium BGP objects and the `ip-pool` CiliumLoadBalancerIPPool (core base chart) | `capi_cluster_resource_set.cilium_bgp`, opt-in (`bgp.cilium_peering`, `bgp.load_balancer_cidrs`) |
+| kube-apiserver LoadBalancer Service on the previous endpoint (core base chart) | not rendered: it serves an existing cluster's old endpoint during a move |
 
 ## What behaves differently
 
@@ -208,5 +279,6 @@ terraform test
 `tests/cluster.tftest.hcl` is a port of the original's suite. It runs plan-only
 against mocked providers and checks the derived values: variants, adoption,
 replicas and autoscaling, template specs, pool pinning, and input validation.
-It also checks the BGP documents (control planes only), the Cilium objects,
-and each endpoint precondition.
+It also checks the BGP documents (control planes only), the Cilium objects and
+pool, the pool's containment in what the fabric re-originates, the Cilium
+release and how its values merge, and each endpoint precondition.

@@ -19,8 +19,10 @@ resource "capi_cluster" "this" {
   timeouts = { create = "90m", update = "90m" }
 
   # Machines need Hardware to claim. On destroy the cluster goes first, so
-  # CAPT releases every Hardware before capi_hardware deletes it.
-  depends_on = [capi_hardware.node]
+  # CAPT releases every Hardware before capi_hardware deletes it. The Cilium
+  # proxy goes first too: no node turns Ready until it has installed the CNI
+  # (cilium.tf).
+  depends_on = [capi_hardware.node, capi_helm_chart_proxy.cilium]
 }
 
 # One topology worker entry per group, each under its own field manager, so a
