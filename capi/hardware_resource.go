@@ -33,10 +33,11 @@ import (
 )
 
 var (
-	_ resource.Resource                = &hardwareResource{}
-	_ resource.ResourceWithIdentity    = &hardwareResource{}
-	_ resource.ResourceWithConfigure   = &hardwareResource{}
-	_ resource.ResourceWithImportState = &hardwareResource{}
+	_ resource.Resource                 = &hardwareResource{}
+	_ resource.ResourceWithIdentity     = &hardwareResource{}
+	_ resource.ResourceWithUpgradeState = &hardwareResource{}
+	_ resource.ResourceWithConfigure    = &hardwareResource{}
+	_ resource.ResourceWithImportState  = &hardwareResource{}
 )
 
 // NewHardwareResource returns the capi_hardware resource.
@@ -60,7 +61,7 @@ type hardwareResourceModel struct {
 	ID        types.String   `tfsdk:"id"`
 	Name      types.String   `tfsdk:"name"`
 	Namespace types.String   `tfsdk:"namespace"`
-	Cluster   types.String   `tfsdk:"cluster"`
+	Cluster   types.Object   `tfsdk:"cluster"` // clusterRefModel
 	Network   types.Object   `tfsdk:"network"`
 	Disk      types.Object   `tfsdk:"disk"`
 	BMC       types.Object   `tfsdk:"bmc"`
@@ -112,7 +113,8 @@ func (r *hardwareResource) Schema(
 	resp *resource.SchemaResponse,
 ) {
 	resp.Schema = schema.Schema{
-		MarkdownDescription: "One bare-metal machine registered with Tinkerbell on the management cluster the provider block names: a `Hardware`, and with `bmc` a rufio `Machine` and its credentials `Secret` (`<name>-bmc-auth`), which have no life without each other. The Tinkerbell stack (tink, rufio) must serve those kinds. Delete refuses while a TinkerbellMachine owns the Hardware, naming it; `force` powers the machine off through its BMC first. Import with `namespace/name`.",
+		Version:             1,
+		MarkdownDescription: "One bare-metal machine registered with Tinkerbell on the management cluster the provider block names: a `Hardware`, and with `bmc` a rufio `Machine` and its credentials `Secret` (`<name>-bmc-auth`), which have no life without each other. The Tinkerbell stack (tink, rufio) must serve those kinds. Delete refuses while a TinkerbellMachine owns the Hardware, naming it; `force` powers the machine off through its BMC first. Import with `namespace/name[@<context>]`.",
 		Attributes: map[string]schema.Attribute{
 			"timeouts": timeouts.Attributes(
 				ctx,
@@ -134,10 +136,7 @@ func (r *hardwareResource) Schema(
 				Default:             stringdefault.StaticString("default"),
 				PlanModifiers:       []planmodifier.String{stringplanmodifier.RequiresReplace()},
 			},
-			"cluster": schema.StringAttribute{
-				MarkdownDescription: "Cluster name stamped as the `cluster.x-k8s.io/cluster-name` label.",
-				Optional:            true,
-			},
+			"cluster": hardwareClusterAttribute(),
 			"network": schema.SingleNestedAttribute{
 				MarkdownDescription: "The primary interface.",
 				Required:            true,
@@ -360,7 +359,6 @@ func (r *hardwareResource) setFromLive(
 	bmcLive *bmcModel,
 ) diag.Diagnostics {
 	var diags diag.Diagnostics
-	data.Cluster = keepString(data.Cluster, f.Cluster)
 	var n networkModel
 	if !data.Network.IsNull() {
 		diags.Append(data.Network.As(ctx, &n, basetypes.ObjectAsOptions{})...)
@@ -548,7 +546,8 @@ func (r *hardwareResource) Update(
 	}
 	// A BMC removed from the configuration takes its objects with it.
 	if data.BMC.IsNull() && !prior.BMC.IsNull() {
-		client, d := r.pd.objectClient(ctx)
+		client, _, cleanup, d := objectClientFor(ctx, data.Cluster)
+		defer cleanup()
 		resp.Diagnostics.Append(d...)
 		if !d.HasError() {
 			r.deleteBMC(
@@ -570,7 +569,8 @@ func (r *hardwareResource) apply(
 	data *hardwareResourceModel,
 	diags *diag.Diagnostics,
 ) {
-	client, d := r.pd.objectClient(ctx)
+	client, _, cleanup, d := objectClientFor(ctx, data.Cluster)
+	defer cleanup()
 	diags.Append(d...)
 	if diags.HasError() {
 		return
@@ -582,7 +582,7 @@ func (r *hardwareResource) apply(
 	}
 	objs, err := capi.HardwareObjects(
 		data.Namespace.ValueString(),
-		data.Cluster.ValueString(),
+		clusterRefName(ctx, data.Cluster),
 		m,
 		data.Adopted.ValueBool(),
 	)
@@ -642,7 +642,17 @@ func (r *hardwareResource) Read(
 	// The identity follows from the state, whatever the read finds.
 	resp.Diagnostics.Append(
 		setIdentity(ctx, resp.Identity, namespacedIdentity(data.Namespace, data.Name))...)
-	client, d := r.pd.objectClient(ctx)
+	if refConnectionMissing(
+		ctx,
+		data.Cluster,
+		"capi_hardware "+data.ID.ValueString(),
+		&resp.Diagnostics,
+	) {
+		resp.Diagnostics.Append(resp.State.Set(ctx, &data)...)
+		return
+	}
+	client, _, cleanup, d := objectClientFor(ctx, data.Cluster)
+	defer cleanup()
 	resp.Diagnostics.Append(d...)
 	if d.HasError() {
 		return
@@ -700,7 +710,8 @@ func (r *hardwareResource) Delete(
 	}
 	ctx, cancel := context.WithTimeout(ctx, deleteTimeout)
 	defer cancel()
-	client, d := r.pd.objectClient(ctx)
+	client, _, cleanup, d := objectClientFor(ctx, data.Cluster)
+	defer cleanup()
 	resp.Diagnostics.Append(d...)
 	if d.HasError() {
 		return
@@ -778,7 +789,12 @@ func (r *hardwareResource) ImportState(
 	if resp.Diagnostics.HasError() {
 		return
 	}
-	parts := strings.Split(strings.TrimSpace(importedID), "/")
+	rest, conn, err := splitImportConnection(importedID)
+	if err != nil {
+		resp.Diagnostics.AddError("Invalid import ID", err.Error())
+		return
+	}
+	parts := strings.Split(strings.TrimSpace(rest), "/")
 	if len(parts) != 2 || parts[0] == "" || parts[1] == "" {
 		resp.Diagnostics.AddError(
 			"Invalid import ID",
@@ -786,7 +802,8 @@ func (r *hardwareResource) ImportState(
 		)
 		return
 	}
-	client, d := r.pd.objectClient(ctx)
+	client, cleanup, d := importClient(ctx, conn, "")
+	defer cleanup()
 	resp.Diagnostics.Append(d...)
 	if d.HasError() {
 		return
@@ -807,14 +824,20 @@ func (r *hardwareResource) ImportState(
 		return
 	}
 	f := readHardware(hw)
+	clusterName := types.StringNull()
+	if f.Cluster != "" {
+		clusterName = types.StringValue(f.Cluster)
+	}
+	ref, d := buildClusterRef(ctx, clusterName, parts[0], conn)
+	resp.Diagnostics.Append(d...)
 	data := hardwareResourceModel{
 		Timeouts: timeoutsNullValue(),
 		ID: types.StringValue(
-			importedID,
+			strings.TrimSpace(rest),
 		),
 		Name:      types.StringValue(parts[1]),
 		Namespace: types.StringValue(parts[0]),
-		Cluster:   types.StringNull(),
+		Cluster:   ref,
 		Network:   types.ObjectNull(networkAttrTypes()),
 		Disk:      types.ObjectNull(diskAttrTypes()),
 		BMC:       types.ObjectNull(bmcAttrTypes()),
@@ -828,4 +851,20 @@ func (r *hardwareResource) ImportState(
 	resp.Diagnostics.Append(resp.State.Set(ctx, &data)...)
 	resp.Diagnostics.Append(
 		setIdentity(ctx, resp.Identity, namespacedIdentity(data.Namespace, data.Name))...)
+}
+
+// UpgradeState turns a version-0 `cluster` name into a cluster reference.
+func (r *hardwareResource) UpgradeState(context.Context) map[int64]resource.StateUpgrader {
+	return clusterRefUpgraders()
+}
+
+// hardwareClusterAttribute is the machine's cluster reference: the
+// connection to its management cluster, and the name stamped as the
+// `cluster.x-k8s.io/cluster-name` label, which changes in place.
+func hardwareClusterAttribute() schema.SingleNestedAttribute {
+	a := clusterRefInputAttribute(
+		"The cluster the machine belongs to: its name is stamped as the `cluster.x-k8s.io/cluster-name` label, and the Hardware lives on its management cluster.",
+	)
+	a.PlanModifiers = nil
+	return a
 }

@@ -45,7 +45,7 @@ type rolloutRestartActionModel struct {
 	Kind       types.String `tfsdk:"kind"`
 	APIVersion types.String `tfsdk:"api_version"`
 	Name       types.String `tfsdk:"name"`
-	Namespace  types.String `tfsdk:"namespace"`
+	Cluster    types.Object `tfsdk:"cluster"` // clusterRefModel
 }
 
 func (a *rolloutRestartAction) Metadata(
@@ -76,7 +76,9 @@ func (a *rolloutRestartAction) Schema(
 				MarkdownDescription: "Object name (a `capi_machine_deployment`'s `object_name`).",
 				Required:            true,
 			},
-			"namespace": namespaceAttribute(),
+			"cluster": clusterRefActionAttribute(
+				clusterRefDescription + " The object is in the cluster's namespace.",
+			),
 		},
 	}
 }
@@ -91,7 +93,8 @@ func (a *rolloutRestartAction) Invoke(
 	if resp.Diagnostics.HasError() {
 		return
 	}
-	client, d := a.pd.objectClient(ctx)
+	client, _, cleanup, d := objectClientFor(ctx, data.Cluster)
+	defer cleanup()
 	resp.Diagnostics.Append(d...)
 	if d.HasError() {
 		return
@@ -130,13 +133,13 @@ func (a *rolloutRestartAction) Invoke(
 		resp,
 		"Restarting rollout of %s %s/%s",
 		kind,
-		namespaceOf(data.Namespace),
+		clusterRefNamespace(ctx, data.Cluster),
 		data.Name.ValueString(),
 	)
 	if _, err := client.Patch(
 		ctx,
 		gvk,
-		namespaceOf(data.Namespace),
+		clusterRefNamespace(ctx, data.Cluster),
 		data.Name.ValueString(),
 		k8stypes.MergePatchType,
 		rolloutRestartPatch(isContract(core), a.now()),

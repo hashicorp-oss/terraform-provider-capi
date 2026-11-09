@@ -22,9 +22,9 @@ func TestActions_SchemaAndMetadata(t *testing.T) {
 	}{
 		{NewPauseAction(), "capi_pause", []string{"cluster"}},
 		{NewResumeAction(), "capi_resume", []string{"cluster"}},
-		{NewRolloutRestartAction(), "capi_rollout_restart", []string{"name"}},
-		{NewRemediateMachineAction(), "capi_remediate_machine", []string{"machine"}},
-		{NewMoveAction(), "capi_move", []string{"to_kubeconfig"}},
+		{NewRolloutRestartAction(), "capi_rollout_restart", []string{"name", "cluster"}},
+		{NewRemediateMachineAction(), "capi_remediate_machine", []string{"machine", "cluster"}},
+		{NewMoveAction(), "capi_move", []string{"to_kubeconfig", "cluster"}},
 	} {
 		resp := &action.SchemaResponse{}
 		tc.act.Schema(ctx, action.SchemaRequest{}, resp)
@@ -37,8 +37,8 @@ func TestActions_SchemaAndMetadata(t *testing.T) {
 				t.Errorf("%s: %s must be required", tc.typeName, name)
 			}
 		}
-		if _, ok := resp.Schema.Attributes["namespace"]; !ok {
-			t.Errorf("%s: namespace missing", tc.typeName)
+		if _, ok := resp.Schema.Attributes["namespace"]; ok {
+			t.Errorf("%s: the namespace is the cluster reference's", tc.typeName)
 		}
 		meta := &action.MetadataResponse{}
 		tc.act.Metadata(ctx, action.MetadataRequest{ProviderTypeName: "capi"}, meta)

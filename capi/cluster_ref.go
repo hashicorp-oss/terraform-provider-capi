@@ -258,7 +258,8 @@ func (clusterRefReplace) PlanModifyObject(
 	state, plan := req.StateValue.Attributes(), req.PlanValue.Attributes()
 	for _, key := range []string{"name", "namespace"} {
 		p, s := plan[key], state[key]
-		if p == nil || s == nil {
+		// A null state value is an imported gap, not a change.
+		if p == nil || s == nil || s.IsNull() {
 			continue
 		}
 		if p.IsUnknown() || !p.Equal(s) {

@@ -9,6 +9,7 @@ import (
 
 	"github.com/hashicorp/terraform-plugin-framework/datasource"
 	"github.com/hashicorp/terraform-plugin-framework/ephemeral"
+	eschema "github.com/hashicorp/terraform-plugin-framework/ephemeral/schema"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 )
 
@@ -19,7 +20,11 @@ func TestEphemeralAndDataSourceSchemas(t *testing.T) {
 	if eresp.Diagnostics.HasError() {
 		t.Fatal(eresp.Diagnostics)
 	}
-	for _, name := range []string{"raw", "client_key", "client_certificate", "token", "secrets"} {
+	if c, ok := eresp.Schema.Attributes["cluster"].(eschema.SingleNestedAttribute); !ok ||
+		!c.Attributes["connection"].IsSensitive() {
+		t.Error("capi_kubeconfig.cluster.connection must be sensitive")
+	}
+	for _, name := range []string{"raw", "client_key", "client_certificate", "token"} {
 		if !eresp.Schema.Attributes[name].IsSensitive() {
 			t.Errorf("capi_kubeconfig.%s must be sensitive", name)
 		}

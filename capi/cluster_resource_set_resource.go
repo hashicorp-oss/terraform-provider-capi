@@ -34,6 +34,7 @@ import (
 var (
 	_ resource.Resource                   = &clusterResourceSetResource{}
 	_ resource.ResourceWithIdentity       = &clusterResourceSetResource{}
+	_ resource.ResourceWithUpgradeState   = &clusterResourceSetResource{}
 	_ resource.ResourceWithConfigure      = &clusterResourceSetResource{}
 	_ resource.ResourceWithImportState    = &clusterResourceSetResource{}
 	_ resource.ResourceWithValidateConfig = &clusterResourceSetResource{}
@@ -70,7 +71,7 @@ type clusterResourceSetResourceModel struct {
 	ID              types.String   `tfsdk:"id"`
 	Name            types.String   `tfsdk:"name"`
 	Namespace       types.String   `tfsdk:"namespace"`
-	Cluster         types.String   `tfsdk:"cluster"`
+	Cluster         types.Object   `tfsdk:"cluster"` // clusterRefModel
 	ClusterSelector types.Map      `tfsdk:"cluster_selector"`
 	Strategy        types.String   `tfsdk:"strategy"`
 	Manifests       types.List     `tfsdk:"manifests"`
@@ -176,7 +177,8 @@ func (r *clusterResourceSetResource) Schema(
 	resp *resource.SchemaResponse,
 ) {
 	resp.Schema = schema.Schema{
-		MarkdownDescription: "Manifests the ClusterResourceSet controller applies to every cluster `cluster_selector` matches, the way `aws_eks_addon` with a configuration does: a `ClusterResourceSet` on the management cluster the provider block names, with the ConfigMaps (`manifests`) and Secrets (`secrets`) it references created and kept in step by this resource. Two things the controller never does are done here: `prune` deletes objects that leave the set from each matched cluster, and `wait.ready` waits for the applied workloads, CRDs and anything with a `Ready` condition, since the `ClusterResourceSetBinding` only says applied. A manifest may not exceed a ConfigMap's 1 MiB; split it. Import with `namespace/name`.",
+		Version:             1,
+		MarkdownDescription: "Manifests the ClusterResourceSet controller applies to `cluster` (or every cluster `cluster_selector` matches), the way `aws_eks_addon` with a configuration does: a `ClusterResourceSet` on the cluster's management cluster, with the ConfigMaps (`manifests`) and Secrets (`secrets`) it references created and kept in step by this resource. Two things the controller never does are done here: `prune` deletes objects that leave the set from each matched cluster, and `wait.ready` waits for the applied workloads, CRDs and anything with a `Ready` condition, since the `ClusterResourceSetBinding` only says applied. A manifest may not exceed a ConfigMap's 1 MiB; split it. Import with `namespace/name[@<context>]`.",
 		Attributes: map[string]schema.Attribute{
 			"id": schema.StringAttribute{
 				Computed:      true,
@@ -194,13 +196,11 @@ func (r *clusterResourceSetResource) Schema(
 				Default:             stringdefault.StaticString("default"),
 				PlanModifiers:       []planmodifier.String{stringplanmodifier.RequiresReplace()},
 			},
-			"cluster": schema.StringAttribute{
-				MarkdownDescription: "Apply to this one cluster (selects by its `cluster.x-k8s.io/cluster-name` label). Exclusive with `cluster_selector`. The selector is immutable.",
-				Optional:            true,
-				PlanModifiers:       []planmodifier.String{stringplanmodifier.RequiresReplace()},
-			},
+			"cluster": clusterRefInputAttribute(
+				"The cluster to apply to (selects by its `cluster.x-k8s.io/cluster-name` label unless `cluster_selector` is set; the selector is immutable), and the connection to its management cluster.",
+			),
 			"cluster_selector": schema.MapAttribute{
-				MarkdownDescription: "Apply to every Cluster in the namespace carrying these labels. Exclusive with `cluster`. Immutable.",
+				MarkdownDescription: "Apply to every Cluster in the namespace carrying these labels instead of `cluster` alone; `cluster` then only names the management cluster. Immutable.",
 				ElementType:         types.StringType,
 				Optional:            true,
 				PlanModifiers:       []planmodifier.Map{mapplanmodifier.RequiresReplace()},
@@ -340,18 +340,6 @@ func (r *clusterResourceSetResource) ValidateConfig(
 	resp.Diagnostics.Append(req.Config.Get(ctx, &data)...)
 	if resp.Diagnostics.HasError() {
 		return
-	}
-	if !data.Cluster.IsNull() && !data.ClusterSelector.IsNull() {
-		resp.Diagnostics.AddError(
-			"Invalid cluster resource set",
-			"cluster and cluster_selector are exclusive.",
-		)
-	}
-	if data.Cluster.IsNull() && data.ClusterSelector.IsNull() {
-		resp.Diagnostics.AddError(
-			"Invalid cluster resource set",
-			"One of cluster or cluster_selector is required.",
-		)
 	}
 	for _, list := range []struct {
 		name string
@@ -623,7 +611,7 @@ func (r *clusterResourceSetResource) inputs(
 	}
 	selector, d := stringMap(ctx, data.ClusterSelector)
 	diags.Append(d...)
-	in.ClusterSelector = addonClusterSelector(data.Cluster.ValueString(), selector)
+	in.ClusterSelector = addonClusterSelector(clusterRefName(ctx, data.Cluster), selector)
 	in.Manifests, d = stringList(ctx, data.Manifests)
 	diags.Append(d...)
 	in.Secrets, d = stringList(ctx, data.Secrets)
@@ -1056,7 +1044,8 @@ func (r *clusterResourceSetResource) apply(
 	data, prior *clusterResourceSetResourceModel,
 	diags *diag.Diagnostics,
 ) {
-	client, d := r.pd.objectClient(ctx)
+	client, _, cleanup, d := objectClientFor(ctx, data.Cluster)
+	defer cleanup()
 	diags.Append(d...)
 	if diags.HasError() {
 		return
@@ -1284,7 +1273,17 @@ func (r *clusterResourceSetResource) Read(
 	// The identity follows from the state, whatever the read finds.
 	resp.Diagnostics.Append(
 		setIdentity(ctx, resp.Identity, namespacedIdentity(data.Namespace, data.Name))...)
-	client, d := r.pd.objectClient(ctx)
+	if refConnectionMissing(
+		ctx,
+		data.Cluster,
+		"capi_cluster_resource_set "+data.ID.ValueString(),
+		&resp.Diagnostics,
+	) {
+		resp.Diagnostics.Append(resp.State.Set(ctx, &data)...)
+		return
+	}
+	client, _, cleanup, d := objectClientFor(ctx, data.Cluster)
+	defer cleanup()
 	resp.Diagnostics.Append(d...)
 	if d.HasError() {
 		return
@@ -1319,7 +1318,13 @@ func (r *clusterResourceSetResource) Read(
 		"clusterSelector",
 		"matchLabels",
 	)
-	setSelectorFromLive(ctx, &data.Cluster, &data.ClusterSelector, selector, &resp.Diagnostics)
+	setSelectorFromLive(
+		ctx,
+		clusterRefName(ctx, data.Cluster),
+		&data.ClusterSelector,
+		selector,
+		&resp.Diagnostics,
+	)
 	data.Strategy = types.StringValue(orDefault(nestedString(crs, "spec", "strategy"), "ApplyOnce"))
 	manifests, secrets, err := r.readHolders(ctx, client, crs)
 	if err != nil && !errors.Is(err, capi.ErrObjectNotFound) {
@@ -1369,7 +1374,8 @@ func (r *clusterResourceSetResource) Delete(
 	}
 	ctx, cancel := context.WithTimeout(ctx, deleteTimeout)
 	defer cancel()
-	client, d := r.pd.objectClient(ctx)
+	client, _, cleanup, d := objectClientFor(ctx, data.Cluster)
+	defer cleanup()
 	resp.Diagnostics.Append(d...)
 	if d.HasError() {
 		return
@@ -1392,7 +1398,7 @@ func (r *clusterResourceSetResource) Delete(
 			client,
 			kinds,
 			namespace,
-			addonClusterSelector(data.Cluster.ValueString(), selector),
+			addonClusterSelector(clusterRefName(ctx, data.Cluster), selector),
 			objectsFromState(ctx, data.Objects, &resp.Diagnostics),
 			&resp.Diagnostics,
 		)
@@ -1432,7 +1438,12 @@ func (r *clusterResourceSetResource) ImportState(
 	if resp.Diagnostics.HasError() {
 		return
 	}
-	parts := strings.Split(strings.TrimSpace(importedID), "/")
+	rest, conn, err := splitImportConnection(importedID)
+	if err != nil {
+		resp.Diagnostics.AddError("Invalid import ID", err.Error())
+		return
+	}
+	parts := strings.Split(strings.TrimSpace(rest), "/")
 	if len(parts) != 2 || parts[0] == "" || parts[1] == "" {
 		resp.Diagnostics.AddError(
 			"Invalid import ID",
@@ -1440,7 +1451,8 @@ func (r *clusterResourceSetResource) ImportState(
 		)
 		return
 	}
-	client, d := r.pd.objectClient(ctx)
+	client, cleanup, d := importClient(ctx, conn, "")
+	defer cleanup()
 	resp.Diagnostics.Append(d...)
 	if d.HasError() {
 		return
@@ -1464,11 +1476,11 @@ func (r *clusterResourceSetResource) ImportState(
 	data := clusterResourceSetResourceModel{
 		Timeouts: timeoutsNullValue(),
 		ID: types.StringValue(
-			importedID,
+			strings.TrimSpace(rest),
 		),
 		Name:            types.StringValue(parts[1]),
 		Namespace:       types.StringValue(parts[0]),
-		Cluster:         types.StringNull(),
+		Cluster:         types.ObjectNull(clusterRefAttrTypes()),
 		ClusterSelector: types.MapNull(types.StringType),
 		Strategy: types.StringValue(
 			orDefault(nestedString(crs, "spec", "strategy"), "ApplyOnce"),
@@ -1481,10 +1493,20 @@ func (r *clusterResourceSetResource) ImportState(
 		Wait:     types.ObjectNull(resourceSetWaitAttrTypes()),
 		Manifest: types.StringNull(),
 	}
+	clusterName := types.StringNull()
 	if len(selector) == 1 && selector[clusterNameLabel] != "" {
-		data.Cluster = types.StringValue(selector[clusterNameLabel])
+		clusterName = types.StringValue(selector[clusterNameLabel])
 	}
-	setSelectorFromLive(ctx, &data.Cluster, &data.ClusterSelector, selector, &resp.Diagnostics)
+	ref, d := buildClusterRef(ctx, clusterName, parts[0], conn)
+	resp.Diagnostics.Append(d...)
+	data.Cluster = ref
+	setSelectorFromLive(
+		ctx,
+		clusterRefName(ctx, data.Cluster),
+		&data.ClusterSelector,
+		selector,
+		&resp.Diagnostics,
+	)
 	manifests, secrets, err := r.readHolders(ctx, client, crs)
 	if err != nil {
 		resp.Diagnostics.AddError("Reading manifests", err.Error())
@@ -1511,4 +1533,11 @@ func (r *clusterResourceSetResource) ImportState(
 	resp.Diagnostics.Append(resp.State.Set(ctx, &data)...)
 	resp.Diagnostics.Append(
 		setIdentity(ctx, resp.Identity, namespacedIdentity(data.Namespace, data.Name))...)
+}
+
+// UpgradeState turns a version-0 `cluster` name into a cluster reference.
+func (r *clusterResourceSetResource) UpgradeState(
+	context.Context,
+) map[int64]resource.StateUpgrader {
+	return clusterRefUpgraders()
 }

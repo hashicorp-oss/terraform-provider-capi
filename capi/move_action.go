@@ -7,6 +7,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"time"
 
 	"github.com/hashicorp/terraform-plugin-framework/action"
 	"github.com/hashicorp/terraform-plugin-framework/action/schema"
@@ -28,9 +29,8 @@ type moveAction struct {
 func NewMoveAction() action.Action { return &moveAction{} }
 
 type moveActionModel struct {
-	Namespace      types.String `tfsdk:"namespace"`
-	FromKubeconfig types.String `tfsdk:"from_kubeconfig"`
-	ToKubeconfig   types.String `tfsdk:"to_kubeconfig"`
+	Cluster      types.Object `tfsdk:"cluster"` // clusterRefModel
+	ToKubeconfig types.String `tfsdk:"to_kubeconfig"`
 }
 
 func (a *moveAction) Metadata(
@@ -47,13 +47,11 @@ func (a *moveAction) Schema(
 	resp *action.SchemaResponse,
 ) {
 	resp.Schema = schema.Schema{
-		MarkdownDescription: "`clusterctl move`: carry every CAPI object of a namespace, with what they own (Hardware, rufio Machines, Workflows, HelmChartProxies and the rest), from one management cluster to another whose providers are already installed. Clusters are paused on the source and resumed on the target by clusterctl. The source defaults to the management cluster the provider block names.",
+		MarkdownDescription: "`clusterctl move`: carry every CAPI object of a namespace, with what they own (Hardware, rufio Machines, Workflows, HelmChartProxies and the rest), from one management cluster to another whose providers are already installed. Clusters are paused on the source and resumed on the target by clusterctl. The source is `cluster`'s management cluster, and the namespace the cluster's.",
 		Attributes: map[string]schema.Attribute{
-			"namespace": namespaceAttribute(),
-			"from_kubeconfig": schema.StringAttribute{
-				MarkdownDescription: "Kubeconfig content of the source management cluster. Default: the provider block's.",
-				Optional:            true,
-			},
+			"cluster": clusterRefActionAttribute(
+				clusterRefDescription + " Its namespace is moved, from its management cluster.",
+			),
 			"to_kubeconfig": schema.StringAttribute{
 				MarkdownDescription: "Kubeconfig content of the target management cluster.",
 				Required:            true,
@@ -82,22 +80,18 @@ func (a *moveAction) Invoke(
 		p := filepath.Join(dir, name)
 		return p, os.WriteFile(p, []byte(content), 0o600)
 	}
-	from := &capi.Cluster{Name: "source"}
-	if data.FromKubeconfig.ValueString() != "" {
-		p, err := write("from.kubeconfig", data.FromKubeconfig.ValueString())
-		if err != nil {
-			resp.Diagnostics.AddError("Preparing move", err.Error())
-			return
-		}
-		from.KubeconfigPath = p
-	} else {
-		conn, d := a.pd.managementOrDiag(ctx)
-		resp.Diagnostics.Append(d...)
-		if d.HasError() {
-			return
-		}
-		from.KubeconfigPath = conn.KubeconfigPath
+	ref, connection, d := readClusterRef(ctx, data.Cluster)
+	resp.Diagnostics.Append(d...)
+	if d.HasError() {
+		return
 	}
+	conn, cleanup, err := connection.open(ctx, ref.Name.ValueString(), time.Hour)
+	defer cleanup()
+	if err != nil {
+		resp.Diagnostics.AddError("Cluster connection", err.Error())
+		return
+	}
+	from := &capi.Cluster{Name: "source", KubeconfigPath: conn.KubeconfigPath}
 	toPath, err := write("to.kubeconfig", data.ToKubeconfig.ValueString())
 	if err != nil {
 		resp.Diagnostics.AddError("Preparing move", err.Error())
@@ -107,12 +101,12 @@ func (a *moveAction) Invoke(
 	if a.mover == nil {
 		a.mover = capi.NewClusterctlMover("")
 	}
-	progress(resp, "Moving CAPI objects of namespace %s", namespaceOf(data.Namespace))
+	progress(resp, "Moving CAPI objects of namespace %s", ref.Namespace.ValueString())
 	if err := a.mover.Move(
 		ctx,
 		from,
 		to,
-		capi.MoveOptions{Namespace: namespaceOf(data.Namespace)},
+		capi.MoveOptions{Namespace: ref.Namespace.ValueString()},
 	); err != nil {
 		resp.Diagnostics.AddError("Moving CAPI objects", err.Error())
 	}

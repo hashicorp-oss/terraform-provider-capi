@@ -383,16 +383,3 @@ spec:
   replicas: 2
 ---
 `
-
-func TestSelectorHelpers(t *testing.T) {
-	if got := addonClusterSelector(
-		"prod",
-		map[string]string{"tier": "x"},
-	); got[clusterNameLabel] != "prod" ||
-		len(got) != 1 {
-		t.Errorf("cluster wins: %v", got)
-	}
-	if got := addonClusterSelector("", map[string]string{"tier": "x"}); got["tier"] != "x" {
-		t.Errorf("selector = %v", got)
-	}
-}

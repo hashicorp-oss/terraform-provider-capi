@@ -32,10 +32,11 @@ import (
 )
 
 var (
-	_ resource.Resource                = &helmChartProxyResource{}
-	_ resource.ResourceWithIdentity    = &helmChartProxyResource{}
-	_ resource.ResourceWithConfigure   = &helmChartProxyResource{}
-	_ resource.ResourceWithImportState = &helmChartProxyResource{}
+	_ resource.Resource                 = &helmChartProxyResource{}
+	_ resource.ResourceWithIdentity     = &helmChartProxyResource{}
+	_ resource.ResourceWithUpgradeState = &helmChartProxyResource{}
+	_ resource.ResourceWithConfigure    = &helmChartProxyResource{}
+	_ resource.ResourceWithImportState  = &helmChartProxyResource{}
 )
 
 // CAAPH labels and conditions.
@@ -66,7 +67,7 @@ type helmChartProxyResourceModel struct {
 	ID              types.String   `tfsdk:"id"`
 	Name            types.String   `tfsdk:"name"`
 	Namespace       types.String   `tfsdk:"namespace"`
-	Cluster         types.String   `tfsdk:"cluster"`
+	Cluster         types.Object   `tfsdk:"cluster"` // clusterRefModel
 	ClusterSelector types.Map      `tfsdk:"cluster_selector"`
 	Chart           types.Object   `tfsdk:"chart"`
 	Release         types.Object   `tfsdk:"release"`
@@ -275,7 +276,8 @@ func (r *helmChartProxyResource) Schema(
 	resp *resource.SchemaResponse,
 ) {
 	resp.Schema = schema.Schema{
-		MarkdownDescription: "A Helm chart the addon provider for Helm (CAAPH) installs on every cluster `cluster_selector` matches, the way `aws_eks_addon` installs an addon on an EKS cluster: a `HelmChartProxy` on the management cluster the provider block names. CAAPH creates a `HelmReleaseProxy` per matched cluster and runs Helm through that cluster's kubeconfig Secret; `wait` watches those and, when one fails, quotes Helm's message and revision. Requires the `helm` addon provider on the management cluster. Import with `namespace/name`.",
+		Version:             1,
+		MarkdownDescription: "A Helm chart the addon provider for Helm (CAAPH) installs on `cluster` (or every cluster `cluster_selector` matches), the way `aws_eks_addon` installs an addon on an EKS cluster: a `HelmChartProxy` on the cluster's management cluster. CAAPH creates a `HelmReleaseProxy` per matched cluster and runs Helm through that cluster's kubeconfig Secret; `wait` watches those and, when one fails, quotes Helm's message and revision. Requires the `helm` addon provider on the management cluster. Import with `namespace/name[@<context>]`.",
 		Attributes: map[string]schema.Attribute{
 			"id": schema.StringAttribute{
 				Computed:      true,
@@ -293,12 +295,9 @@ func (r *helmChartProxyResource) Schema(
 				Default:             stringdefault.StaticString("default"),
 				PlanModifiers:       []planmodifier.String{stringplanmodifier.RequiresReplace()},
 			},
-			"cluster": schema.StringAttribute{
-				MarkdownDescription: "Install on this one cluster (selects by its `cluster.x-k8s.io/cluster-name` label). Exclusive with `cluster_selector`.",
-				Optional:            true,
-			},
+			"cluster": helmChartProxyClusterAttribute(),
 			"cluster_selector": schema.MapAttribute{
-				MarkdownDescription: "Install on every Cluster in the namespace carrying these labels. Exclusive with `cluster`.",
+				MarkdownDescription: "Install on every Cluster in the namespace carrying these labels instead of `cluster` alone; `cluster` then only names the management cluster.",
 				ElementType:         types.StringType,
 				Optional:            true,
 			},
@@ -918,10 +917,7 @@ func (r *helmChartProxyResource) inputs(
 	}
 	selector, d := stringMap(ctx, data.ClusterSelector)
 	diags.Append(d...)
-	if data.Cluster.ValueString() != "" && len(selector) > 0 {
-		diags.AddError("Invalid helm chart proxy", "cluster and cluster_selector are exclusive.")
-	}
-	in.ClusterSelector = addonClusterSelector(data.Cluster.ValueString(), selector)
+	in.ClusterSelector = addonClusterSelector(clusterRefName(ctx, data.Cluster), selector)
 	var chart helmChartModel
 	diags.Append(data.Chart.As(ctx, &chart, basetypes.ObjectAsOptions{})...)
 	in.ChartName, in.RepoURL, in.Version = chart.Name.ValueString(), chart.Repository.ValueString(), chart.Version.ValueString()
@@ -1001,33 +997,46 @@ func (r *helmChartProxyResource) inputs(
 	return in, diags
 }
 
-// addonClusterSelector is the selector of an addon resource: the one
-// cluster's name label, or the labels given.
+// addonClusterSelector is the selector of an addon resource: the labels
+// given, or else the one referenced cluster's name label.
 func addonClusterSelector(cluster string, selector map[string]string) map[string]string {
-	if cluster != "" {
-		return map[string]string{clusterNameLabel: cluster}
+	if len(selector) > 0 {
+		return selector
 	}
-	return selector
+	if cluster == "" {
+		return nil
+	}
+	return map[string]string{clusterNameLabel: cluster}
 }
 
-// setSelectorFromLive folds a live selector back into cluster or
-// cluster_selector, keeping the form the configuration used.
+// setSelectorFromLive folds a live selector back into cluster_selector:
+// null when it is the referenced cluster's own name label, the live labels
+// otherwise.
 func setSelectorFromLive(
 	ctx context.Context,
-	cluster *types.String,
+	cluster string,
 	selector *types.Map,
 	live map[string]string,
 	diags *diag.Diagnostics,
 ) {
-	if !cluster.IsNull() && len(live) == 1 && live[clusterNameLabel] != "" {
-		*cluster = types.StringValue(live[clusterNameLabel])
+	if len(live) == 1 && cluster != "" && live[clusterNameLabel] == cluster {
 		*selector = types.MapNull(types.StringType)
 		return
 	}
 	m, d := types.MapValueFrom(ctx, types.StringType, live)
 	diags.Append(d...)
-	*cluster = types.StringNull()
 	*selector = m
+}
+
+// helmChartProxyClusterAttribute is the proxy's cluster reference. A
+// HelmChartProxy's selector can change in place, so a different cluster
+// name updates it rather than replacing it.
+func helmChartProxyClusterAttribute() schema.SingleNestedAttribute {
+	a := clusterRefInputAttribute(
+		"The cluster to install on (selects by its `cluster.x-k8s.io/cluster-name` label unless `cluster_selector` is set), and the connection to its management cluster.",
+	)
+	a.PlanModifiers = nil
+	return a
 }
 
 func keepBool(configured types.Bool, live *bool) types.Bool {
@@ -1056,7 +1065,13 @@ func (r *helmChartProxyResource) setFromLive(
 	live helmChartProxyInputs,
 ) diag.Diagnostics {
 	var diags diag.Diagnostics
-	setSelectorFromLive(ctx, &data.Cluster, &data.ClusterSelector, live.ClusterSelector, &diags)
+	setSelectorFromLive(
+		ctx,
+		clusterRefName(ctx, data.Cluster),
+		&data.ClusterSelector,
+		live.ClusterSelector,
+		&diags,
+	)
 	var chart helmChartModel
 	if !data.Chart.IsNull() {
 		diags.Append(data.Chart.As(ctx, &chart, basetypes.ObjectAsOptions{})...)
@@ -1442,7 +1457,8 @@ func (r *helmChartProxyResource) apply(
 	data *helmChartProxyResourceModel,
 	diags *diag.Diagnostics,
 ) {
-	client, d := r.pd.objectClient(ctx)
+	client, _, cleanup, d := objectClientFor(ctx, data.Cluster)
+	defer cleanup()
 	diags.Append(d...)
 	if diags.HasError() {
 		return
@@ -1503,7 +1519,17 @@ func (r *helmChartProxyResource) Read(
 	// The identity follows from the state, whatever the read finds.
 	resp.Diagnostics.Append(
 		setIdentity(ctx, resp.Identity, namespacedIdentity(data.Namespace, data.Name))...)
-	client, d := r.pd.objectClient(ctx)
+	if refConnectionMissing(
+		ctx,
+		data.Cluster,
+		"capi_helm_chart_proxy "+data.ID.ValueString(),
+		&resp.Diagnostics,
+	) {
+		resp.Diagnostics.Append(resp.State.Set(ctx, &data)...)
+		return
+	}
+	client, _, cleanup, d := objectClientFor(ctx, data.Cluster)
+	defer cleanup()
 	resp.Diagnostics.Append(d...)
 	if d.HasError() {
 		return
@@ -1568,7 +1594,8 @@ func (r *helmChartProxyResource) Delete(
 	}
 	ctx, cancel := context.WithTimeout(ctx, deleteTimeout)
 	defer cancel()
-	client, d := r.pd.objectClient(ctx)
+	client, _, cleanup, d := objectClientFor(ctx, data.Cluster)
+	defer cleanup()
 	resp.Diagnostics.Append(d...)
 	if d.HasError() {
 		return
@@ -1725,7 +1752,12 @@ func (r *helmChartProxyResource) ImportState(
 	if resp.Diagnostics.HasError() {
 		return
 	}
-	parts := strings.Split(strings.TrimSpace(importedID), "/")
+	rest, conn, err := splitImportConnection(importedID)
+	if err != nil {
+		resp.Diagnostics.AddError("Invalid import ID", err.Error())
+		return
+	}
+	parts := strings.Split(strings.TrimSpace(rest), "/")
 	if len(parts) != 2 || parts[0] == "" || parts[1] == "" {
 		resp.Diagnostics.AddError(
 			"Invalid import ID",
@@ -1733,7 +1765,8 @@ func (r *helmChartProxyResource) ImportState(
 		)
 		return
 	}
-	client, d := r.pd.objectClient(ctx)
+	client, cleanup, d := importClient(ctx, conn, "")
+	defer cleanup()
 	resp.Diagnostics.Append(d...)
 	if d.HasError() {
 		return
@@ -1757,11 +1790,11 @@ func (r *helmChartProxyResource) ImportState(
 	data := helmChartProxyResourceModel{
 		Timeouts: timeoutsNullValue(),
 		ID: types.StringValue(
-			importedID,
+			strings.TrimSpace(rest),
 		),
 		Name:            types.StringValue(parts[1]),
 		Namespace:       types.StringValue(parts[0]),
-		Cluster:         types.StringNull(),
+		Cluster:         types.ObjectNull(clusterRefAttrTypes()),
 		ClusterSelector: types.MapNull(types.StringType),
 		Chart: types.ObjectNull(
 			helmChartAttrTypes(),
@@ -1778,13 +1811,23 @@ func (r *helmChartProxyResource) ImportState(
 		ForceDelete: types.BoolValue(false),
 		Manifest:    types.StringNull(),
 	}
-	// Prefer the one-cluster form when the selector is a cluster name.
+	// The reference names the selected cluster when the selector is one
+	// cluster's name; otherwise its name is left to the configuration.
+	clusterName := types.StringNull()
 	if len(live.ClusterSelector) == 1 && live.ClusterSelector[clusterNameLabel] != "" {
-		data.Cluster = types.StringValue(live.ClusterSelector[clusterNameLabel])
+		clusterName = types.StringValue(live.ClusterSelector[clusterNameLabel])
 	}
+	ref, d := buildClusterRef(ctx, clusterName, parts[0], conn)
+	resp.Diagnostics.Append(d...)
+	data.Cluster = ref
 	resp.Diagnostics.Append(r.setFromLive(ctx, &data, live)...)
 	resp.Diagnostics.Append(r.fill(ctx, &data, obj, releases)...)
 	resp.Diagnostics.Append(resp.State.Set(ctx, &data)...)
 	resp.Diagnostics.Append(
 		setIdentity(ctx, resp.Identity, namespacedIdentity(data.Namespace, data.Name))...)
+}
+
+// UpgradeState turns a version-0 `cluster` name into a cluster reference.
+func (r *helmChartProxyResource) UpgradeState(context.Context) map[int64]resource.StateUpgrader {
+	return clusterRefUpgraders()
 }

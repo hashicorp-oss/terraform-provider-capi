@@ -18,7 +18,6 @@ import (
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/booldefault"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/planmodifier"
-	"github.com/hashicorp/terraform-plugin-framework/resource/schema/stringdefault"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/stringplanmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/schema/validator"
 	"github.com/hashicorp/terraform-plugin-framework/types"
@@ -30,10 +29,11 @@ import (
 )
 
 var (
-	_ resource.Resource                = &machineDeploymentResource{}
-	_ resource.ResourceWithIdentity    = &machineDeploymentResource{}
-	_ resource.ResourceWithConfigure   = &machineDeploymentResource{}
-	_ resource.ResourceWithImportState = &machineDeploymentResource{}
+	_ resource.Resource                 = &machineDeploymentResource{}
+	_ resource.ResourceWithIdentity     = &machineDeploymentResource{}
+	_ resource.ResourceWithUpgradeState = &machineDeploymentResource{}
+	_ resource.ResourceWithConfigure    = &machineDeploymentResource{}
+	_ resource.ResourceWithImportState  = &machineDeploymentResource{}
 )
 
 // NewMachineDeploymentResource returns the capi_machine_deployment resource.
@@ -53,7 +53,7 @@ type machineDeploymentResource struct {
 // machineDeploymentResourceModel is the capi_machine_deployment model.
 type machineDeploymentResourceModel struct {
 	ID            types.String   `tfsdk:"id"`
-	Cluster       types.String   `tfsdk:"cluster"`
+	Cluster       types.Object   `tfsdk:"cluster"` // clusterRefModel
 	Namespace     types.String   `tfsdk:"namespace"`
 	Name          types.String   `tfsdk:"name"`
 	Replicas      types.Int64    `tfsdk:"replicas"`
@@ -217,23 +217,21 @@ func (r *machineDeploymentResource) Schema(
 	resp *resource.SchemaResponse,
 ) {
 	resp.Schema = schema.Schema{
-		MarkdownDescription: "A node group of a cluster on the management cluster the provider block names, the way `aws_eks_node_group` is one of an EKS cluster: a `MachineDeployment` (`template`), or one entry of the Cluster's topology workers when the cluster uses a ClusterClass (`class`), owned by this resource's own field manager so `capi_cluster` and other groups never touch it. The API version, the default Kubernetes version, the failure domains and the worker classes come from the live Cluster; the configuration states only what the group is. `replicas` and `autoscaling` are exclusive: with autoscaling the cluster autoscaler owns the count and it never shows as drift. Import with `namespace/cluster/name`.",
+		Version:             1,
+		MarkdownDescription: "A node group of a cluster on the management cluster the provider block names, the way `aws_eks_node_group` is one of an EKS cluster: a `MachineDeployment` (`template`), or one entry of the Cluster's topology workers when the cluster uses a ClusterClass (`class`), owned by this resource's own field manager so `capi_cluster` and other groups never touch it. The API version, the default Kubernetes version, the failure domains and the worker classes come from the live Cluster; the configuration states only what the group is. `replicas` and `autoscaling` are exclusive: with autoscaling the cluster autoscaler owns the count and it never shows as drift. Import with `namespace/cluster/name[@<context>]`.",
 		Attributes: map[string]schema.Attribute{
 			"id": schema.StringAttribute{
 				Computed:      true,
 				PlanModifiers: []planmodifier.String{stringplanmodifier.UseStateForUnknown()},
 			},
-			"cluster": schema.StringAttribute{
-				MarkdownDescription: "Name of the Cluster.",
-				Required:            true,
-				PlanModifiers:       []planmodifier.String{stringplanmodifier.RequiresReplace()},
-			},
+			"cluster": clusterRefInputAttribute("The Cluster the node group belongs to."),
 			"namespace": schema.StringAttribute{
-				MarkdownDescription: "Namespace of the Cluster. Default `default`.",
-				Optional:            true,
+				MarkdownDescription: "Namespace of the node group: the Cluster's (`cluster.namespace`).",
 				Computed:            true,
-				Default:             stringdefault.StaticString("default"),
-				PlanModifiers:       []planmodifier.String{stringplanmodifier.RequiresReplace()},
+				PlanModifiers: []planmodifier.String{
+					namespaceFromClusterRef(),
+					stringplanmodifier.RequiresReplace(),
+				},
 			},
 			"name": schema.StringAttribute{
 				MarkdownDescription: "Group name: the MachineDeployment's name, or the topology entry's.",
@@ -400,8 +398,8 @@ func (r *machineDeploymentResource) inputs(
 ) (nodeGroupInputs, diag.Diagnostics) {
 	var diags diag.Diagnostics
 	in := nodeGroupInputs{
-		Cluster:       data.Cluster.ValueString(),
-		Namespace:     data.Namespace.ValueString(),
+		Cluster:       clusterRefName(ctx, data.Cluster),
+		Namespace:     clusterRefNamespace(ctx, data.Cluster),
 		Name:          data.Name.ValueString(),
 		CoreVersion:   facts.CoreVersion,
 		FailureDomain: data.FailureDomain.ValueString(),
@@ -578,7 +576,11 @@ func (r *machineDeploymentResource) Create(
 		setIdentity(
 			ctx,
 			resp.Identity,
-			nodeGroupIdentity(data.Namespace, data.Cluster, data.Name),
+			nodeGroupIdentity(
+				data.Namespace,
+				types.StringValue(clusterRefName(ctx, data.Cluster)),
+				data.Name,
+			),
 		)...)
 }
 
@@ -609,7 +611,11 @@ func (r *machineDeploymentResource) Update(
 		setIdentity(
 			ctx,
 			resp.Identity,
-			nodeGroupIdentity(data.Namespace, data.Cluster, data.Name),
+			nodeGroupIdentity(
+				data.Namespace,
+				types.StringValue(clusterRefName(ctx, data.Cluster)),
+				data.Name,
+			),
 		)...)
 }
 
@@ -620,12 +626,18 @@ func (r *machineDeploymentResource) apply(
 	data *machineDeploymentResourceModel,
 	diags *diag.Diagnostics,
 ) {
-	client, d := r.pd.objectClient(ctx)
+	client, _, cleanup, d := objectClientFor(ctx, data.Cluster)
+	defer cleanup()
 	diags.Append(d...)
 	if diags.HasError() {
 		return
 	}
-	facts, _, err := r.facts(ctx, client, data.Namespace.ValueString(), data.Cluster.ValueString())
+	facts, _, err := r.facts(
+		ctx,
+		client,
+		data.Namespace.ValueString(),
+		clusterRefName(ctx, data.Cluster),
+	)
 	if err != nil {
 		diags.AddError("Reading cluster", err.Error())
 		return
@@ -903,9 +915,23 @@ func (r *machineDeploymentResource) Read(
 		setIdentity(
 			ctx,
 			resp.Identity,
-			nodeGroupIdentity(data.Namespace, data.Cluster, data.Name),
+			nodeGroupIdentity(
+				data.Namespace,
+				types.StringValue(clusterRefName(ctx, data.Cluster)),
+				data.Name,
+			),
 		)...)
-	client, d := r.pd.objectClient(ctx)
+	if refConnectionMissing(
+		ctx,
+		data.Cluster,
+		"capi_machine_deployment "+data.ID.ValueString(),
+		&resp.Diagnostics,
+	) {
+		resp.Diagnostics.Append(resp.State.Set(ctx, &data)...)
+		return
+	}
+	client, _, cleanup, d := objectClientFor(ctx, data.Cluster)
+	defer cleanup()
 	resp.Diagnostics.Append(d...)
 	if d.HasError() {
 		return
@@ -914,7 +940,7 @@ func (r *machineDeploymentResource) Read(
 		ctx,
 		client,
 		data.Namespace.ValueString(),
-		data.Cluster.ValueString(),
+		clusterRefName(ctx, data.Cluster),
 	)
 	if errors.Is(err, capi.ErrObjectNotFound) {
 		resp.State.RemoveResource(ctx)
@@ -943,7 +969,7 @@ func (r *machineDeploymentResource) Read(
 			fmt.Sprintf(
 				"%s=%s,%s=%s",
 				clusterNameLabel,
-				data.Cluster.ValueString(),
+				clusterRefName(ctx, data.Cluster),
 				topologyDeploymentLabel,
 				data.Name.ValueString(),
 			),
@@ -985,7 +1011,11 @@ func (r *machineDeploymentResource) Read(
 		setIdentity(
 			ctx,
 			resp.Identity,
-			nodeGroupIdentity(data.Namespace, data.Cluster, data.Name),
+			nodeGroupIdentity(
+				data.Namespace,
+				types.StringValue(clusterRefName(ctx, data.Cluster)),
+				data.Name,
+			),
 		)...)
 }
 
@@ -1007,14 +1037,20 @@ func (r *machineDeploymentResource) Delete(
 	}
 	ctx, cancel := context.WithTimeout(ctx, deleteTimeout)
 	defer cancel()
-	client, d := r.pd.objectClient(ctx)
+	client, _, cleanup, d := objectClientFor(ctx, data.Cluster)
+	defer cleanup()
 	resp.Diagnostics.Append(d...)
 	if d.HasError() {
 		return
 	}
 	_, timeout, d := objectWaitFromModel(ctx, data.Wait, nodeGroupWaitDefaults)
 	resp.Diagnostics.Append(d...)
-	facts, _, err := r.facts(ctx, client, data.Namespace.ValueString(), data.Cluster.ValueString())
+	facts, _, err := r.facts(
+		ctx,
+		client,
+		data.Namespace.ValueString(),
+		clusterRefName(ctx, data.Cluster),
+	)
 	if errors.Is(err, capi.ErrObjectNotFound) {
 		return // the cluster is gone, and the group with it
 	}
@@ -1126,19 +1162,20 @@ func (r *machineDeploymentResource) ImportState(
 	if resp.Diagnostics.HasError() {
 		return
 	}
-	parts := strings.Split(strings.TrimSpace(importedID), "/")
-	if len(parts) != 3 || parts[0] == "" || parts[1] == "" || parts[2] == "" {
-		resp.Diagnostics.AddError(
-			"Invalid import ID",
-			fmt.Sprintf("Expected namespace/cluster/name, got %q.", importedID),
-		)
+	namespace, clusterName, name, conn, err := parseNodeGroupImportID(importedID)
+	if err != nil {
+		resp.Diagnostics.AddError("Invalid import ID", err.Error())
 		return
 	}
-	client, d := r.pd.objectClient(ctx)
+	parts := []string{namespace, clusterName, name}
+	client, cleanup, d := importClient(ctx, conn, clusterName)
+	defer cleanup()
 	resp.Diagnostics.Append(d...)
 	if d.HasError() {
 		return
 	}
+	ref, d := buildClusterRef(ctx, types.StringValue(clusterName), namespace, conn)
+	resp.Diagnostics.Append(d...)
 	facts, cluster, err := r.facts(ctx, client, parts[0], parts[1])
 	if err != nil {
 		resp.Diagnostics.AddError("Reading cluster", err.Error())
@@ -1146,9 +1183,9 @@ func (r *machineDeploymentResource) ImportState(
 	}
 	data := machineDeploymentResourceModel{
 		ID: types.StringValue(
-			importedID,
+			strings.Join(parts, "/"),
 		),
-		Cluster:     types.StringValue(parts[1]),
+		Cluster:     ref,
 		Namespace:   types.StringValue(parts[0]),
 		Name:        types.StringValue(parts[2]),
 		Replicas:    types.Int64Null(),
@@ -1273,6 +1310,33 @@ func (r *machineDeploymentResource) ImportState(
 		setIdentity(
 			ctx,
 			resp.Identity,
-			nodeGroupIdentity(data.Namespace, data.Cluster, data.Name),
+			nodeGroupIdentity(
+				data.Namespace,
+				types.StringValue(clusterRefName(ctx, data.Cluster)),
+				data.Name,
+			),
 		)...)
+}
+
+// UpgradeState turns a version-0 `cluster` name into a cluster reference.
+func (r *machineDeploymentResource) UpgradeState(context.Context) map[int64]resource.StateUpgrader {
+	return clusterRefUpgraders()
+}
+
+// parseNodeGroupImportID parses `namespace/cluster/name[@<context>]`.
+func parseNodeGroupImportID(
+	id string,
+) (namespace, cluster, name string, conn connectionModel, err error) {
+	rest, conn, err := splitImportConnection(id)
+	if err != nil {
+		return "", "", "", conn, err
+	}
+	parts := strings.Split(strings.TrimSpace(rest), "/")
+	if len(parts) != 3 || parts[0] == "" || parts[1] == "" || parts[2] == "" {
+		return "", "", "", conn, fmt.Errorf(
+			"expected namespace/cluster/name[@<context>], got %q",
+			id,
+		)
+	}
+	return parts[0], parts[1], parts[2], conn, nil
 }

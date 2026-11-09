@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"time"
 
 	"github.com/hashicorp/terraform-plugin-framework/attr"
 	"github.com/hashicorp/terraform-plugin-framework/datasource"
@@ -36,8 +37,7 @@ type clusterDataSource struct {
 
 // clusterDataSourceModel is the capi_cluster data source model.
 type clusterDataSourceModel struct {
-	Name                    types.String `tfsdk:"name"`
-	Namespace               types.String `tfsdk:"namespace"`
+	Cluster                 types.Object `tfsdk:"cluster"` // clusterRefModel
 	Phase                   types.String `tfsdk:"phase"`
 	Endpoint                types.String `tfsdk:"endpoint"`
 	KubernetesVersion       types.String `tfsdk:"kubernetes_version"`
@@ -79,16 +79,9 @@ func (d *clusterDataSource) Schema(
 	resp *datasource.SchemaResponse,
 ) {
 	resp.Schema = schema.Schema{
-		MarkdownDescription: "A Cluster on the management cluster the provider block names: its phase, endpoint, conditions and the `clusterctl describe cluster` tree.",
+		MarkdownDescription: "A Cluster, read through its management cluster: its phase, endpoint, conditions and the `clusterctl describe cluster` tree.",
 		Attributes: map[string]schema.Attribute{
-			"name": schema.StringAttribute{
-				MarkdownDescription: "Cluster name.",
-				Required:            true,
-			},
-			"namespace": schema.StringAttribute{
-				MarkdownDescription: "Namespace. Default `default`.",
-				Optional:            true,
-			},
+			"cluster": clusterRefDataSourceAttribute(clusterRefDescription),
 			"phase": schema.StringAttribute{
 				MarkdownDescription: "`status.phase`.",
 				Computed:            true,
@@ -162,24 +155,27 @@ func (d *clusterDataSource) Read(
 	if resp.Diagnostics.HasError() {
 		return
 	}
-	conn, diags := d.pd.managementOrDiag(ctx)
+	ref, connection, diags := readClusterRef(ctx, data.Cluster)
 	resp.Diagnostics.Append(diags...)
 	if diags.HasError() {
 		return
 	}
-	namespace := "default"
-	if !data.Namespace.IsNull() && data.Namespace.ValueString() != "" {
-		namespace = data.Namespace.ValueString()
+	name, namespace := ref.Name.ValueString(), ref.Namespace.ValueString()
+	conn, cleanup, err := connection.open(ctx, name, time.Hour)
+	defer cleanup()
+	if err != nil {
+		resp.Diagnostics.AddError("Cluster connection", err.Error())
+		return
 	}
 	applier := capi.NewDynamicApplier()
-	obj, err := applier.Get(ctx, conn.Cluster, data.Name.ValueString(), namespace)
+	obj, err := applier.Get(ctx, conn.Cluster, name, namespace)
 	if errors.Is(err, capi.ErrClusterNotFound) {
 		resp.Diagnostics.AddError(
 			"Cluster not found",
 			fmt.Sprintf(
 				"Cluster %s/%s does not exist on the management cluster.",
 				namespace,
-				data.Name.ValueString(),
+				name,
 			),
 		)
 		return
@@ -191,7 +187,7 @@ func (d *clusterDataSource) Read(
 	resp.Diagnostics.Append(populateClusterStatus(ctx, &data, obj)...)
 
 	description, err := capi.NewClusterctlInfoRetriever("").
-		Describe(ctx, conn.Cluster, data.Name.ValueString(), namespace)
+		Describe(ctx, conn.Cluster, name, namespace)
 	if err != nil {
 		resp.Diagnostics.AddWarning("Describe unavailable", err.Error())
 	}

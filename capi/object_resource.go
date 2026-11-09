@@ -23,10 +23,11 @@ import (
 )
 
 var (
-	_ resource.Resource                = &objectResource{}
-	_ resource.ResourceWithIdentity    = &objectResource{}
-	_ resource.ResourceWithConfigure   = &objectResource{}
-	_ resource.ResourceWithImportState = &objectResource{}
+	_ resource.Resource                 = &objectResource{}
+	_ resource.ResourceWithIdentity     = &objectResource{}
+	_ resource.ResourceWithUpgradeState = &objectResource{}
+	_ resource.ResourceWithConfigure    = &objectResource{}
+	_ resource.ResourceWithImportState  = &objectResource{}
 )
 
 // NewObjectResource returns the capi_object resource.
@@ -45,6 +46,7 @@ type objectResource struct {
 // objectResourceModel is the capi_object model.
 type objectResourceModel struct {
 	ID             types.String   `tfsdk:"id"`
+	Cluster        types.Object   `tfsdk:"cluster"` // clusterRefModel
 	APIVersion     types.String   `tfsdk:"api_version"`
 	Kind           types.String   `tfsdk:"kind"`
 	ProviderType   types.String   `tfsdk:"provider_type"`
@@ -84,9 +86,17 @@ func (r *objectResource) Schema(
 	_ resource.SchemaRequest,
 	resp *resource.SchemaResponse,
 ) {
+	cluster := clusterRefInputAttribute(
+		"The cluster whose management cluster holds the object: only its `connection` is used.",
+	)
+	// Only the connection matters: another cluster name on the same
+	// management cluster is not a different object.
+	cluster.PlanModifiers = nil
 	resp.Schema = schema.Schema{
-		MarkdownDescription: "One object of an installed provider on the management cluster, server-side applied under this provider's field manager: the generic form of the typed object resources, for kinds they do not cover. `api_version` and `kind` name the object (take them from `data.capi_provider_components`); or give `kind` with `provider_type` and `provider_name` and the version is resolved from the installed CRDs at apply. Read compares every field `spec` sets against the live object; fields a controller owns never show as drift. Import with `kind:namespace/name`.",
+		Version:             1,
+		MarkdownDescription: "One object of an installed provider on the management cluster, server-side applied under this provider's field manager: the generic form of the typed object resources, for kinds they do not cover. `api_version` and `kind` name the object (take them from `data.capi_provider_components`); or give `kind` with `provider_type` and `provider_name` and the version is resolved from the installed CRDs at apply. Read compares every field `spec` sets against the live object; fields a controller owns never show as drift. Import with `kind:namespace/name[@<context>]`.",
 		Attributes: map[string]schema.Attribute{
+			"cluster": cluster,
 			"id": schema.StringAttribute{
 				Computed:      true,
 				PlanModifiers: []planmodifier.String{stringplanmodifier.UseStateForUnknown()},
@@ -308,7 +318,8 @@ func (r *objectResource) apply(
 	data *objectResourceModel,
 	diags *diag.Diagnostics,
 ) {
-	client, d := r.pd.objectClient(ctx)
+	client, _, cleanup, d := objectClientFor(ctx, data.Cluster)
+	defer cleanup()
 	diags.Append(d...)
 	if diags.HasError() {
 		return
@@ -382,7 +393,17 @@ func (r *objectResource) Read(
 	// The identity follows from the state, whatever the read finds.
 	resp.Diagnostics.Append(
 		setIdentity(ctx, resp.Identity, objectIdentity(data.Kind, data.Namespace, data.Name))...)
-	client, d := r.pd.objectClient(ctx)
+	if refConnectionMissing(
+		ctx,
+		data.Cluster,
+		"capi_object "+data.ID.ValueString(),
+		&resp.Diagnostics,
+	) {
+		resp.Diagnostics.Append(resp.State.Set(ctx, &data)...)
+		return
+	}
+	client, _, cleanup, d := objectClientFor(ctx, data.Cluster)
+	defer cleanup()
 	resp.Diagnostics.Append(d...)
 	if d.HasError() {
 		return
@@ -427,7 +448,8 @@ func (r *objectResource) Delete(
 	}
 	ctx, cancel := context.WithTimeout(ctx, deleteTimeout)
 	defer cancel()
-	client, d := r.pd.objectClient(ctx)
+	client, _, cleanup, d := objectClientFor(ctx, data.Cluster)
+	defer cleanup()
 	resp.Diagnostics.Append(d...)
 	if d.HasError() {
 		return
@@ -456,18 +478,24 @@ func (r *objectResource) ImportState(
 	if resp.Diagnostics.HasError() {
 		return
 	}
-	kind, namespace, name, ok := parseObjectImportID(importedID)
+	rest, conn, err := splitImportConnection(importedID)
+	if err != nil {
+		resp.Diagnostics.AddError("Invalid import ID", err.Error())
+		return
+	}
+	kind, namespace, name, ok := parseObjectImportID(rest)
 	if !ok {
 		resp.Diagnostics.AddError(
 			"Invalid import ID",
-			fmt.Sprintf("Expected kind:namespace/name, got %q.", importedID),
+			fmt.Sprintf("Expected kind:namespace/name[@<context>], got %q.", importedID),
 		)
 		return
 	}
 	if namespace == "" {
 		namespace = "default"
 	}
-	client, d := r.pd.objectClient(ctx)
+	client, cleanup, d := importClient(ctx, conn, "")
+	defer cleanup()
 	resp.Diagnostics.Append(d...)
 	if d.HasError() {
 		return
@@ -502,7 +530,14 @@ func (r *objectResource) ImportState(
 	spec, _, _ := unstructured.NestedMap(live.Object, "spec")
 	specVal, d := dynamicFromMap(spec)
 	resp.Diagnostics.Append(d...)
+	clusterName := types.StringNull()
+	if n := live.GetLabels()[clusterNameLabel]; n != "" {
+		clusterName = types.StringValue(n)
+	}
+	ref, d := buildClusterRef(ctx, clusterName, namespace, conn)
+	resp.Diagnostics.Append(d...)
 	data := objectResourceModel{
+		Cluster:  ref,
 		Timeouts: timeoutsNullValue(),
 		ID: types.StringValue(
 			fmt.Sprintf("%s:%s/%s", kind, namespace, name),
@@ -526,4 +561,9 @@ func (r *objectResource) ImportState(
 	resp.Diagnostics.Append(resp.State.Set(ctx, &data)...)
 	resp.Diagnostics.Append(
 		setIdentity(ctx, resp.Identity, objectIdentity(data.Kind, data.Namespace, data.Name))...)
+}
+
+// UpgradeState turns a version-0 `cluster` name into a cluster reference.
+func (r *objectResource) UpgradeState(context.Context) map[int64]resource.StateUpgrader {
+	return clusterRefUpgraders()
 }

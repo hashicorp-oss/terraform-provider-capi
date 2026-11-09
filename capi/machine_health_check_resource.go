@@ -17,7 +17,6 @@ import (
 	"github.com/hashicorp/terraform-plugin-framework/resource"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/planmodifier"
-	"github.com/hashicorp/terraform-plugin-framework/resource/schema/stringdefault"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/stringplanmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/schema/validator"
 	"github.com/hashicorp/terraform-plugin-framework/types"
@@ -29,10 +28,11 @@ import (
 )
 
 var (
-	_ resource.Resource                = &machineHealthCheckResource{}
-	_ resource.ResourceWithIdentity    = &machineHealthCheckResource{}
-	_ resource.ResourceWithConfigure   = &machineHealthCheckResource{}
-	_ resource.ResourceWithImportState = &machineHealthCheckResource{}
+	_ resource.Resource                 = &machineHealthCheckResource{}
+	_ resource.ResourceWithIdentity     = &machineHealthCheckResource{}
+	_ resource.ResourceWithUpgradeState = &machineHealthCheckResource{}
+	_ resource.ResourceWithConfigure    = &machineHealthCheckResource{}
+	_ resource.ResourceWithImportState  = &machineHealthCheckResource{}
 )
 
 // NewMachineHealthCheckResource returns the capi_machine_health_check resource.
@@ -51,7 +51,7 @@ type machineHealthCheckResource struct {
 // machineHealthCheckResourceModel is the capi_machine_health_check model.
 type machineHealthCheckResourceModel struct {
 	ID                         types.String   `tfsdk:"id"`
-	Cluster                    types.String   `tfsdk:"cluster"`
+	Cluster                    types.Object   `tfsdk:"cluster"` // clusterRefModel
 	Namespace                  types.String   `tfsdk:"namespace"`
 	Name                       types.String   `tfsdk:"name"`
 	MachineDeployment          types.String   `tfsdk:"machine_deployment"`
@@ -187,23 +187,21 @@ func (r *machineHealthCheckResource) Schema(
 	resp *resource.SchemaResponse,
 ) {
 	resp.Schema = schema.Schema{
-		MarkdownDescription: "A MachineHealthCheck of a cluster on the management cluster the provider block names: which machines are watched (one of `machine_deployment`, `control_plane` or `selector`), what makes one unhealthy, and when remediation is allowed. The object's API version follows the installed core provider; the v1beta2 and legacy spec shapes render from the same configuration. Import with `namespace/name`.",
+		Version:             1,
+		MarkdownDescription: "A MachineHealthCheck of a cluster on the management cluster the provider block names: which machines are watched (one of `machine_deployment`, `control_plane` or `selector`), what makes one unhealthy, and when remediation is allowed. The object's API version follows the installed core provider; the v1beta2 and legacy spec shapes render from the same configuration. Import with `namespace/name[@<context>]`.",
 		Attributes: map[string]schema.Attribute{
 			"id": schema.StringAttribute{
 				Computed:      true,
 				PlanModifiers: []planmodifier.String{stringplanmodifier.UseStateForUnknown()},
 			},
-			"cluster": schema.StringAttribute{
-				MarkdownDescription: "Name of the Cluster.",
-				Required:            true,
-				PlanModifiers:       []planmodifier.String{stringplanmodifier.RequiresReplace()},
-			},
+			"cluster": clusterRefInputAttribute("The Cluster whose machines are checked."),
 			"namespace": schema.StringAttribute{
-				MarkdownDescription: "Namespace of the Cluster. Default `default`.",
-				Optional:            true,
+				MarkdownDescription: "Namespace of the check: the Cluster's (`cluster.namespace`).",
 				Computed:            true,
-				Default:             stringdefault.StaticString("default"),
-				PlanModifiers:       []planmodifier.String{stringplanmodifier.RequiresReplace()},
+				PlanModifiers: []planmodifier.String{
+					namespaceFromClusterRef(),
+					stringplanmodifier.RequiresReplace(),
+				},
 			},
 			"name": schema.StringAttribute{
 				MarkdownDescription: "Object name.",
@@ -644,8 +642,8 @@ func (r *machineHealthCheckResource) inputs(
 ) (healthCheckInputs, diag.Diagnostics) {
 	var diags diag.Diagnostics
 	in := healthCheckInputs{
-		Cluster:     data.Cluster.ValueString(),
-		Namespace:   data.Namespace.ValueString(),
+		Cluster:     clusterRefName(ctx, data.Cluster),
+		Namespace:   clusterRefNamespace(ctx, data.Cluster),
 		Name:        data.Name.ValueString(),
 		CoreVersion: facts.CoreVersion,
 	}
@@ -924,12 +922,18 @@ func (r *machineHealthCheckResource) apply(
 	data *machineHealthCheckResourceModel,
 	diags *diag.Diagnostics,
 ) {
-	client, d := r.pd.objectClient(ctx)
+	client, _, cleanup, d := objectClientFor(ctx, data.Cluster)
+	defer cleanup()
 	diags.Append(d...)
 	if diags.HasError() {
 		return
 	}
-	facts, err := r.facts(ctx, client, data.Namespace.ValueString(), data.Cluster.ValueString())
+	facts, err := r.facts(
+		ctx,
+		client,
+		clusterRefNamespace(ctx, data.Cluster),
+		clusterRefName(ctx, data.Cluster),
+	)
 	if err != nil {
 		diags.AddError("Reading cluster", err.Error())
 		return
@@ -1011,7 +1015,17 @@ func (r *machineHealthCheckResource) Read(
 	// The identity follows from the state, whatever the read finds.
 	resp.Diagnostics.Append(
 		setIdentity(ctx, resp.Identity, namespacedIdentity(data.Namespace, data.Name))...)
-	client, d := r.pd.objectClient(ctx)
+	if refConnectionMissing(
+		ctx,
+		data.Cluster,
+		"capi_machine_health_check "+data.ID.ValueString(),
+		&resp.Diagnostics,
+	) {
+		resp.Diagnostics.Append(resp.State.Set(ctx, &data)...)
+		return
+	}
+	client, _, cleanup, d := objectClientFor(ctx, data.Cluster)
+	defer cleanup()
 	resp.Diagnostics.Append(d...)
 	if d.HasError() {
 		return
@@ -1047,9 +1061,6 @@ func (r *machineHealthCheckResource) Read(
 		return
 	}
 	live := readLiveHealthCheck(obj)
-	if live.Cluster != "" {
-		data.Cluster = types.StringValue(live.Cluster)
-	}
 	resp.Diagnostics.Append(r.setFromLive(ctx, &data, live)...)
 	resp.Diagnostics.Append(r.fill(ctx, &data, obj)...)
 	resp.Diagnostics.Append(resp.State.Set(ctx, &data)...)
@@ -1075,7 +1086,8 @@ func (r *machineHealthCheckResource) Delete(
 	}
 	ctx, cancel := context.WithTimeout(ctx, deleteTimeout)
 	defer cancel()
-	client, d := r.pd.objectClient(ctx)
+	client, _, cleanup, d := objectClientFor(ctx, data.Cluster)
+	defer cleanup()
 	resp.Diagnostics.Append(d...)
 	if d.HasError() {
 		return
@@ -1119,7 +1131,12 @@ func (r *machineHealthCheckResource) ImportState(
 	if resp.Diagnostics.HasError() {
 		return
 	}
-	parts := strings.Split(strings.TrimSpace(importedID), "/")
+	rest, conn, err := splitImportConnection(importedID)
+	if err != nil {
+		resp.Diagnostics.AddError("Invalid import ID", err.Error())
+		return
+	}
+	parts := strings.Split(strings.TrimSpace(rest), "/")
 	if len(parts) != 2 || parts[0] == "" || parts[1] == "" {
 		resp.Diagnostics.AddError(
 			"Invalid import ID",
@@ -1127,7 +1144,8 @@ func (r *machineHealthCheckResource) ImportState(
 		)
 		return
 	}
-	client, d := r.pd.objectClient(ctx)
+	client, cleanup, d := importClient(ctx, conn, "")
+	defer cleanup()
 	resp.Diagnostics.Append(d...)
 	if d.HasError() {
 		return
@@ -1153,12 +1171,14 @@ func (r *machineHealthCheckResource) ImportState(
 		return
 	}
 	live := readLiveHealthCheck(obj)
+	ref, d := buildClusterRef(ctx, types.StringValue(live.Cluster), parts[0], conn)
+	resp.Diagnostics.Append(d...)
 	data := machineHealthCheckResourceModel{
 		Timeouts: timeoutsNullValue(),
 		ID: types.StringValue(
-			importedID,
+			strings.TrimSpace(rest),
 		),
-		Cluster:   types.StringValue(live.Cluster),
+		Cluster:   ref,
 		Namespace: types.StringValue(parts[0]),
 		Name:      types.StringValue(parts[1]),
 		Wait:      types.ObjectNull(objectWaitAttrTypes()),
@@ -1169,4 +1189,11 @@ func (r *machineHealthCheckResource) ImportState(
 	resp.Diagnostics.Append(resp.State.Set(ctx, &data)...)
 	resp.Diagnostics.Append(
 		setIdentity(ctx, resp.Identity, namespacedIdentity(data.Namespace, data.Name))...)
+}
+
+// UpgradeState turns a version-0 `cluster` name into a cluster reference.
+func (r *machineHealthCheckResource) UpgradeState(
+	context.Context,
+) map[int64]resource.StateUpgrader {
+	return clusterRefUpgraders()
 }

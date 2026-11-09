@@ -57,22 +57,23 @@ func TestKubeconfigEphemeral_DerivedOutlastsTheRun(t *testing.T) {
 	e.Schema(ctx, ephemeral.SchemaRequest{}, schemaResp)
 
 	crt, key := testClusterCA(t)
-	secrets, d := providerSecretsToDynamic(
+	secrets, d := types.MapValueFrom(
 		ctx,
+		types.StringType,
 		map[string]string{"prod-ca/tls.crt": crt, "prod-ca/tls.key": key},
 	)
 	if d.HasError() {
 		t.Fatal(d)
 	}
+	conn := nullConnection()
+	conn.Secrets = secrets
+	conn.Endpoint = types.StringValue("https://10.1.40.100:6443")
 	st := tfsdk.State{
 		Schema: schemaResp.Schema,
 		Raw:    tftypes.NewValue(schemaResp.Schema.Type().TerraformType(ctx), nil),
 	}
 	if d := st.Set(ctx, &kubeconfigEphemeralModel{
-		Cluster:              types.StringValue("prod"),
-		Namespace:            types.StringNull(),
-		Secrets:              secrets,
-		Endpoint:             types.StringValue("https://10.1.40.100:6443"),
+		Cluster:              clusterRefValue(t, "prod", "default", conn),
 		TTL:                  types.StringNull(),
 		Raw:                  types.StringNull(),
 		Host:                 types.StringNull(),

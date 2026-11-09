@@ -37,8 +37,8 @@ type remediateMachineAction struct{ actionBase }
 func NewRemediateMachineAction() action.Action { return &remediateMachineAction{} }
 
 type remediateMachineActionModel struct {
-	Machine   types.String `tfsdk:"machine"`
-	Namespace types.String `tfsdk:"namespace"`
+	Machine types.String `tfsdk:"machine"`
+	Cluster types.Object `tfsdk:"cluster"` // clusterRefModel
 }
 
 func (a *remediateMachineAction) Metadata(
@@ -61,7 +61,9 @@ func (a *remediateMachineAction) Schema(
 				MarkdownDescription: "Machine name.",
 				Required:            true,
 			},
-			"namespace": namespaceAttribute(),
+			"cluster": clusterRefActionAttribute(
+				clusterRefDescription + " The object is in the cluster's namespace.",
+			),
 		},
 	}
 }
@@ -76,7 +78,8 @@ func (a *remediateMachineAction) Invoke(
 	if resp.Diagnostics.HasError() {
 		return
 	}
-	client, d := a.pd.objectClient(ctx)
+	client, _, cleanup, d := objectClientFor(ctx, data.Cluster)
+	defer cleanup()
 	resp.Diagnostics.Append(d...)
 	if d.HasError() {
 		return
@@ -89,13 +92,13 @@ func (a *remediateMachineAction) Invoke(
 	progress(
 		resp,
 		"Marking machine %s/%s for remediation",
-		namespaceOf(data.Namespace),
+		clusterRefNamespace(ctx, data.Cluster),
 		data.Machine.ValueString(),
 	)
 	if _, err := client.Patch(
 		ctx,
 		gvk,
-		namespaceOf(data.Namespace),
+		clusterRefNamespace(ctx, data.Cluster),
 		data.Machine.ValueString(),
 		k8stypes.MergePatchType,
 		remediatePatch(),

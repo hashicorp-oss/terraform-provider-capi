@@ -38,17 +38,14 @@ type kubeconfigEphemeralResource struct {
 
 // kubeconfigEphemeralModel is the capi_kubeconfig model.
 type kubeconfigEphemeralModel struct {
-	Cluster              types.String  `tfsdk:"cluster"`
-	Namespace            types.String  `tfsdk:"namespace"`
-	Secrets              types.Dynamic `tfsdk:"secrets"`
-	Endpoint             types.String  `tfsdk:"endpoint"`
-	TTL                  types.String  `tfsdk:"ttl"`
-	Raw                  types.String  `tfsdk:"raw"`
-	Host                 types.String  `tfsdk:"host"`
-	ClusterCACertificate types.String  `tfsdk:"cluster_ca_certificate"`
-	ClientCertificate    types.String  `tfsdk:"client_certificate"`
-	ClientKey            types.String  `tfsdk:"client_key"`
-	Token                types.String  `tfsdk:"token"`
+	Cluster              types.Object `tfsdk:"cluster"` // clusterRefModel
+	TTL                  types.String `tfsdk:"ttl"`
+	Raw                  types.String `tfsdk:"raw"`
+	Host                 types.String `tfsdk:"host"`
+	ClusterCACertificate types.String `tfsdk:"cluster_ca_certificate"`
+	ClientCertificate    types.String `tfsdk:"client_certificate"`
+	ClientKey            types.String `tfsdk:"client_key"`
+	Token                types.String `tfsdk:"token"`
 }
 
 func (e *kubeconfigEphemeralResource) Metadata(
@@ -65,25 +62,9 @@ func (e *kubeconfigEphemeralResource) Schema(
 	resp *ephemeral.SchemaResponse,
 ) {
 	resp.Schema = schema.Schema{
-		MarkdownDescription: "A workload cluster's kubeconfig for the life of a Terraform run, never written to state. With `secrets` unset it is read from the `<cluster>-kubeconfig` Secret on the management cluster the provider block names, the way `clusterctl get kubeconfig` reads it. With `secrets` set to a `capi_cluster`'s `provider_secrets` it is derived instead: a client certificate for `system:masters`, valid for `ttl`, signed by the cluster CA those secrets carry. That is how a self-managed cluster is reached, since no other authority holds a credential for it. Feed `raw` to the `capi`, `kubernetes` or `helm` provider blocks.",
+		MarkdownDescription: "A cluster's kubeconfig for the life of a Terraform run, never written to state. `cluster` is a `capi_cluster`'s `ref`. For a cluster on an existing management cluster it is read from the `<cluster>-kubeconfig` Secret there, the way `clusterctl get kubeconfig` reads it. For a self-managed cluster (whose `ref` carries its endpoint and root `secrets`) it is derived instead: a client certificate for `system:masters`, valid for `ttl`, signed by the cluster CA. Feed `raw` to the `kubernetes` or `helm` provider blocks.",
 		Attributes: map[string]schema.Attribute{
-			"cluster": schema.StringAttribute{
-				MarkdownDescription: "Cluster name.",
-				Required:            true,
-			},
-			"namespace": schema.StringAttribute{
-				MarkdownDescription: "Namespace of the Cluster object on the management cluster. Default `default`.",
-				Optional:            true,
-			},
-			"secrets": schema.DynamicAttribute{
-				MarkdownDescription: "A `capi_cluster`'s `provider_secrets`: the Talos machine-secrets bundle or the kubeadm CA of a self-managed cluster. When set, the kubeconfig is derived from it and nothing is read from a management cluster.",
-				Optional:            true,
-				Sensitive:           true,
-			},
-			"endpoint": schema.StringAttribute{
-				MarkdownDescription: "API server URL the derived kubeconfig points at, e.g. `https://10.0.0.160:6443`. Required with `secrets`; a `capi_cluster`'s `status.endpoint`.",
-				Optional:            true,
-			},
+			"cluster": clusterRefEphemeralAttribute(clusterRefDescription),
 			"ttl": schema.StringAttribute{
 				MarkdownDescription: "Validity of a derived client certificate, as a Go duration. Default `8h`. Make it outlast the longest run that uses it: Terraform configures a provider block once per run and cannot hand it a renewed certificate, so one that expires mid-apply fails every call after.",
 				Optional:            true,
@@ -154,10 +135,12 @@ func (e *kubeconfigEphemeralResource) Open(
 	if resp.Diagnostics.HasError() {
 		return
 	}
-	namespace := "default"
-	if !data.Namespace.IsNull() && data.Namespace.ValueString() != "" {
-		namespace = data.Namespace.ValueString()
+	ref, conn, d := readClusterRef(ctx, data.Cluster)
+	resp.Diagnostics.Append(d...)
+	if resp.Diagnostics.HasError() {
+		return
 	}
+	name, namespace := ref.Name.ValueString(), ref.Namespace.ValueString()
 	ttl := defaultDerivedTTL
 	if !data.TTL.IsNull() && data.TTL.ValueString() != "" {
 		d, err := time.ParseDuration(data.TTL.ValueString())
@@ -172,22 +155,24 @@ func (e *kubeconfigEphemeralResource) Open(
 	}
 
 	var raw []byte
-	secrets, d := providerSecretsFromDynamic(ctx, data.Secrets)
-	resp.Diagnostics.Append(d...)
+	secrets := map[string]string{}
+	if !conn.Secrets.IsNull() && !conn.Secrets.IsUnknown() {
+		resp.Diagnostics.Append(conn.Secrets.ElementsAs(ctx, &secrets, false)...)
+	}
 	switch {
 	case len(secrets) > 0:
-		root, err := capi.ParseRootSecrets(data.Cluster.ValueString(), secrets)
+		root, err := capi.ParseRootSecrets(name, secrets)
 		if err != nil {
 			resp.Diagnostics.AddError(
 				"No root credential",
-				fmt.Sprintf("secrets for cluster %q: %s.", data.Cluster.ValueString(), err),
+				fmt.Sprintf("secrets for cluster %q: %s.", name, err),
 			)
 			return
 		}
-		if data.Endpoint.IsNull() || data.Endpoint.ValueString() == "" {
+		if conn.Endpoint.IsNull() || conn.Endpoint.ValueString() == "" {
 			resp.Diagnostics.AddError(
 				"Missing endpoint",
-				"endpoint is required to derive a kubeconfig from secrets: the cluster's API server URL (a capi_cluster's status.endpoint).",
+				"cluster.connection.endpoint is required to derive a kubeconfig from secrets: the cluster's API server URL.",
 			)
 			return
 		}
@@ -196,8 +181,8 @@ func (e *kubeconfigEphemeralResource) Open(
 		// the lifetime has to cover the run instead.
 		raw, err = capi.DeriveKubeconfig(
 			root,
-			data.Endpoint.ValueString(),
-			data.Cluster.ValueString(),
+			conn.Endpoint.ValueString(),
+			name,
 			ttl,
 			time.Now(),
 		)
@@ -205,24 +190,19 @@ func (e *kubeconfigEphemeralResource) Open(
 			resp.Diagnostics.AddError("Deriving kubeconfig", err.Error())
 			return
 		}
-	case !data.Secrets.IsNull() && !data.Secrets.IsUnknown():
-		resp.Diagnostics.AddError(
-			"No root credential",
-			"secrets is set but empty; pass a capi_cluster's provider_secrets, or unset it to read the kubeconfig from the management cluster.",
-		)
-		return
 	default:
-		conn, d := e.pd.managementOrDiag(ctx)
-		resp.Diagnostics.Append(d...)
-		if d.HasError() {
+		opened, cleanup, err := conn.open(ctx, name, time.Hour)
+		defer cleanup()
+		if err != nil {
+			resp.Diagnostics.AddError("Cluster connection", err.Error())
 			return
 		}
 		applier := capi.NewDynamicApplier()
 		secret, err := applier.ReadSecret(
 			ctx,
-			conn.Cluster,
+			opened.Cluster,
 			namespace,
-			data.Cluster.ValueString()+"-kubeconfig",
+			name+"-kubeconfig",
 		)
 		if errors.Is(err, capi.ErrClusterNotFound) {
 			resp.Diagnostics.AddError(
@@ -230,7 +210,7 @@ func (e *kubeconfigEphemeralResource) Open(
 				fmt.Sprintf(
 					"Secret %s/%s-kubeconfig does not exist on the management cluster yet: the cluster's control plane has not initialized, or it lives in another namespace.",
 					namespace,
-					data.Cluster.ValueString(),
+					name,
 				),
 			)
 			return
@@ -246,7 +226,7 @@ func (e *kubeconfigEphemeralResource) Open(
 				fmt.Sprintf(
 					"Secret %s/%s-kubeconfig has no `value` key.",
 					namespace,
-					data.Cluster.ValueString(),
+					name,
 				),
 			)
 			return

@@ -35,8 +35,7 @@ func NewPauseAction() action.Action { return &pauseAction{} }
 func NewResumeAction() action.Action { return &pauseAction{resume: true} }
 
 type pauseActionModel struct {
-	Cluster   types.String `tfsdk:"cluster"`
-	Namespace types.String `tfsdk:"namespace"`
+	Cluster types.Object `tfsdk:"cluster"` // clusterRefModel
 }
 
 func (a *pauseAction) Metadata(
@@ -63,11 +62,7 @@ func (a *pauseAction) Schema(
 	resp.Schema = schema.Schema{
 		MarkdownDescription: desc,
 		Attributes: map[string]schema.Attribute{
-			"cluster": schema.StringAttribute{
-				MarkdownDescription: "Cluster name.",
-				Required:            true,
-			},
-			"namespace": namespaceAttribute(),
+			"cluster": clusterRefActionAttribute(clusterRefDescription),
 		},
 	}
 }
@@ -82,7 +77,8 @@ func (a *pauseAction) Invoke(
 	if resp.Diagnostics.HasError() {
 		return
 	}
-	client, d := a.pd.objectClient(ctx)
+	client, _, cleanup, d := objectClientFor(ctx, data.Cluster)
+	defer cleanup()
 	resp.Diagnostics.Append(d...)
 	if d.HasError() {
 		return
@@ -100,14 +96,14 @@ func (a *pauseAction) Invoke(
 		resp,
 		"%s cluster %s/%s",
 		verb,
-		namespaceOf(data.Namespace),
-		data.Cluster.ValueString(),
+		clusterRefNamespace(ctx, data.Cluster),
+		clusterRefName(ctx, data.Cluster),
 	)
 	if _, err := client.Patch(
 		ctx,
 		gvk,
-		namespaceOf(data.Namespace),
-		data.Cluster.ValueString(),
+		clusterRefNamespace(ctx, data.Cluster),
+		clusterRefName(ctx, data.Cluster),
 		k8stypes.MergePatchType,
 		pausePatch(!a.resume),
 	); err != nil {
