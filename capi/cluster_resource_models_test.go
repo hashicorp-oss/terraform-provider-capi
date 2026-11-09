@@ -22,15 +22,35 @@ import (
 
 // --- Schema tests ---
 
-func TestClusterResource_Schema_V5Shape(t *testing.T) {
+func TestClusterResource_Schema_V6Shape(t *testing.T) {
 	ctx := context.Background()
 	resp := &resource.SchemaResponse{}
 	NewClusterResource().Schema(ctx, resource.SchemaRequest{}, resp)
 	if resp.Diagnostics.HasError() {
 		t.Fatalf("schema diagnostics: %v", resp.Diagnostics)
 	}
-	if resp.Schema.Version != 5 {
-		t.Errorf("schema version = %d, want 5", resp.Schema.Version)
+	if resp.Schema.Version != 6 {
+		t.Errorf("schema version = %d, want 6", resp.Schema.Version)
+	}
+	mgmt, ok := resp.Schema.Attributes["management"].(schema.SingleNestedAttribute)
+	if !ok {
+		t.Fatal("management must be a SingleNestedAttribute")
+	}
+	for _, name := range []string{"kubeconfig", "kubernetes", "cluster", "uninstall", "self_managed", "providers", "bootstrap"} {
+		if _, ok := mgmt.Attributes[name]; !ok {
+			t.Errorf("management.%s is missing", name)
+		}
+	}
+	if kc, ok := mgmt.Attributes["kubeconfig"].(schema.StringAttribute); !ok || !kc.Sensitive {
+		t.Error("management.kubeconfig must be a sensitive string")
+	}
+	ref, ok := resp.Schema.Attributes["ref"].(schema.SingleNestedAttribute)
+	if !ok || !ref.Computed {
+		t.Fatal("ref must be a computed SingleNestedAttribute")
+	}
+	if conn, ok := ref.Attributes["connection"].(schema.SingleNestedAttribute); !ok ||
+		!conn.Sensitive {
+		t.Error("ref.connection must be sensitive")
 	}
 	for _, gone := range []string{"cluster_class", "topology", "output", "core", "bootstrap", "ipam", "addon", "cni", "template", "flavor"} {
 		if _, ok := resp.Schema.Attributes[gone]; ok {
@@ -73,11 +93,7 @@ func TestClusterResource_Schema_V5Shape(t *testing.T) {
 	if n, ok := class.Attributes["name"].(schema.StringAttribute); !ok || !n.Required {
 		t.Error("class.name must be required")
 	}
-	mgmt, ok := resp.Schema.Attributes["management"].(schema.SingleNestedAttribute)
-	if !ok {
-		t.Fatal("management must be a SingleNestedAttribute")
-	}
-	for _, gone := range []string{"kubeconfig", "skip_init", "uninstall", "namespace", "addons"} {
+	for _, gone := range []string{"skip_init", "namespace", "addons"} {
 		if _, ok := mgmt.Attributes[gone]; ok {
 			t.Errorf("management.%s must be gone", gone)
 		}
@@ -231,6 +247,8 @@ func baseModel(t *testing.T, ctx context.Context) *clusterResourceModel {
 		Wait:            types.ObjectNull(waitAttrTypes()),
 		Status:          types.ObjectNull(statusAttrTypes()),
 		ProviderSecrets: types.DynamicNull(),
+		Ref:             types.ObjectNull(clusterRefAttrTypes()),
+		Timeouts:        timeoutsNullValue(),
 	}
 }
 
@@ -279,11 +297,13 @@ func selfManagedWith(
 		t,
 		ctx,
 		managementAttrTypes(),
-		managementModel{
-			SelfManaged: types.BoolValue(true),
-			Providers:   providers,
-			Bootstrap:   bootstrap,
-		},
+		func() managementModel {
+			m := nullManagement()
+			m.SelfManaged = types.BoolValue(true)
+			m.Providers = providers
+			m.Bootstrap = bootstrap
+			return m
+		}(),
 	)
 }
 
@@ -1233,7 +1253,7 @@ func TestStringOrNull(t *testing.T) {
 func TestClusterResource_UpgradeState(t *testing.T) {
 	ctx := context.Background()
 	upgraders := (&clusterResource{}).UpgradeState(ctx)
-	for _, v := range []int64{0, 1, 2, 3, 4} {
+	for _, v := range []int64{0, 1, 2, 3, 4, 5} {
 		up, ok := upgraders[v]
 		if !ok || up.PriorSchema != nil || up.StateUpgrader == nil {
 			t.Errorf("expected raw-JSON v%d upgrader without PriorSchema", v)

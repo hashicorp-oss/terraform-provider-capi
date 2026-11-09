@@ -33,8 +33,9 @@ import (
 // stubImportedCluster makes imports read in instead of a live cluster.
 func stubImportedCluster(t *testing.T, in *capi.ClusterInputs, self bool) {
 	t.Helper()
+	t.Setenv("KUBE_CONFIG_PATH", importKubeconfig)
 	prev := importedCluster
-	importedCluster = func(_ context.Context, _ *providerData, namespace, name string) (*capi.ClusterInputs, bool, diag.Diagnostics) {
+	importedCluster = func(_ context.Context, _ connectionModel, namespace, name string) (*capi.ClusterInputs, bool, diag.Diagnostics) {
 		var diags diag.Diagnostics
 		if in == nil {
 			diags.AddError("Cluster not found", "There is no Cluster "+namespace+"/"+name+".")
@@ -84,9 +85,29 @@ type setting struct {
 	v any
 }
 
+// importKubeconfig is the kubeconfig file imports read (KUBE_CONFIG_PATH),
+// and the management.kubernetes.config_path of the canonical configuration.
+const importKubeconfig = "/etc/kube/import-config"
+
 // configValue builds a capi_cluster configuration from attribute settings.
+// Without a management setting it names the cluster's management cluster as
+// an import does: management.kubernetes.config_path = importKubeconfig.
 func configValue(t *testing.T, sets ...setting) tftypes.Value {
 	t.Helper()
+	managed := false
+	for _, s := range sets {
+		if s.p.Steps().String() == "management" ||
+			strings.HasPrefix(s.p.String(), "management.") ||
+			s.p.String() == "management" {
+			managed = true
+		}
+	}
+	if !managed {
+		sets = append(sets, setting{
+			path.Root("management").AtName("kubernetes").AtName("config_path"),
+			importKubeconfig,
+		})
+	}
 	ctx := context.Background()
 	schemaResp := &resource.SchemaResponse{}
 	NewClusterResource().Schema(ctx, resource.SchemaRequest{}, schemaResp)
@@ -113,7 +134,7 @@ func proposedNewState(t *testing.T, prior, config tftypes.Value) tftypes.Value {
 	}
 	for k := range cv {
 		switch k {
-		case "id", "status", "provider_secrets":
+		case "id", "status", "provider_secrets", "ref":
 			cv[k] = pv[k]
 		case "namespace", "management", "wait":
 			if cv[k].IsNull() {
@@ -416,9 +437,16 @@ func TestClusterResource_ImportState(t *testing.T) {
 	if wait, _ := extractWait(ctx, &data); wait == nil || len(wait.Conditions.Elements()) != 1 {
 		t.Errorf("wait = %+v, want the default", wait)
 	}
-	if !data.Management.IsNull() || !data.Class.IsNull() || !data.ProviderSecrets.IsNull() {
-		t.Errorf("management %v, class %v, provider_secrets %v: want null",
-			data.Management, data.Class, data.ProviderSecrets)
+	if !data.Class.IsNull() || !data.ProviderSecrets.IsNull() {
+		t.Errorf("class %v, provider_secrets %v: want null", data.Class, data.ProviderSecrets)
+	}
+	if mgmt, _ := extractManagement(ctx, &data); mgmt == nil ||
+		mgmt.SelfManaged.ValueBool() ||
+		!mgmt.Kubernetes.Attributes()["config_path"].Equal(types.StringValue(importKubeconfig)) {
+		t.Errorf(
+			"management = %v, want the import's kubeconfig, externally managed",
+			data.Management,
+		)
 	}
 	if pending, _ := importPending(ctx, fakePrivate(private)); !pending {
 		t.Error("an import marks the state for the first update's check")
@@ -520,9 +548,6 @@ func TestClusterResource_VerifyAdoption(t *testing.T) {
 		fixtureKinds{fixtureCatalog(t, "core.yaml", "docker-kubeadm.yaml")},
 	)
 	r := &clusterResource{
-		pd: &providerData{
-			model: capiProviderModel{Kubeconfig: types.StringValue(dummyKubeconfig)},
-		},
 		manager: capi.NewManager(capi.WithManifestGenerator(gen)),
 	}
 	ref := map[string]string{
@@ -538,6 +563,7 @@ func TestClusterResource_VerifyAdoption(t *testing.T) {
 		{path.Root("kubernetes_version"), "v1.31.0"},
 		{path.Root("infrastructure").AtName("provider"), "docker"},
 		{path.Root("control_plane").AtName("provider"), "kubeadm"},
+		{path.Root("management").AtName("kubeconfig"), dummyKubeconfig},
 	}
 	for k, v := range ref {
 		sets = append(

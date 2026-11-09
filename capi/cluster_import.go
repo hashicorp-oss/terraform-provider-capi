@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/hashicorp/terraform-plugin-framework/attr"
 	"github.com/hashicorp/terraform-plugin-framework/diag"
@@ -39,11 +40,19 @@ type importMarker struct {
 // a cluster.
 var importedCluster = func(
 	ctx context.Context,
-	pd *providerData,
+	conn connectionModel,
 	namespace, name string,
 ) (*capi.ClusterInputs, bool, diag.Diagnostics) {
-	client, diags := pd.objectClient(ctx)
-	if diags.HasError() {
+	var diags diag.Diagnostics
+	opened, cleanup, err := conn.open(ctx, name, time.Hour)
+	defer cleanup()
+	if err != nil {
+		diags.AddError("Management cluster connection", err.Error())
+		return nil, false, diags
+	}
+	client, err := capi.NewObjectClient(opened.Cluster, capi.DefaultFieldManager)
+	if err != nil {
+		diags.AddError("Management cluster connection", err.Error())
 		return nil, false, diags
 	}
 	live, err := capi.ReadLiveCluster(ctx, client, namespace, name)
@@ -51,7 +60,7 @@ var importedCluster = func(
 		diags.AddError(
 			"Cluster not found",
 			fmt.Sprintf(
-				"There is no Cluster %s/%s on the management cluster the provider block names.",
+				"There is no Cluster %s/%s on the management cluster the import ID names.",
 				namespace,
 				name,
 			),
@@ -92,9 +101,10 @@ var liveClusterFor = func(
 	return capi.ReadLiveCluster(ctx, client, namespace, name)
 }
 
-// ImportState imports a cluster by `[namespace/]name` from the management
-// cluster the provider block names, reading the inputs the live cluster
-// states. A cluster that cannot be read is an import error.
+// ImportState imports a cluster by `[namespace/]name[@<context>]` from the
+// management cluster the kubeconfig context names (KUBE_CONFIG_PATH, else
+// ~/.kube/config), reading the inputs the live cluster states. A cluster
+// that cannot be read is an import error.
 func (r *clusterResource) ImportState(
 	ctx context.Context,
 	req resource.ImportStateRequest,
@@ -105,7 +115,12 @@ func (r *clusterResource) ImportState(
 	if resp.Diagnostics.HasError() {
 		return
 	}
-	id := strings.TrimSpace(importedID)
+	rest, conn, err := splitImportConnection(importedID)
+	if err != nil {
+		resp.Diagnostics.AddError("Invalid import ID", err.Error())
+		return
+	}
+	id := strings.TrimSpace(rest)
 	namespace, name := "default", id
 	if i := strings.LastIndex(id, "/"); i >= 0 {
 		namespace, name = strings.TrimSpace(id[:i]), strings.TrimSpace(id[i+1:])
@@ -113,7 +128,7 @@ func (r *clusterResource) ImportState(
 	if name == "" || strings.Contains(id, ":") {
 		resp.Diagnostics.AddError(
 			"Invalid import ID",
-			fmt.Sprintf("Expected [namespace/]name, got %q.", importedID),
+			fmt.Sprintf("Expected [namespace/]name[@<context>], got %q.", importedID),
 		)
 		return
 	}
@@ -121,13 +136,18 @@ func (r *clusterResource) ImportState(
 		namespace = "default"
 	}
 
-	in, self, d := importedCluster(ctx, r.pd, namespace, name)
+	in, self, d := importedCluster(ctx, conn, namespace, name)
 	resp.Diagnostics.Append(d...)
 	if resp.Diagnostics.HasError() {
 		return
 	}
 	data, d := importedModel(ctx, namespace, name, in)
 	resp.Diagnostics.Append(d...)
+	mgmt := nullManagement()
+	mgmt.Kubernetes = conn.Kubernetes
+	data.Management, d = types.ObjectValueFrom(ctx, managementAttrTypes(), mgmt)
+	resp.Diagnostics.Append(d...)
+	resp.Diagnostics.Append(setRef(ctx, &data)...)
 	if resp.Diagnostics.HasError() {
 		return
 	}
@@ -138,7 +158,7 @@ func (r *clusterResource) ImportState(
 		resp.Diagnostics.AddWarning(
 			"Cluster manages itself",
 			fmt.Sprintf(
-				"Cluster %s/%s holds its own Cluster object: the provider block and the Cluster's kubeconfig Secret reach the same cluster. "+
+				"Cluster %s/%s holds its own Cluster object: the import's kubeconfig context and the Cluster's kubeconfig Secret reach the same cluster. "+
 					"It is imported as externally managed, since importing a self-managed cluster is not supported yet. "+
 					"Do not destroy it through this resource: `terraform destroy` would delete the Cluster object on the cluster itself, "+
 					"which tears down the nodes running its controllers. `terraform state rm` stops managing it.",
@@ -175,6 +195,7 @@ func importedModel(
 		ControlPlane:      types.ObjectNull(controlPlaneSpecAttrTypes()),
 		Class:             types.ObjectNull(classRefAttrTypes()),
 		Management:        types.ObjectNull(managementAttrTypes()),
+		Ref:               types.ObjectNull(clusterRefAttrTypes()),
 		Manifests:         types.ObjectNull(manifestsAttrTypes()),
 		Inventory:         types.ObjectNull(inventoryAttrTypes()),
 		Timeouts:          timeoutsNullValue(),

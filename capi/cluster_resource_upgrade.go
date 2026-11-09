@@ -207,6 +207,10 @@ func upgradeV4JSON(raw []byte) ([]byte, error) {
 	} else {
 		mgmt["providers"] = nullJSON
 	}
+	// v4's kubeconfig path and uninstall come back in v6 (upgradeV5JSON);
+	// v5 had neither, so they ride along under keys only it reads.
+	mgmt[v4KubeconfigPathKey] = get(mgmt, "kubeconfig")
+	mgmt[v4UninstallKey] = get(mgmt, "uninstall")
 	delete(mgmt, "kubeconfig")
 	delete(mgmt, "skip_init")
 	delete(mgmt, "uninstall")
@@ -358,6 +362,63 @@ func upgradeV4JSON(raw []byte) ([]byte, error) {
 	if state["status"], err = obj(status); err != nil {
 		return nil, err
 	}
+	out, err := json.Marshal(state)
+	if err != nil {
+		return nil, err
+	}
+	return upgradeV5JSON(out)
+}
+
+// Keys upgradeV4JSON leaves in management for upgradeV5JSON alone.
+const (
+	v4KubeconfigPathKey = "_v4_kubeconfig_path"
+	v4UninstallKey      = "_v4_uninstall"
+)
+
+// upgradeV5JSON rewrites raw v5 state into v6: management gains the
+// connection to an existing management cluster (kubeconfig, kubernetes,
+// cluster, all null: v5 named it in the provider block, and the next apply
+// records the configured one) and uninstall (false), and the cluster gains
+// its ref (null until the next refresh or apply). A v4 state coming through
+// keeps its management.kubeconfig path as management.kubernetes.config_path
+// and its uninstall.
+func upgradeV5JSON(raw []byte) ([]byte, error) {
+	var state map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &state); err != nil {
+		return nil, fmt.Errorf("decoding v5 state: %w", err)
+	}
+	mgmt, err := rawObject(state["management"])
+	if err != nil {
+		return nil, fmt.Errorf("management: %w", err)
+	}
+	if mgmt != nil {
+		v4Path, v4Uninstall := mgmt[v4KubeconfigPathKey], mgmt[v4UninstallKey]
+		delete(mgmt, v4KubeconfigPathKey)
+		delete(mgmt, v4UninstallKey)
+		mgmt["kubeconfig"] = nullJSON
+		mgmt["kubernetes"] = nullJSON
+		mgmt["cluster"] = nullJSON
+		mgmt["uninstall"] = json.RawMessage("false")
+		if len(v4Uninstall) > 0 && string(v4Uninstall) == "true" {
+			mgmt["uninstall"] = v4Uninstall
+		}
+		var path string
+		if len(v4Path) > 0 && json.Unmarshal(v4Path, &path) == nil && path != "" &&
+			string(mgmt["self_managed"]) != "true" {
+			kube := map[string]json.RawMessage{}
+			for name := range kubernetesConfigAttrTypes() {
+				kube[name] = nullJSON
+			}
+			kube["config_path"] = v4Path
+			if mgmt["kubernetes"], err = json.Marshal(kube); err != nil {
+				return nil, err
+			}
+		}
+		if state["management"], err = json.Marshal(mgmt); err != nil {
+			return nil, err
+		}
+	}
+	state["ref"] = nullJSON
 	return json.Marshal(state)
 }
 

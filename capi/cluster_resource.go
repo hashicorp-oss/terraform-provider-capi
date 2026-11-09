@@ -93,8 +93,8 @@ func (r *clusterResource) Schema(
 	resp *resource.SchemaResponse,
 ) {
 	resp.Schema = schema.Schema{
-		Version:             5,
-		MarkdownDescription: "A Cluster API cluster, the way `aws_eks_cluster` is an EKS cluster: identity, version, network, the control plane, and, for a cluster that manages itself, the create-only bootstrap that stands it up. On the management cluster the provider block names, create applies the `Cluster`, the `<Infra>Cluster` and the `<CP>ControlPlane` (or a `Cluster` with a topology on `class`) and waits. With `management.self_managed`, create runs the pivot: a bootstrap cluster (kind on the runner, or a disposable Kairos live node), `management.providers`, the seed `inventory` and `manifests.management`, the first control plane, the Tinkerbell handover, `clusterctl move`, and the bootstrap's teardown; progress is recorded in `status.phase` (and, in finer detail, in private state) and a failed run resumes from it, skipping what must not run twice. Node groups are `capi_machine_deployment`, templates `capi_machine_template`, addons `capi_helm_chart_proxy` and `capi_cluster_resource_set`, machines `capi_hardware`. Import with `[namespace/]name`.",
+		Version:             6,
+		MarkdownDescription: "A Cluster API cluster, the way `aws_eks_cluster` is an EKS cluster: identity, version, network, the control plane, and, for a cluster that manages itself, the create-only bootstrap that stands it up. On the management cluster `management` names (`kubeconfig`, `kubernetes`, or another `capi_cluster`'s `ref`), create applies the `Cluster`, the `<Infra>Cluster` and the `<CP>ControlPlane` (or a `Cluster` with a topology on `class`) and waits. With `management.self_managed`, create runs the pivot: a bootstrap cluster (kind on the runner, or a disposable Kairos live node), `management.providers`, the seed `inventory` and `manifests.management`, the first control plane, the Tinkerbell handover, `clusterctl move`, and the bootstrap's teardown; progress is recorded in `status.phase` (and, in finer detail, in private state) and a failed run resumes from it, skipping what must not run twice. Node groups are `capi_machine_deployment`, templates `capi_machine_template`, addons `capi_helm_chart_proxy` and `capi_cluster_resource_set`, machines `capi_hardware`. Every other resource builds from the cluster through its `ref`. Import with `[namespace/]name[@<context>]` (kubeconfig from `KUBE_CONFIG_PATH`, else `~/.kube/config`).",
 
 		Attributes: map[string]schema.Attribute{
 			"name": schema.StringAttribute{
@@ -229,6 +229,9 @@ func (r *clusterResource) Schema(
 				},
 			},
 
+			"ref": clusterRefComputedAttribute(
+				"The cluster as other resources take it: `cluster = capi_cluster.<name>.ref`. Its `connection` reaches the cluster that manages this one: the configured management cluster, or, once a self-managed cluster has pivoted, the cluster itself through `endpoint` and its root `secrets`. Null while a self-managed create has not finished.",
+			),
 			"id": schema.StringAttribute{
 				Computed:            true,
 				MarkdownDescription: "Cluster identifier.",
@@ -247,10 +250,27 @@ func (r *clusterResource) Schema(
 
 			// --- management ---
 			"management": schema.SingleNestedAttribute{
-				MarkdownDescription: "How the cluster is managed. Leave it out for a cluster on the management cluster the provider block names (its providers are `capi_provider` resources). Set `self_managed` for a cluster that becomes its own management cluster: everything under `bootstrap` and `providers` is used at create and never diffed afterwards.",
+				MarkdownDescription: "How the cluster is managed: on an existing management cluster named by exactly one of `kubeconfig`, `kubernetes` or `cluster`, or `self_managed`, standing up its own through a bootstrap cluster. `providers` are the CAPI providers this cluster needs on its management cluster.",
 				Optional:            true,
 				Computed:            true,
 				Attributes: map[string]schema.Attribute{
+					"kubeconfig": schema.StringAttribute{
+						MarkdownDescription: "Kubeconfig content of an existing management cluster.",
+						Optional:            true,
+						Sensitive:           true,
+					},
+					"kubernetes": schema.SingleNestedAttribute{
+						MarkdownDescription: "Kubernetes connection to an existing management cluster, with the attributes of the `kubernetes` provider: `config_path`/`config_paths` with `config_context*`, or `host` with a token, a client certificate or basic auth.",
+						Optional:            true,
+						Attributes:          kubernetesResourceAttributes(false),
+					},
+					"cluster": managementClusterAttribute(),
+					"uninstall": schema.BoolAttribute{
+						MarkdownDescription: "On destroy, remove the providers this cluster installed on an existing management cluster once the cluster is gone (`clusterctl delete`, keeping CRDs). Providers that were already installed are left. Default `false`: leave it so when the management cluster is shared.",
+						Optional:            true,
+						Computed:            true,
+						Default:             booldefault.StaticBool(false),
+					},
 					"self_managed": schema.BoolAttribute{
 						MarkdownDescription: "Stand the cluster up through a bootstrap cluster and pivot CAPI management into it (`clusterctl move`). Required for Tinkerbell. Immutable.",
 						Optional:            true,
@@ -1026,14 +1046,7 @@ func (r *clusterResource) ValidateConfig(
 	}
 	mgmt, d := extractManagement(ctx, &data)
 	resp.Diagnostics.Append(d...)
-	if mgmt != nil && !mgmt.Providers.IsNull() && !mgmt.SelfManaged.IsUnknown() &&
-		!mgmt.SelfManaged.ValueBool() {
-		resp.Diagnostics.AddAttributeError(
-			path.Root("management").AtName("providers"),
-			"Invalid cluster configuration",
-			"management.providers is for a self-managed cluster; on the provider block's management cluster declare providers with capi_provider.",
-		)
-	}
+	validateManagementConnection(&data, mgmt, &resp.Diagnostics)
 	if mgmt != nil && !mgmt.Bootstrap.IsNull() && !mgmt.SelfManaged.IsUnknown() &&
 		!mgmt.SelfManaged.ValueBool() {
 		resp.Diagnostics.AddAttributeError(
@@ -1043,6 +1056,58 @@ func (r *clusterResource) ValidateConfig(
 		)
 	}
 }
+
+// validateManagementConnection requires exactly one management connection
+// for a cluster on an existing management cluster, and none for a
+// self-managed one.
+func validateManagementConnection(
+	data *clusterResourceModel,
+	mgmt *managementModel,
+	diags *diag.Diagnostics,
+) {
+	at := path.Root("management")
+	if data.Management.IsUnknown() {
+		return
+	}
+	if mgmt == nil {
+		diags.AddAttributeError(at, "Invalid cluster configuration", managementRequired)
+		return
+	}
+	set, unknown := 0, false
+	for _, v := range []attr.Value{mgmt.Kubeconfig, mgmt.Kubernetes, mgmt.Cluster} {
+		switch {
+		case v.IsUnknown():
+			unknown = true
+		case !v.IsNull():
+			set++
+		}
+	}
+	if set > 1 {
+		diags.AddAttributeError(
+			at,
+			"Invalid cluster configuration",
+			"Set at most one of management.kubeconfig, management.kubernetes and management.cluster.",
+		)
+	}
+	if mgmt.SelfManaged.IsUnknown() {
+		return
+	}
+	if mgmt.SelfManaged.ValueBool() {
+		if set > 0 {
+			diags.AddAttributeError(
+				at.AtName("self_managed"),
+				"Invalid cluster configuration",
+				"A cluster with management.self_managed = true is its own management cluster: drop management.kubeconfig, management.kubernetes and management.cluster.",
+			)
+		}
+		return
+	}
+	if set == 0 && !unknown {
+		diags.AddAttributeError(at, "Invalid cluster configuration", managementRequired)
+	}
+}
+
+const managementRequired = "management cluster required: set management.kubeconfig, management.kubernetes or management.cluster, or management.self_managed = true"
 
 // ModifyPlan refuses the class/direct switch, turns a create that did not
 // finish into a planned update so the next apply resumes it, and stops a
@@ -1106,6 +1171,8 @@ func (r *clusterResource) ModifyPlan(
 	if stateHasMode && plan.Class.IsNull() != state.Class.IsNull() && !plan.Class.IsUnknown() {
 		resp.RequiresReplace = append(resp.RequiresReplace, path.Root("class"))
 	}
+	resp.Diagnostics.Append(
+		resp.Plan.SetAttribute(ctx, path.Root("ref"), plannedRef(ctx, &state, &plan))...)
 	if status != nil && !status.Phase.IsNull() &&
 		status.Phase.ValueString() != string(capi.PhaseReady) {
 		where := "This apply continues from there."
@@ -1180,6 +1247,7 @@ func (r *clusterResource) Create(
 		return
 	}
 	resp.Diagnostics.Append(saveCheckpoint(ctx, resp.Private, keptCheckpoint(cp))...)
+	resp.Diagnostics.Append(setRef(ctx, &data)...)
 	resp.Diagnostics.Append(resp.State.Set(ctx, &data)...)
 	resp.Diagnostics.Append(
 		setIdentity(ctx, resp.Identity, namespacedIdentity(data.Namespace, data.Name))...)
@@ -1241,6 +1309,7 @@ func (r *clusterResource) Update(
 	if plan.ProviderSecrets.IsNull() || plan.ProviderSecrets.IsUnknown() {
 		plan.ProviderSecrets = state.ProviderSecrets
 	}
+	resp.Diagnostics.Append(setRef(ctx, &plan)...)
 	resp.Diagnostics.Append(resp.State.Set(ctx, &plan)...)
 	resp.Diagnostics.Append(
 		setIdentity(ctx, resp.Identity, namespacedIdentity(plan.Namespace, plan.Name))...)
@@ -1285,13 +1354,17 @@ func (r *clusterResource) run(
 	var cleanup func()
 	switch {
 	case !selfManaged:
-		// The provider block's management cluster; its providers are
-		// capi_provider resources, never touched here.
-		conn, d := r.pd.managementOrDiag(ctx)
-		diags.Append(d...)
-		if d.HasError() {
+		// The management cluster `management` names.
+		conn, done, err := r.externalConnection(ctx, data)
+		if err != nil {
+			diags.AddAttributeError(
+				path.Root("management"),
+				"Management cluster connection",
+				err.Error(),
+			)
 			return
 		}
+		cleanup = done
 		opts.ManagementKubeconfig = conn.KubeconfigPath
 		opts.SkipInit = true
 		opts.SelfManaged = false
@@ -1468,6 +1541,22 @@ func (r *clusterResource) Read(
 	if resp.Diagnostics.HasError() {
 		return
 	}
+	if mgmt, _ := extractManagement(ctx, &data); (mgmt == nil || !mgmt.SelfManaged.ValueBool()) &&
+		!hasManagementConnection(ctx, &data) {
+		// State upgraded from schema 5 named its management cluster in the
+		// provider block: nothing to read through until an apply records
+		// the configured connection.
+		resp.Diagnostics.AddWarning(
+			"No management connection recorded",
+			fmt.Sprintf(
+				"No management connection recorded for cluster %s/%s; the next apply records the one in the configuration.",
+				data.Namespace.ValueString(),
+				data.Name.ValueString(),
+			),
+		)
+		resp.Diagnostics.Append(resp.State.Set(ctx, &data)...)
+		return
+	}
 	kubeconfig, cleanup, err := r.managementKubeconfig(ctx, &data, cp)
 	if cleanup != nil {
 		defer cleanup()
@@ -1517,6 +1606,7 @@ func (r *clusterResource) Read(
 		phase = capi.Phase(prevStatus.Phase.ValueString())
 	}
 	resp.Diagnostics.Append(setStatusWithFallback(ctx, &data, result, prevStatus, phase)...)
+	resp.Diagnostics.Append(setRef(ctx, &data)...)
 	if resp.Diagnostics.HasError() {
 		return
 	}
@@ -1694,8 +1784,8 @@ func (r *clusterResource) Delete(
 
 // --- connections ---
 
-// managementKubeconfig is where the cluster's objects live: the provider
-// block's management cluster, the bootstrap cluster while a self-managed
+// managementKubeconfig is where the cluster's objects live: the management
+// cluster `management` names, the bootstrap cluster while a self-managed
 // create is under way, or the cluster itself once it manages itself, reached
 // through a credential derived from provider_secrets. The cleanup, when set,
 // removes the derived kubeconfig file.
@@ -1706,11 +1796,11 @@ func (r *clusterResource) managementKubeconfig(
 ) (string, func(), error) {
 	mgmt, _ := extractManagement(ctx, data)
 	if mgmt == nil || !mgmt.SelfManaged.ValueBool() {
-		conn, err := r.pd.management(ctx)
+		conn, cleanup, err := r.externalConnection(ctx, data)
 		if err != nil {
 			return "", nil, err
 		}
-		return conn.KubeconfigPath, nil, nil
+		return conn.KubeconfigPath, cleanup, nil
 	}
 	status := extractStatus(ctx, data)
 	if !onItself(status, cp) {
@@ -1766,7 +1856,7 @@ func (r *clusterResource) derivedKubeconfig(
 	secrets, d := providerSecretsFromDynamic(ctx, data.ProviderSecrets)
 	if d.HasError() || len(secrets) == 0 {
 		return "", nil, fmt.Errorf(
-			"cluster %s manages itself but provider_secrets holds no root credential; import it through its kubeconfig in the provider block",
+			"cluster %s manages itself but provider_secrets holds no root credential; import it through its kubeconfig with an `@<context>` import ID",
 			data.Name.ValueString(),
 		)
 	}
@@ -1831,11 +1921,11 @@ func (r *clusterResource) ensureManagementComputed(
 ) {
 	mgmt, _ := extractManagement(ctx, data)
 	if mgmt == nil {
-		mgmt = &managementModel{
-			SelfManaged: types.BoolValue(false),
-			Providers:   types.ObjectNull(providersAttrTypes()),
-			Bootstrap:   types.ObjectNull(managementBootstrapAttrTypes()),
-		}
+		m := nullManagement()
+		mgmt = &m
+	}
+	if mgmt.Uninstall.IsUnknown() || mgmt.Uninstall.IsNull() {
+		mgmt.Uninstall = types.BoolValue(false)
 	}
 	if mgmt.Bootstrap.IsUnknown() {
 		mgmt.Bootstrap = types.ObjectNull(managementBootstrapAttrTypes())
@@ -1879,6 +1969,7 @@ func (r *clusterResource) UpgradeState(ctx context.Context) map[int64]resource.S
 		2: rawJSONUpgrader(2, upgradeV2JSON),
 		3: rawJSONUpgrader(3, upgradeV3JSON),
 		4: rawJSONUpgrader(4, upgradeV4JSON),
+		5: rawJSONUpgrader(5, upgradeV5JSON),
 	}
 }
 

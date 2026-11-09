@@ -56,12 +56,13 @@ func providerSecretsFromDynamic(
 	return out, diags
 }
 
-// clusterResourceModel is the capi_cluster model (schema version 5).
+// clusterResourceModel is the capi_cluster model (schema version 6).
 type clusterResourceModel struct {
 	Name              types.String `tfsdk:"name"`
 	Namespace         types.String `tfsdk:"namespace"`
 	KubernetesVersion types.String `tfsdk:"kubernetes_version"`
 	Id                types.String `tfsdk:"id"`
+	Ref               types.Object `tfsdk:"ref"` // clusterRefModel
 
 	ProviderSecrets types.Dynamic `tfsdk:"provider_secrets"`
 
@@ -92,11 +93,31 @@ type controlPlaneSpecModel struct {
 	Spec           types.Dynamic `tfsdk:"spec"`
 }
 
-// managementModel groups how the cluster is managed.
+// managementModel groups how the cluster is managed: on an existing
+// management cluster (kubeconfig, kubernetes or another capi_cluster's ref)
+// or self-managed through a bootstrap cluster.
 type managementModel struct {
+	Kubeconfig  types.String `tfsdk:"kubeconfig"`
+	Kubernetes  types.Object `tfsdk:"kubernetes"` // kubernetesConfigModel
+	Cluster     types.Object `tfsdk:"cluster"`    // clusterRefModel
+	Uninstall   types.Bool   `tfsdk:"uninstall"`
 	SelfManaged types.Bool   `tfsdk:"self_managed"`
 	Providers   types.Object `tfsdk:"providers"` // providersModel
 	Bootstrap   types.Object `tfsdk:"bootstrap"` // managementBootstrapModel
+}
+
+// nullManagement is a management block with every field null except the
+// defaulted booleans (false).
+func nullManagement() managementModel {
+	return managementModel{
+		Kubeconfig:  types.StringNull(),
+		Kubernetes:  types.ObjectNull(kubernetesConfigAttrTypes()),
+		Cluster:     types.ObjectNull(clusterRefAttrTypes()),
+		Uninstall:   types.BoolValue(false),
+		SelfManaged: types.BoolValue(false),
+		Providers:   types.ObjectNull(providersAttrTypes()),
+		Bootstrap:   types.ObjectNull(managementBootstrapAttrTypes()),
+	}
 }
 
 // providersModel is management.providers: the six provider maps.
@@ -309,6 +330,10 @@ type statusModel struct {
 
 func managementAttrTypes() map[string]attr.Type {
 	return map[string]attr.Type{
+		"kubeconfig":   types.StringType,
+		"kubernetes":   types.ObjectType{AttrTypes: kubernetesConfigAttrTypes()},
+		"cluster":      types.ObjectType{AttrTypes: clusterRefAttrTypes()},
+		"uninstall":    types.BoolType,
 		"self_managed": types.BoolType,
 		"providers":    types.ObjectType{AttrTypes: providersAttrTypes()},
 		"bootstrap":    types.ObjectType{AttrTypes: managementBootstrapAttrTypes()},
@@ -1112,8 +1137,9 @@ func setPartialStatus(
 	return nil
 }
 
-func nullStatus(ctx context.Context, data *clusterResourceModel) diag.Diagnostics {
-	status := statusModel{
+// nullStatusModel is a status with every field null.
+func nullStatusModel() statusModel {
+	return statusModel{
 		Phase:            types.StringNull(),
 		Error:            types.StringNull(),
 		Endpoint:         types.StringNull(),
@@ -1122,7 +1148,10 @@ func nullStatus(ctx context.Context, data *clusterResourceModel) diag.Diagnostic
 		BootstrapCluster: types.StringNull(),
 		Conditions:       types.ListNull(types.ObjectType{AttrTypes: conditionAttrTypes()}),
 	}
-	val, diags := types.ObjectValueFrom(ctx, statusAttrTypes(), status)
+}
+
+func nullStatus(ctx context.Context, data *clusterResourceModel) diag.Diagnostics {
+	val, diags := types.ObjectValueFrom(ctx, statusAttrTypes(), nullStatusModel())
 	if diags.HasError() {
 		return diags
 	}

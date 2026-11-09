@@ -457,3 +457,15 @@ func expandHome(p string) (string, error) {
 	}
 	return filepath.Join(home, strings.TrimPrefix(p, "~")), nil
 }
+
+// managementClusterAttribute is capi_cluster's management.cluster: another
+// capi_cluster's ref, whose cluster manages this one. A change is in place.
+func managementClusterAttribute() schema.SingleNestedAttribute {
+	a := clusterRefInputAttribute(
+		"A `capi_cluster` that manages this one: `management = { cluster = capi_cluster.<management>.ref }`.",
+	)
+	a.Required = false
+	a.Optional = true
+	a.PlanModifiers = nil
+	return a
+}

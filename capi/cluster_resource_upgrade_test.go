@@ -425,9 +425,13 @@ func TestUpgradeV4JSON_RawShape(t *testing.T) {
 	if string(got["namespace"]) != `"capi"` {
 		t.Errorf("namespace = %s", got["namespace"])
 	}
-	if strings.Contains(string(got["management"]), `"kubeconfig"`) ||
-		strings.Contains(string(got["management"]), `"skip_init"`) {
-		t.Errorf("management must drop kubeconfig and skip_init: %s", got["management"])
+	if strings.Contains(string(got["management"]), `"skip_init"`) ||
+		strings.Contains(string(got["management"]), `_v4_`) ||
+		!strings.Contains(string(got["management"]), `"kubeconfig":null`) {
+		t.Errorf(
+			"management must drop skip_init and carry a null v6 kubeconfig: %s",
+			got["management"],
+		)
 	}
 	if strings.Contains(string(got["status"]), `"kubeconfig"`) ||
 		!strings.Contains(string(got["status"]), `"phase":"ready"`) {
@@ -455,6 +459,47 @@ func TestUpgradeState_RefusesInPlaceV3(t *testing.T) {
 	}
 	if !strings.Contains(resp.Diagnostics.Errors()[0].Detail(), "no longer supports") {
 		t.Errorf("error = %v", resp.Diagnostics)
+	}
+}
+
+func TestUpgradeState_V5ToV6(t *testing.T) {
+	ctx := context.Background()
+	raw5, err := upgradeV4JSON([]byte(v4State))
+	if err != nil {
+		t.Fatal(err)
+	}
+	// upgradeV4JSON chains to v6; strip what v6 added to get a v5 state back.
+	var state map[string]json.RawMessage
+	if err := json.Unmarshal(raw5, &state); err != nil {
+		t.Fatal(err)
+	}
+	delete(state, "ref")
+	var mgmt map[string]json.RawMessage
+	if err := json.Unmarshal(state["management"], &mgmt); err != nil {
+		t.Fatal(err)
+	}
+	for _, k := range []string{"kubeconfig", "kubernetes", "cluster", "uninstall"} {
+		delete(mgmt, k)
+	}
+	state["management"], _ = json.Marshal(mgmt)
+	v5, _ := json.Marshal(state)
+
+	out := upgradeFrom(t, ctx, 5, string(v5))
+	m, d := extractManagement(ctx, &out)
+	if d.HasError() || m == nil {
+		t.Fatalf("management = %v (%v)", out.Management, d)
+	}
+	if !m.Kubeconfig.IsNull() || !m.Kubernetes.IsNull() || !m.Cluster.IsNull() {
+		t.Error("the new connection fields must upgrade to null")
+	}
+	if m.Uninstall.IsNull() || m.Uninstall.ValueBool() {
+		t.Errorf("management.uninstall = %v, want false", m.Uninstall)
+	}
+	if !m.SelfManaged.ValueBool() {
+		t.Error("self_managed must survive")
+	}
+	if !out.Ref.IsNull() {
+		t.Errorf("ref = %v, want null until the next apply or refresh", out.Ref)
 	}
 }
 

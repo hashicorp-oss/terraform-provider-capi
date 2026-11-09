@@ -225,8 +225,8 @@ func TestClusterResource_Schema_ManagementBootstrap(t *testing.T) {
 	if resp.Diagnostics.HasError() {
 		t.Fatalf("Schema returned errors: %v", resp.Diagnostics)
 	}
-	if resp.Schema.Version != 5 {
-		t.Errorf("schema version = %d, want 5", resp.Schema.Version)
+	if resp.Schema.Version != 6 {
+		t.Errorf("schema version = %d, want 6", resp.Schema.Version)
 	}
 
 	mgmt, ok := resp.Schema.Attributes["management"].(schema.SingleNestedAttribute)

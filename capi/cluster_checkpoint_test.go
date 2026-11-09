@@ -10,7 +10,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/hashicorp/terraform-plugin-framework/attr"
 	"github.com/hashicorp/terraform-plugin-framework/diag"
 	"github.com/hashicorp/terraform-plugin-framework/path"
 	"github.com/hashicorp/terraform-plugin-framework/providerserver"
@@ -210,11 +209,12 @@ func TestClusterResource_ModifyPlan_DestroyNeedsTheBootstrapHost(t *testing.T) {
 	stubImportedCluster(t, talosTopology(), false)
 	r.ImportState(ctx, resource.ImportStateRequest{ID: "tinkerbell/prod"}, imported)
 	st := imported.State
-	mgmt, _ := types.ObjectValue(managementAttrTypes(), map[string]attr.Value{
-		"self_managed": types.BoolValue(true),
-		"providers":    types.ObjectNull(providersAttrTypes()),
-		"bootstrap":    types.ObjectNull(managementBootstrapAttrTypes()),
-	})
+	selfManagedMgmt := nullManagement()
+	selfManagedMgmt.SelfManaged = types.BoolValue(true)
+	mgmt, d := types.ObjectValueFrom(ctx, managementAttrTypes(), selfManagedMgmt)
+	if d.HasError() {
+		t.Fatal(d)
+	}
 	if d := st.SetAttribute(ctx, path.Root("management"), mgmt); d.HasError() {
 		t.Fatal(d)
 	}
