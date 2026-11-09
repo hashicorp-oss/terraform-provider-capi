@@ -8,6 +8,9 @@
 # provider reads the credentials Secret from the pool's.
 
 resource "kubernetes_secret_v1" "unifi_credentials" {
+  # Before the cluster: its IPAM Instance reads this Secret (providers.tf).
+  provider = kubernetes.management
+
   metadata {
     name      = "unifi-credentials"
     namespace = var.namespace

@@ -3,8 +3,9 @@ terraform {
 
   required_providers {
     capi = { source = "hashicorp-oss/capi" }
-    # One object only: the UniFi credentials Secret (ipam.tf), kept out of
-    # capi_cluster's manifests, which are not sensitive.
+    # The Secrets only: the UniFi credentials (ipam.tf) and the BMC
+    # credentials (hardware.tf), kept out of capi_cluster's manifests, which
+    # are not sensitive. Configured in providers.tf.
     kubernetes = { source = "hashicorp/kubernetes" }
   }
 }

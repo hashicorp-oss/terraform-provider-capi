@@ -4,8 +4,17 @@
 
 mock_provider "capi" {}
 mock_provider "kubernetes" {}
+mock_provider "kubernetes" {
+  alias = "management"
+}
 
 variables {
+  # A mock provider cannot import (import.tf), and the mocked cluster has no
+  # kubeconfig to read (providers.tf): plan the cluster as a create, with the
+  # kubernetes provider unconfigured.
+  import_existing    = false
+  cluster_kubeconfig = false
+
   cluster_name       = "talos"
   namespace          = "tinkerbell"
   gateway_ip         = "10.1.0.1"
