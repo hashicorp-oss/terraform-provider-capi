@@ -2,19 +2,23 @@
 page_title: Cluster (Data Source)
 subcategory: ""
 description: |-
-  A Cluster on the management cluster the provider block names: its phase, endpoint, conditions and the clusterctl describe cluster tree.
+  A Cluster, read through its management cluster: its phase, endpoint, conditions and the clusterctl describe cluster tree.
 ---
 
 # Cluster (Data Source)
 
-A Cluster on the management cluster the provider block names: its phase, endpoint, conditions and the `clusterctl describe cluster` tree.
+A Cluster, read through its management cluster: its phase, endpoint, conditions and the `clusterctl describe cluster` tree.
 
 ## Example Usage
 
 ```terraform
+# A cluster outside this configuration, through a hand-written reference.
 data "capi_cluster" "prod" {
-  name      = "prod"
-  namespace = "capi"
+  cluster = {
+    name       = "prod"
+    namespace  = "capi"
+    connection = { kubernetes = { config_path = "~/.kube/config", config_context = "mgmt" } }
+  }
 }
 
 output "endpoint" {
@@ -27,11 +31,7 @@ output "endpoint" {
 
 ### Required
 
-- `name` (String) Cluster name.
-
-### Optional
-
-- `namespace` (String) Namespace. Default `default`.
+- `cluster` (Attributes) The cluster, as `capi_cluster.<name>.ref`, or `{ name, namespace, connection }` written by hand for a cluster outside the configuration. (see [below for nested schema](#nestedatt--cluster))
 
 ### Read-Only
 
@@ -43,6 +43,52 @@ output "endpoint" {
 - `kubernetes_version` (String) `spec.topology.version` when the cluster uses a ClusterClass.
 - `paused` (Boolean) `spec.paused`.
 - `phase` (String) `status.phase`.
+
+<a id="nestedatt--cluster"></a>
+### Nested Schema for `cluster`
+
+Required:
+
+- `connection` (Attributes, Sensitive) How to reach the cluster that manages it. (see [below for nested schema](#nestedatt--cluster--connection))
+- `name` (String) Name of the Cluster.
+
+Optional:
+
+- `namespace` (String) Namespace of the Cluster. Default `default`.
+
+<a id="nestedatt--cluster--connection"></a>
+### Nested Schema for `cluster.connection`
+
+Optional:
+
+- `endpoint` (String) Endpoint of a cluster that manages itself.
+- `kubeconfig` (String, Sensitive) Kubeconfig content.
+- `kubernetes` (Attributes) Kubernetes connection. (see [below for nested schema](#nestedatt--cluster--connection--kubernetes))
+- `secrets` (Map of String, Sensitive) Root secrets of a cluster that manages itself.
+
+<a id="nestedatt--cluster--connection--kubernetes"></a>
+### Nested Schema for `cluster.connection.kubernetes`
+
+Optional:
+
+- `client_certificate` (String) PEM-encoded client certificate for TLS authentication.
+- `client_key` (String, Sensitive) PEM-encoded client certificate key for TLS authentication.
+- `cluster_ca_certificate` (String) PEM-encoded root certificates bundle for TLS authentication.
+- `config_context` (String) Context to choose from the kubeconfig.
+- `config_context_auth_info` (String) Kubeconfig user to use with the context.
+- `config_context_cluster` (String) Kubeconfig cluster to use with the context.
+- `config_path` (String) Path to a kubeconfig file (`~` is expanded).
+- `config_paths` (List of String) Paths to kubeconfig files, merged in order.
+- `host` (String) The hostname (in form of URI) of the Kubernetes API server.
+- `insecure` (Boolean) Whether the server is accessed without verifying its TLS certificate.
+- `password` (String, Sensitive) The password for HTTP basic authentication.
+- `proxy_url` (String) URL of the proxy to reach the API server through.
+- `tls_server_name` (String) Server name sent for SNI and checked against the server certificate.
+- `token` (String, Sensitive) Bearer token.
+- `username` (String) The username for HTTP basic authentication.
+
+
+
 
 <a id="nestedatt--conditions"></a>
 ### Nested Schema for `conditions`

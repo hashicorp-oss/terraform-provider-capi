@@ -363,3 +363,12 @@ variable "unifi_api_key" {
   nullable    = false
   sensitive   = true
 }
+
+variable "management" {
+  description = "The management cluster holding the Cluster: a kubeconfig file and context (`management.kubernetes` of capi_cluster). talos manages itself, so this is its own admin context. Every other resource reaches it through capi_cluster.this.ref."
+  type = object({
+    config_path    = string
+    config_context = optional(string)
+  })
+  default = { config_path = "~/.kube/config" }
+}

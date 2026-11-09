@@ -84,12 +84,12 @@ run "ip_pool_is_named_after_the_cluster" {
   command = plan
 
   assert {
-    condition     = capi_object.ip_pool.name == "talos-nodes"
+    condition     = yamldecode(capi_cluster.this.manifests.management[1]).metadata.name == "talos-nodes"
     error_message = "the IPPool must keep its <cluster>-nodes name; every machine template draws from it"
   }
 
   assert {
-    condition     = capi_object.ip_pool.spec.prefix == 16 && capi_object.ip_pool.spec.preAllocations["talos-10-1-40-32-talos-nodes"] == "10.1.40.32"
+    condition     = yamldecode(capi_cluster.this.manifests.management[1]).spec.prefix == 16 && yamldecode(capi_cluster.this.manifests.management[1]).spec.preAllocations["talos-10-1-40-32-talos-nodes"] == "10.1.40.32"
     error_message = "the pool carries the prefix length and pins every addressed node by its claim name"
   }
 }
@@ -169,7 +169,7 @@ run "rejects_a_pinned_ip_outside_the_pool" {
     node_ip_range = { start = "10.1.40.40", end = "10.1.40.60" }
   }
 
-  expect_failures = [capi_object.ip_pool]
+  expect_failures = [capi_cluster.this]
 }
 
 run "groups_default_replicas_from_matching_nodes" {
@@ -200,57 +200,57 @@ run "templates_render_their_specs" {
   command = plan
 
   assert {
-    condition     = nonsensitive(capi_control_plane_template.this.spec.rolloutStrategy.rollingUpdate.maxSurge) == 0
+    condition     = nonsensitive(capi_cluster.this.control_plane.spec.rolloutStrategy.rollingUpdate.maxSurge) == 0
     error_message = "the control-plane template must forbid surging"
   }
 
   assert {
-    condition     = nonsensitive(capi_control_plane_template.this.spec.controlPlaneConfig.controlplane.talosVersion) == "v1.13.10"
+    condition     = nonsensitive(capi_cluster.this.control_plane.spec.controlPlaneConfig.controlplane.talosVersion) == "v1.13.10"
     error_message = "the control plane carries the pinned Talos version (the talosVersion variable of the original)"
   }
 
   assert {
-    condition     = strcontains(nonsensitive(capi_control_plane_template.this.spec.controlPlaneConfig.controlplane.strategicPatches[0]), "hostname: \"cp\"")
+    condition     = strcontains(nonsensitive(capi_cluster.this.control_plane.spec.controlPlaneConfig.controlplane.strategicPatches[0]), "hostname: \"cp\"")
     error_message = "the control plane carries the cluster's strategic patches with bare keys"
   }
 
   assert {
-    condition     = nonsensitive(capi_control_plane_template.this.spec.controlPlaneConfig.controlplane.imageFactory.bootloader) == "sd-boot"
+    condition     = nonsensitive(capi_cluster.this.control_plane.spec.controlPlaneConfig.controlplane.imageFactory.bootloader) == "sd-boot"
     error_message = "the control plane carries its schematic"
   }
 
   assert {
-    condition     = capi_machine_template.control_plane.spec.addressFromPool.name == "talos-nodes"
+    condition     = capi_cluster.this.control_plane.machine_spec.addressFromPool.name == "talos-nodes"
     error_message = "control-plane machines draw addresses from the cluster pool"
   }
 
   assert {
-    condition     = capi_machine_template.worker["amd64"].spec.hardwareAffinity.required[0].labelSelector.matchLabels["tinkerbell.org/variant"] == "amd64"
+    condition     = capi_cluster.this.class.workers["amd64"].machine_spec.hardwareAffinity.required[0].labelSelector.matchLabels["tinkerbell.org/variant"] == "amd64"
     error_message = "a worker class selects boards by its variant"
   }
 
   assert {
-    condition     = length(capi_machine_template.worker["amd64"].spec.hardwareAffinity.required) == 2 && length(capi_machine_template.worker["arm64"].spec.hardwareAffinity.required) == 1
+    condition     = length(capi_cluster.this.class.workers["amd64"].machine_spec.hardwareAffinity.required) == 2 && length(capi_cluster.this.class.workers["arm64"].machine_spec.hardwareAffinity.required) == 1
     error_message = "only allow_discovered classes carry the auto-discovered affinity term"
   }
 
   assert {
-    condition     = strcontains(capi_machine_template.worker["arm64"].spec.templateInline, "talos2disk") && strcontains(capi_machine_template.worker["amd64"].spec.templateInline, "image2disk")
+    condition     = strcontains(capi_cluster.this.class.workers["arm64"].machine_spec.templateInline, "talos2disk") && strcontains(capi_cluster.this.class.workers["amd64"].machine_spec.templateInline, "image2disk")
     error_message = "each class inlines the install workflow it asked for"
   }
 
   assert {
-    condition     = capi_bootstrap_template.worker["arm64"].spec.generateType == "worker" && capi_bootstrap_template.worker["arm64"].spec.talosVersion == "v1.13.10"
+    condition     = capi_cluster.this.class.workers["arm64"].bootstrap_spec.generateType == "worker" && capi_cluster.this.class.workers["arm64"].bootstrap_spec.talosVersion == "v1.13.10"
     error_message = "worker bootstrap templates generate worker configs for the pinned Talos version"
   }
 
   assert {
-    condition     = capi_bootstrap_template.worker["amd64"].spec.imageFactory.extraKernelArgs[1] == "console=ttyACM0" && length(capi_bootstrap_template.worker["arm64"].spec.strategicPatches) == 0
+    condition     = capi_cluster.this.class.workers["amd64"].bootstrap_spec.imageFactory.extraKernelArgs[1] == "console=ttyACM0" && length(capi_cluster.this.class.workers["arm64"].bootstrap_spec.strategicPatches) == 0
     error_message = "each group carries its own schematic and patches (the variable overrides of the original)"
   }
 
   assert {
-    condition     = capi_machine_template.cluster.role == "cluster" && capi_machine_template.cluster.spec == {}
+    condition     = capi_cluster.this.infrastructure.provider == "tinkerbell" && capi_cluster.this.infrastructure.spec == null
     error_message = "the cluster template carries no endpoint; CAPT reads it from the Cluster"
   }
 }
@@ -259,7 +259,7 @@ run "class_and_cluster" {
   command = plan
 
   assert {
-    condition     = toset(keys(capi_cluster_class.this.workers)) == toset(["amd64", "arm64"])
+    condition     = toset(keys(capi_cluster.this.class.workers)) == toset(["amd64", "arm64"])
     error_message = "one worker class per group"
   }
 
@@ -278,13 +278,13 @@ run "control_planes_originate_the_endpoint" {
   command = plan
 
   assert {
-    condition     = length(nonsensitive(capi_control_plane_template.this.spec.controlPlaneConfig.controlplane.strategicPatches)) == 7
+    condition     = length(nonsensitive(capi_cluster.this.control_plane.spec.controlPlaneConfig.controlplane.strategicPatches)) == 7
     error_message = "the control plane carries the caller's patch and the six BGP documents, one patch each"
   }
 
   assert {
     condition = anytrue([
-      for p in nonsensitive(capi_control_plane_template.this.spec.controlPlaneConfig.controlplane.strategicPatches) :
+      for p in nonsensitive(capi_cluster.this.control_plane.spec.controlPlaneConfig.controlplane.strategicPatches) :
       strcontains(p, "talos-vip-watcher") && strcontains(p, "--vip=10.1.40.100/32") && strcontains(p, "--iface=vip-api")
     ])
     error_message = "talos-vip-watcher binds the cluster endpoint to the VIP link"
@@ -292,7 +292,7 @@ run "control_planes_originate_the_endpoint" {
 
   assert {
     condition = anytrue([
-      for p in nonsensitive(capi_control_plane_template.this.spec.controlPlaneConfig.controlplane.strategicPatches) :
+      for p in nonsensitive(capi_cluster.this.control_plane.spec.controlPlaneConfig.controlplane.strategicPatches) :
       strcontains(p, "name: \"fabric\"") && strcontains(p, "- \"vip-api\"") && strcontains(p, "10.1.1.64/26") && strcontains(p, "address: \"10.1.0.1\"") && !strcontains(p, "routerID")
     ])
     error_message = "the fabric advertises the VIP link, imports the LoadBalancer pools, peers with the gateway and derives its router-id"
@@ -300,7 +300,7 @@ run "control_planes_originate_the_endpoint" {
 
   assert {
     condition = anytrue([
-      for p in nonsensitive(capi_control_plane_template.this.spec.controlPlaneConfig.controlplane.strategicPatches) :
+      for p in nonsensitive(capi_cluster.this.control_plane.spec.controlPlaneConfig.controlplane.strategicPatches) :
       strcontains(p, "name: \"workload\"") && strcontains(p, "passive: true") && strcontains(p, "localASN: 4200000002") && strcontains(p, "peerASN: 4200000003")
     ])
     error_message = "the workload instance waits for Cilium on the veth, with 4-byte ASNs rendered as integers"
@@ -308,14 +308,14 @@ run "control_planes_originate_the_endpoint" {
 
   assert {
     condition = anytrue([
-      for p in nonsensitive(capi_control_plane_template.this.spec.controlPlaneConfig.controlplane.strategicPatches) :
+      for p in nonsensitive(capi_cluster.this.control_plane.spec.controlPlaneConfig.controlplane.strategicPatches) :
       strcontains(p, "advertisedSubnets") && strcontains(p, "10.1.40.0/26")
     ])
     error_message = "etcd is pinned to the node network"
   }
 
   assert {
-    condition     = alltrue([for name, t in capi_bootstrap_template.worker : !anytrue([for p in t.spec.strategicPatches : strcontains(p, "BGPInstanceConfig")])])
+    condition     = alltrue([for name, t in capi_cluster.this.class.workers : !anytrue([for p in t.bootstrap_spec.strategicPatches : strcontains(p, "BGPInstanceConfig")])])
     error_message = "workers carry no BGP documents"
   }
 
@@ -330,7 +330,7 @@ run "control_planes_originate_the_endpoint" {
   }
 
   assert {
-    condition     = length(capi_helm_chart_proxy.cilium) == 0
+    condition     = length(capi_cluster.this.manifests.management) == 2
     error_message = "Cilium is not installed unless asked for"
   }
 }
@@ -343,7 +343,7 @@ run "bgp_off_renders_no_documents" {
   }
 
   assert {
-    condition     = length(nonsensitive(capi_control_plane_template.this.spec.controlPlaneConfig.controlplane.strategicPatches)) == 1
+    condition     = length(nonsensitive(capi_cluster.this.control_plane.spec.controlPlaneConfig.controlplane.strategicPatches)) == 1
     error_message = "without BGP the control plane carries only the caller's patches"
   }
 
@@ -361,7 +361,7 @@ run "cilium_peering_delivers_the_cilium_objects" {
   }
 
   assert {
-    condition     = capi_cluster_resource_set.cilium_bgp[0].strategy == "Reconcile" && capi_cluster_resource_set.cilium_bgp[0].cluster == "talos"
+    condition     = capi_cluster_resource_set.cilium_bgp[0].strategy == "Reconcile" && capi_cluster_resource_set.cilium_bgp[0].name == "talos-cilium-bgp"
     error_message = "the set targets the cluster and follows changes"
   }
 
@@ -424,33 +424,33 @@ run "cilium_installs_ahead_of_the_cluster" {
   }
 
   assert {
-    condition     = capi_helm_chart_proxy.cilium[0].cluster == "talos" && capi_helm_chart_proxy.cilium[0].namespace == "tinkerbell"
-    error_message = "the proxy selects the cluster by name, in the Cluster's namespace"
+    condition     = yamldecode(capi_cluster.this.manifests.management[2]).spec.clusterSelector.matchLabels["cluster.x-k8s.io/cluster-name"] == "talos" && yamldecode(capi_cluster.this.manifests.management[2]).metadata.namespace == "tinkerbell"
+    error_message = "the proxy is a manifest of the cluster: it selects the cluster by name, in the Cluster's namespace"
   }
 
   assert {
-    condition     = capi_helm_chart_proxy.cilium[0].chart.repository == "oci://quay.io/cilium/charts" && capi_helm_chart_proxy.cilium[0].chart.version == "1.20.2"
+    condition     = yamldecode(capi_cluster.this.manifests.management[2]).spec.repoURL == "oci://quay.io/cilium/charts" && yamldecode(capi_cluster.this.manifests.management[2]).spec.version == "1.20.2"
     error_message = "the chart comes from quay at the pinned version"
   }
 
   assert {
-    condition     = capi_helm_chart_proxy.cilium[0].release.namespace == "kube-system"
+    condition     = yamldecode(capi_cluster.this.manifests.management[2]).spec.namespace == "kube-system"
     error_message = "Cilium runs in kube-system"
   }
 
   assert {
     condition = (
-      yamldecode(capi_helm_chart_proxy.cilium[0].release.values).k8sServicePort == 7445 &&
-      yamldecode(capi_helm_chart_proxy.cilium[0].release.values).kubeProxyReplacement == true &&
-      yamldecode(capi_helm_chart_proxy.cilium[0].release.values).cgroup.autoMount.enabled == false
+      yamldecode(yamldecode(capi_cluster.this.manifests.management[2]).spec.valuesTemplate).k8sServicePort == 7445 &&
+      yamldecode(yamldecode(capi_cluster.this.manifests.management[2]).spec.valuesTemplate).kubeProxyReplacement == true &&
+      yamldecode(yamldecode(capi_cluster.this.manifests.management[2]).spec.valuesTemplate).cgroup.autoMount.enabled == false
     )
     error_message = "the release carries Talos' requirements: KubePrism, no kube-proxy, Talos-mounted cgroups"
   }
 
   assert {
     condition = (
-      yamldecode(capi_helm_chart_proxy.cilium[0].release.values).bgpControlPlane.enabled == true &&
-      yamldecode(capi_helm_chart_proxy.cilium[0].release.values).ipam.operator.clusterPoolIPv4PodCIDRList == ["10.42.0.0/16"]
+      yamldecode(yamldecode(capi_cluster.this.manifests.management[2]).spec.valuesTemplate).bgpControlPlane.enabled == true &&
+      yamldecode(yamldecode(capi_cluster.this.manifests.management[2]).spec.valuesTemplate).ipam.operator.clusterPoolIPv4PodCIDRList == ["10.42.0.0/16"]
     )
     error_message = "the BGP control plane is on and node pod CIDRs come from the prefix the fabric imports"
   }
@@ -467,17 +467,17 @@ run "cilium_values_replace_by_top_level_key" {
   }
 
   assert {
-    condition     = yamldecode(capi_helm_chart_proxy.cilium[0].release.values).routingMode == "native"
+    condition     = yamldecode(yamldecode(capi_cluster.this.manifests.management[2]).spec.valuesTemplate).routingMode == "native"
     error_message = "a new key is added"
   }
 
   assert {
-    condition     = yamldecode(capi_helm_chart_proxy.cilium[0].release.values).ipam == { mode = "kubernetes" }
+    condition     = yamldecode(yamldecode(capi_cluster.this.manifests.management[2]).spec.valuesTemplate).ipam == { mode = "kubernetes" }
     error_message = "a key the module sets is replaced whole, not merged into"
   }
 
   assert {
-    condition     = yamldecode(capi_helm_chart_proxy.cilium[0].release.values).k8sServicePort == 7445
+    condition     = yamldecode(yamldecode(capi_cluster.this.manifests.management[2]).spec.valuesTemplate).k8sServicePort == 7445
     error_message = "keys not given keep the module's values"
   }
 }
@@ -489,7 +489,7 @@ run "rejects_a_vip_inside_the_node_pool" {
     node_ip_range = { start = "10.1.40.30", end = "10.1.40.120" }
   }
 
-  expect_failures = [capi_control_plane_template.this]
+  expect_failures = [capi_cluster.this]
 }
 
 run "rejects_a_vip_below_a_control_plane" {
@@ -499,7 +499,7 @@ run "rejects_a_vip_below_a_control_plane" {
     virtual_ip = "10.1.40.20"
   }
 
-  expect_failures = [capi_control_plane_template.this]
+  expect_failures = [capi_cluster.this]
 }
 
 run "rejects_a_vip_inside_the_node_network" {
@@ -509,7 +509,7 @@ run "rejects_a_vip_inside_the_node_network" {
     node_networks = ["10.1.40.0/24"]
   }
 
-  expect_failures = [capi_control_plane_template.this]
+  expect_failures = [capi_cluster.this]
 }
 
 run "rejects_a_vip_inside_a_load_balancer_pool" {
@@ -519,7 +519,7 @@ run "rejects_a_vip_inside_a_load_balancer_pool" {
     bgp = { service_lb_cidrs = ["10.1.40.96/27"] }
   }
 
-  expect_failures = [capi_control_plane_template.this]
+  expect_failures = [capi_cluster.this]
 }
 
 run "rejects_shared_asns" {

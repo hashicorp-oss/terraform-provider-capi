@@ -1,6 +1,11 @@
 # One Tinkerbell Hardware per node, with its rufio Machine and BMC Secret
 # when the node has BMC credentials (modules/node in cluster-bootstrap).
 #
+# Built from the cluster like every other resource: talos's boards exist
+# already. A cluster created from nothing needs its control-plane boards
+# before its first machine, so they belong in capi_cluster's inventory (or
+# manifests); capi_hardware is for the boards added afterwards.
+#
 # capi_hardware applies with server-side apply under its own field manager,
 # so the labels CAPT stamps on a claimed Hardware (ownerName, ownerNamespace)
 # are never fought over and a changed variant label is applied in place: no
@@ -11,7 +16,7 @@ resource "capi_hardware" "node" {
 
   name      = each.key
   namespace = var.namespace
-  cluster   = var.cluster_name
+  cluster   = capi_cluster.this.ref
 
   labels = {
     "tinkerbell.org/role"    = each.value.machine_type

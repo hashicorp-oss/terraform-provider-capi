@@ -1,7 +1,6 @@
 action "capi_resume" "prod" {
   config {
-    cluster   = "prod"
-    namespace = "capi"
+    cluster = capi_cluster.prod.ref
   }
 }
 

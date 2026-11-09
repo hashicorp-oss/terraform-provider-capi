@@ -2,12 +2,12 @@
 page_title: Object (Resource)
 subcategory: ""
 description: |-
-  One object of an installed provider on the management cluster, server-side applied under this provider's field manager: the generic form of the typed object resources, for kinds they do not cover. api_version and kind name the object (take them from data.capi_provider_components); or give kind with provider_type and provider_name and the version is resolved from the installed CRDs at apply. Read compares every field spec sets against the live object; fields a controller owns never show as drift. Import with kind:namespace/name.
+  One object of an installed provider on the management cluster, server-side applied under this provider's field manager: the generic form of the typed object resources, for kinds they do not cover. api_version and kind name the object (take them from data.capi_provider_components); or give kind with provider_type and provider_name and the version is resolved from the installed CRDs at apply. Read compares every field spec sets against the live object; fields a controller owns never show as drift. Import with kind:namespace/name[@<context>].
 ---
 
 # Object (Resource)
 
-One object of an installed provider on the management cluster, server-side applied under this provider's field manager: the generic form of the typed object resources, for kinds they do not cover. `api_version` and `kind` name the object (take them from `data.capi_provider_components`); or give `kind` with `provider_type` and `provider_name` and the version is resolved from the installed CRDs at apply. Read compares every field `spec` sets against the live object; fields a controller owns never show as drift. Import with `kind:namespace/name`.
+One object of an installed provider on the management cluster, server-side applied under this provider's field manager: the generic form of the typed object resources, for kinds they do not cover. `api_version` and `kind` name the object (take them from `data.capi_provider_components`); or give `kind` with `provider_type` and `provider_name` and the version is resolved from the installed CRDs at apply. Read compares every field `spec` sets against the live object; fields a controller owns never show as drift. Import with `kind:namespace/name[@<context>]`.
 
 ## Example Usage
 
@@ -15,6 +15,7 @@ One object of an installed provider on the management cluster, server-side appli
 # Any object of an installed provider; the API version is resolved from its
 # CRDs. Only the fields the configuration sets are compared on read.
 resource "capi_object" "pool" {
+  cluster       = capi_cluster.prod.ref # only its connection is used
   provider_type = "ipam"
   provider_name = "unifi"
   kind          = "UnifiIPPool"
@@ -30,6 +31,7 @@ resource "capi_object" "pool" {
 
 # With an explicit API version.
 resource "capi_object" "hardware" {
+  cluster     = capi_cluster.prod.ref
   api_version = "tinkerbell.org/v1alpha1"
   kind        = "Hardware"
   name        = "worker-1"
@@ -45,6 +47,7 @@ resource "capi_object" "hardware" {
 
 ### Required
 
+- `cluster` (Attributes) The cluster whose management cluster holds the object: only its `connection` is used. Set it to `capi_cluster.<name>.ref`, or write `{ name, namespace, connection }` for a cluster outside the configuration. A change of `name` or `namespace` replaces the resource; a change of `connection` does not. (see [below for nested schema](#nestedatt--cluster))
 - `kind` (String) Kind.
 - `name` (String) Object name.
 
@@ -67,6 +70,52 @@ resource "capi_object" "hardware" {
 - `manifest` (String) The applied object as YAML.
 - `status` (Dynamic) The object's `status`, as read.
 - `uid` (String) The object's UID.
+
+<a id="nestedatt--cluster"></a>
+### Nested Schema for `cluster`
+
+Required:
+
+- `connection` (Attributes, Sensitive) How to reach the cluster that manages it. Exactly one of `kubeconfig`, `kubernetes`, or `endpoint` with `secrets`. (see [below for nested schema](#nestedatt--cluster--connection))
+- `name` (String) Name of the Cluster.
+
+Optional:
+
+- `namespace` (String) Namespace of the Cluster. Default `default`.
+
+<a id="nestedatt--cluster--connection"></a>
+### Nested Schema for `cluster.connection`
+
+Optional:
+
+- `endpoint` (String) API endpoint of a cluster that manages itself; with `secrets`, each operation derives a short-lived admin credential.
+- `kubeconfig` (String, Sensitive) Kubeconfig content of the managing cluster.
+- `kubernetes` (Attributes) Kubernetes connection to the managing cluster, with the attributes of the `kubernetes` provider: `config_path`/`config_paths` with `config_context*`, or `host` with a token, a client certificate or basic auth. (see [below for nested schema](#nestedatt--cluster--connection--kubernetes))
+- `secrets` (Map of String, Sensitive) Root secrets of a cluster that manages itself (`capi_cluster.provider_secrets`), keyed `<secret>/<key>`.
+
+<a id="nestedatt--cluster--connection--kubernetes"></a>
+### Nested Schema for `cluster.connection.kubernetes`
+
+Optional:
+
+- `client_certificate` (String) PEM-encoded client certificate for TLS authentication.
+- `client_key` (String, Sensitive) PEM-encoded client certificate key for TLS authentication.
+- `cluster_ca_certificate` (String) PEM-encoded root certificates bundle for TLS authentication.
+- `config_context` (String) Context to choose from the kubeconfig.
+- `config_context_auth_info` (String) Kubeconfig user to use with the context.
+- `config_context_cluster` (String) Kubeconfig cluster to use with the context.
+- `config_path` (String) Path to a kubeconfig file (`~` is expanded).
+- `config_paths` (List of String) Paths to kubeconfig files, merged in order.
+- `host` (String) The hostname (in form of URI) of the Kubernetes API server.
+- `insecure` (Boolean) Whether the server is accessed without verifying its TLS certificate.
+- `password` (String, Sensitive) The password for HTTP basic authentication.
+- `proxy_url` (String) URL of the proxy to reach the API server through.
+- `tls_server_name` (String) Server name sent for SNI and checked against the server certificate.
+- `token` (String, Sensitive) Bearer token.
+- `username` (String) The username for HTTP basic authentication.
+
+
+
 
 <a id="nestedatt--timeouts"></a>
 ### Nested Schema for `timeouts`
@@ -118,6 +167,8 @@ The [`terraform import` command](https://developer.hashicorp.com/terraform/cli/c
 
 ```shell
 #!/bin/bash
+# An optional @<context> suffix names the management cluster's kubeconfig
+# context (KUBE_CONFIG_PATH, else ~/.kube/config); without it, the current one.
 # kind:namespace/name
-terraform import capi_object.pool UnifiIPPool:capi/workers
+terraform import capi_object.pool UnifiIPPool:capi/workers@admin@mgmt
 ```

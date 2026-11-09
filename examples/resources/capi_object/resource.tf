@@ -1,6 +1,7 @@
 # Any object of an installed provider; the API version is resolved from its
 # CRDs. Only the fields the configuration sets are compared on read.
 resource "capi_object" "pool" {
+  cluster       = capi_cluster.prod.ref # only its connection is used
   provider_type = "ipam"
   provider_name = "unifi"
   kind          = "UnifiIPPool"
@@ -16,6 +17,7 @@ resource "capi_object" "pool" {
 
 # With an explicit API version.
 resource "capi_object" "hardware" {
+  cluster     = capi_cluster.prod.ref
   api_version = "tinkerbell.org/v1alpha1"
   kind        = "Hardware"
   name        = "worker-1"

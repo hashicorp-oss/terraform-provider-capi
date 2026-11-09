@@ -2,47 +2,32 @@
 page_title: Machine Deployment (Resource)
 subcategory: ""
 description: |-
-  A node group of a cluster on the management cluster the provider block names, the way aws_eks_node_group is one of an EKS cluster: a MachineDeployment (template), or one entry of the Cluster's topology workers when the cluster uses a ClusterClass (class), owned by this resource's own field manager so capi_cluster and other groups never touch it. The API version, the default Kubernetes version, the failure domains and the worker classes come from the live Cluster; the configuration states only what the group is. replicas and autoscaling are exclusive: with autoscaling the cluster autoscaler owns the count and it never shows as drift. Import with namespace/cluster/name.
+  A node group of a cluster, on its management cluster, the way aws_eks_node_group is one of an EKS cluster: a MachineDeployment (template), or one entry of the Cluster's topology workers when the cluster uses a ClusterClass (class), owned by this resource's own field manager so capi_cluster and other groups never touch it. The API version, the default Kubernetes version, the failure domains and the worker classes come from the live Cluster; the configuration states only what the group is. replicas and autoscaling are exclusive: with autoscaling the cluster autoscaler owns the count and it never shows as drift. Import with namespace/cluster/name[@<context>].
 ---
 
 # Machine Deployment (Resource)
 
-A node group of a cluster on the management cluster the provider block names, the way `aws_eks_node_group` is one of an EKS cluster: a `MachineDeployment` (`template`), or one entry of the Cluster's topology workers when the cluster uses a ClusterClass (`class`), owned by this resource's own field manager so `capi_cluster` and other groups never touch it. The API version, the default Kubernetes version, the failure domains and the worker classes come from the live Cluster; the configuration states only what the group is. `replicas` and `autoscaling` are exclusive: with autoscaling the cluster autoscaler owns the count and it never shows as drift. Import with `namespace/cluster/name`.
+A node group of a cluster, on its management cluster, the way `aws_eks_node_group` is one of an EKS cluster: a `MachineDeployment` (`template`), or one entry of the Cluster's topology workers when the cluster uses a ClusterClass (`class`), owned by this resource's own field manager so `capi_cluster` and other groups never touch it. The API version, the default Kubernetes version, the failure domains and the worker classes come from the live Cluster; the configuration states only what the group is. `replicas` and `autoscaling` are exclusive: with autoscaling the cluster autoscaler owns the count and it never shows as drift. Import with `namespace/cluster/name[@<context>]`.
 
 ## Example Usage
 
 ```terraform
-# Direct mode: the group owns a MachineDeployment built from the template
-# resources' refs. Changing a ref rolls the group out.
-resource "capi_machine_template" "worker" {
-  name           = "worker"
-  namespace      = "capi"
-  infrastructure = "tinkerbell"
-  spec = {
-    hardwareAffinity = { required = [{ labelSelector = { matchLabels = { type = "worker" } } }] }
-  }
-}
-
-resource "capi_bootstrap_template" "worker" {
-  name      = "worker"
-  namespace = "capi"
-  bootstrap = "talos"
-  spec = {
-    generateType = "worker"
-    talosVersion = "v1.13"
-  }
-}
-
+# Direct mode: the group owns a MachineDeployment and renders its own
+# templates, named <cluster>-<name>-<8 hex of the spec>: a spec change is a
+# new template and rolls the group out.
 resource "capi_machine_deployment" "workers" {
-  cluster   = capi_cluster.prod.name
-  namespace = "capi"
-  name      = "workers"
-  replicas  = 3
-  version   = "v1.34.0"
+  cluster  = capi_cluster.prod.ref
+  name     = "workers"
+  replicas = 3
+  version  = "v1.34.0"
 
-  template = {
-    infrastructure = capi_machine_template.worker.ref
-    bootstrap      = capi_bootstrap_template.worker.ref
+  infrastructure = {
+    provider = "tinkerbell"
+    spec     = { hardwareAffinity = { required = [{ labelSelector = { matchLabels = { type = "worker" } } }] } }
+  }
+  bootstrap = {
+    provider = "talos"
+    spec     = { talosVersion = "v1.13" }
   }
 
   labels  = { tier = "worker" }
@@ -54,12 +39,11 @@ resource "capi_machine_deployment" "workers" {
 }
 
 # Topology mode: the group is one entry of the Cluster's topology workers,
-# instantiating a worker class of the ClusterClass. The cluster autoscaler
-# owns the count between min and max.
+# instantiating a worker class of the cluster's ClusterClass. The cluster
+# autoscaler owns the count between min and max.
 resource "capi_machine_deployment" "autoscaled" {
-  cluster   = capi_cluster.prod.name
-  namespace = "capi"
-  name      = "workers-amd64"
+  cluster = capi_cluster.prod.ref
+  name    = "workers-amd64"
 
   class = {
     name      = "worker-amd64"
@@ -77,22 +61,22 @@ resource "capi_machine_deployment" "autoscaled" {
 
 ### Required
 
-- `cluster` (String) Name of the Cluster.
+- `cluster` (Attributes) The Cluster the node group belongs to. Set it to `capi_cluster.<name>.ref`, or write `{ name, namespace, connection }` for a cluster outside the configuration. A change of `name` or `namespace` replaces the resource; a change of `connection` does not. (see [below for nested schema](#nestedatt--cluster))
 - `name` (String) Group name: the MachineDeployment's name, or the topology entry's.
 
 ### Optional
 
 - `annotations` (Map of String) Annotations on the machines.
 - `autoscaling` (Attributes) Let the cluster autoscaler own the count between `min` and `max` (the `cluster.x-k8s.io/cluster-api-autoscaler-node-group-*` annotations). (see [below for nested schema](#nestedatt--autoscaling))
+- `bootstrap` (Attributes) Direct mode: the group's `<Bootstrap>ConfigTemplate`, rendered like `infrastructure` over the provider's defaults (talos: `generateType = worker`). Exclusive with `class`. (see [below for nested schema](#nestedatt--bootstrap))
 - `class` (Attributes) Topology mode: the ClusterClass worker class the group instantiates, with variable overrides. Exclusive with `template`. (see [below for nested schema](#nestedatt--class))
 - `deletion` (Attributes) Node lifecycle timeouts, as Go durations. (see [below for nested schema](#nestedatt--deletion))
 - `failure_domain` (String) Failure domain, validated against the Cluster's `status.failureDomains`.
+- `infrastructure` (Attributes) Direct mode: the group's `<Infra>MachineTemplate`, rendered as `<cluster>-<name>-<8 hex of the spec>`: a spec change is a new template and rolls the group out; the old one is deleted once nothing uses it. Exclusive with `class`. (see [below for nested schema](#nestedatt--infrastructure))
 - `labels` (Map of String) Labels on the machines (and their nodes).
-- `namespace` (String) Namespace of the Cluster. Default `default`.
 - `replicas` (Number) Desired machines. Exclusive with `autoscaling`.
 - `rollout` (Attributes) Rollout strategy. (see [below for nested schema](#nestedatt--rollout))
 - `scale_to_zero_on_delete` (Boolean) Scale the group to zero and wait for its machines to drain before deleting the object, for providers that release hardware slowly.
-- `template` (Attributes) Direct mode: the machine template and bootstrap config template of the group, from `capi_machine_template` and `capi_bootstrap_template` `ref`s. Changing a ref rolls the group out. Exclusive with `class`. (see [below for nested schema](#nestedatt--template))
 - `timeouts` (Attributes) (see [below for nested schema](#nestedatt--timeouts))
 - `version` (String) Kubernetes version of the machines (`v1.34.0`). Defaults to the cluster's topology version; required without a ClusterClass.
 - `wait` (Attributes) What to wait for after the object is applied. Default conditions: Available, MachinesUpToDate. (see [below for nested schema](#nestedatt--wait))
@@ -102,8 +86,55 @@ resource "capi_machine_deployment" "autoscaled" {
 - `conditions` (Attributes List) The MachineDeployment's conditions. (see [below for nested schema](#nestedatt--conditions))
 - `id` (String) The ID of this resource.
 - `manifest` (String) What was applied: the MachineDeployment, or the Cluster patch carrying the topology entry.
+- `namespace` (String) Namespace of the node group: the Cluster's (`cluster.namespace`).
 - `object_name` (String) Name of the realised MachineDeployment (generated by the topology controller in topology mode).
 - `status` (Attributes) The MachineDeployment's status. (see [below for nested schema](#nestedatt--status))
+
+<a id="nestedatt--cluster"></a>
+### Nested Schema for `cluster`
+
+Required:
+
+- `connection` (Attributes, Sensitive) How to reach the cluster that manages it. Exactly one of `kubeconfig`, `kubernetes`, or `endpoint` with `secrets`. (see [below for nested schema](#nestedatt--cluster--connection))
+- `name` (String) Name of the Cluster.
+
+Optional:
+
+- `namespace` (String) Namespace of the Cluster. Default `default`.
+
+<a id="nestedatt--cluster--connection"></a>
+### Nested Schema for `cluster.connection`
+
+Optional:
+
+- `endpoint` (String) API endpoint of a cluster that manages itself; with `secrets`, each operation derives a short-lived admin credential.
+- `kubeconfig` (String, Sensitive) Kubeconfig content of the managing cluster.
+- `kubernetes` (Attributes) Kubernetes connection to the managing cluster, with the attributes of the `kubernetes` provider: `config_path`/`config_paths` with `config_context*`, or `host` with a token, a client certificate or basic auth. (see [below for nested schema](#nestedatt--cluster--connection--kubernetes))
+- `secrets` (Map of String, Sensitive) Root secrets of a cluster that manages itself (`capi_cluster.provider_secrets`), keyed `<secret>/<key>`.
+
+<a id="nestedatt--cluster--connection--kubernetes"></a>
+### Nested Schema for `cluster.connection.kubernetes`
+
+Optional:
+
+- `client_certificate` (String) PEM-encoded client certificate for TLS authentication.
+- `client_key` (String, Sensitive) PEM-encoded client certificate key for TLS authentication.
+- `cluster_ca_certificate` (String) PEM-encoded root certificates bundle for TLS authentication.
+- `config_context` (String) Context to choose from the kubeconfig.
+- `config_context_auth_info` (String) Kubeconfig user to use with the context.
+- `config_context_cluster` (String) Kubeconfig cluster to use with the context.
+- `config_path` (String) Path to a kubeconfig file (`~` is expanded).
+- `config_paths` (List of String) Paths to kubeconfig files, merged in order.
+- `host` (String) The hostname (in form of URI) of the Kubernetes API server.
+- `insecure` (Boolean) Whether the server is accessed without verifying its TLS certificate.
+- `password` (String, Sensitive) The password for HTTP basic authentication.
+- `proxy_url` (String) URL of the proxy to reach the API server through.
+- `tls_server_name` (String) Server name sent for SNI and checked against the server certificate.
+- `token` (String, Sensitive) Bearer token.
+- `username` (String) The username for HTTP basic authentication.
+
+
+
 
 <a id="nestedatt--autoscaling"></a>
 ### Nested Schema for `autoscaling`
@@ -112,6 +143,18 @@ Required:
 
 - `max` (Number)
 - `min` (Number)
+
+
+<a id="nestedatt--bootstrap"></a>
+### Nested Schema for `bootstrap`
+
+Required:
+
+- `provider` (String) Bootstrap provider (`talos`, `kubeadm`).
+
+Optional:
+
+- `spec` (Dynamic) The ConfigTemplate's `spec.template.spec`, with the CRD's camelCase keys.
 
 
 <a id="nestedatt--class"></a>
@@ -136,6 +179,18 @@ Optional:
 - `node_volume_detach_timeout` (String) How long to wait for volumes to detach, as a Go duration.
 
 
+<a id="nestedatt--infrastructure"></a>
+### Nested Schema for `infrastructure`
+
+Required:
+
+- `provider` (String) Infrastructure provider (`tinkerbell`, `docker`).
+
+Optional:
+
+- `spec` (Dynamic) The MachineTemplate's `spec.template.spec`, with the CRD's camelCase keys.
+
+
 <a id="nestedatt--rollout"></a>
 ### Nested Schema for `rollout`
 
@@ -144,45 +199,6 @@ Optional:
 - `max_surge` (Number) Machines above the desired count during a rollout.
 - `max_unavailable` (Number) Machines below the desired count during a rollout.
 - `strategy` (String) `RollingUpdate` (default) or `OnDelete`.
-
-
-<a id="nestedatt--template"></a>
-### Nested Schema for `template`
-
-Required:
-
-- `bootstrap` (Attributes) The `<Bootstrap>ConfigTemplate` ref. (see [below for nested schema](#nestedatt--template--bootstrap))
-- `infrastructure` (Attributes) The `<Infra>MachineTemplate` ref. (see [below for nested schema](#nestedatt--template--infrastructure))
-
-<a id="nestedatt--template--bootstrap"></a>
-### Nested Schema for `template.bootstrap`
-
-Required:
-
-- `api_group` (String) API group.
-- `api_version` (String) `group/version`.
-- `kind` (String) Kind.
-- `name` (String) Object name.
-
-Optional:
-
-- `namespace` (String) Namespace.
-
-
-<a id="nestedatt--template--infrastructure"></a>
-### Nested Schema for `template.infrastructure`
-
-Required:
-
-- `api_group` (String) API group.
-- `api_version` (String) `group/version`.
-- `kind` (String) Kind.
-- `name` (String) Object name.
-
-Optional:
-
-- `namespace` (String) Namespace.
-
 
 
 <a id="nestedatt--timeouts"></a>
@@ -258,7 +274,9 @@ The [`terraform import` command](https://developer.hashicorp.com/terraform/cli/c
 
 ```shell
 #!/bin/bash
+# An optional @<context> suffix names the management cluster's kubeconfig
+# context (KUBE_CONFIG_PATH, else ~/.kube/config); without it, the current one.
 # namespace/cluster/name, where name is the MachineDeployment's name (direct
 # mode) or the topology entry's name (ClusterClass mode).
-terraform import capi_machine_deployment.workers capi/prod/workers
+terraform import capi_machine_deployment.workers capi/prod/workers@admin@mgmt
 ```

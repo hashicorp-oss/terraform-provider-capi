@@ -2,12 +2,12 @@
 page_title: Cluster Resource Set (Resource)
 subcategory: ""
 description: |-
-  Manifests the ClusterResourceSet controller applies to every cluster cluster_selector matches, the way aws_eks_addon with a configuration does: a ClusterResourceSet on the management cluster the provider block names, with the ConfigMaps (manifests) and Secrets (secrets) it references created and kept in step by this resource. Two things the controller never does are done here: prune deletes objects that leave the set from each matched cluster, and wait.ready waits for the applied workloads, CRDs and anything with a Ready condition, since the ClusterResourceSetBinding only says applied. A manifest may not exceed a ConfigMap's 1 MiB; split it. Import with namespace/name.
+  Manifests the ClusterResourceSet controller applies to cluster (or every cluster cluster_selector matches), the way aws_eks_addon with a configuration does: a ClusterResourceSet on the cluster's management cluster, with the ConfigMaps (manifests) and Secrets (secrets) it references created and kept in step by this resource. Two things the controller never does are done here: prune deletes objects that leave the set from each matched cluster, and wait.ready waits for the applied workloads, CRDs and anything with a Ready condition, since the ClusterResourceSetBinding only says applied. A manifest may not exceed a ConfigMap's 1 MiB; split it. Import with namespace/name[@<context>].
 ---
 
 # Cluster Resource Set (Resource)
 
-Manifests the ClusterResourceSet controller applies to every cluster `cluster_selector` matches, the way `aws_eks_addon` with a configuration does: a `ClusterResourceSet` on the management cluster the provider block names, with the ConfigMaps (`manifests`) and Secrets (`secrets`) it references created and kept in step by this resource. Two things the controller never does are done here: `prune` deletes objects that leave the set from each matched cluster, and `wait.ready` waits for the applied workloads, CRDs and anything with a `Ready` condition, since the `ClusterResourceSetBinding` only says applied. A manifest may not exceed a ConfigMap's 1 MiB; split it. Import with `namespace/name`.
+Manifests the ClusterResourceSet controller applies to `cluster` (or every cluster `cluster_selector` matches), the way `aws_eks_addon` with a configuration does: a `ClusterResourceSet` on the cluster's management cluster, with the ConfigMaps (`manifests`) and Secrets (`secrets`) it references created and kept in step by this resource. Two things the controller never does are done here: `prune` deletes objects that leave the set from each matched cluster, and `wait.ready` waits for the applied workloads, CRDs and anything with a `Ready` condition, since the `ClusterResourceSetBinding` only says applied. A manifest may not exceed a ConfigMap's 1 MiB; split it. Import with `namespace/name[@<context>]`.
 
 ## Example Usage
 
@@ -19,7 +19,7 @@ Manifests the ClusterResourceSet controller applies to every cluster `cluster_se
 resource "capi_cluster_resource_set" "lb_pool" {
   name      = "tinkerbell-lb-pool"
   namespace = "capi"
-  cluster   = capi_cluster.prod.name
+  cluster   = capi_cluster.prod.ref
   strategy  = "Reconcile"
 
   manifests = [
@@ -42,6 +42,7 @@ resource "capi_cluster_resource_set" "lb_pool" {
 resource "capi_cluster_resource_set" "registry" {
   name             = "registry-credentials"
   namespace        = "capi"
+  cluster          = capi_cluster.prod.ref # its management cluster; the selector picks the clusters
   cluster_selector = { tier = "edge" }
 
   secrets = [
@@ -61,12 +62,12 @@ resource "capi_cluster_resource_set" "registry" {
 
 ### Required
 
+- `cluster` (Attributes) The cluster to apply to (selects by its `cluster.x-k8s.io/cluster-name` label unless `cluster_selector` is set; the selector is immutable), and the connection to its management cluster. Set it to `capi_cluster.<name>.ref`, or write `{ name, namespace, connection }` for a cluster outside the configuration. A change of `name` or `namespace` replaces the resource; a change of `connection` does not. (see [below for nested schema](#nestedatt--cluster))
 - `name` (String) Object name; the ConfigMaps are `<name>-<index>` and the Secrets `<name>-secret-<index>`.
 
 ### Optional
 
-- `cluster` (String) Apply to this one cluster (selects by its `cluster.x-k8s.io/cluster-name` label). Exclusive with `cluster_selector`. The selector is immutable.
-- `cluster_selector` (Map of String) Apply to every Cluster in the namespace carrying these labels. Exclusive with `cluster`. Immutable.
+- `cluster_selector` (Map of String) Apply to every Cluster in the namespace carrying these labels instead of `cluster` alone; `cluster` then only names the management cluster. Immutable.
 - `manifests` (List of String) Multi-document YAML manifests, one ConfigMap each.
 - `namespace` (String) Namespace, which the matched Clusters share. Default `default`.
 - `prune` (Boolean) Delete objects that leave the set, and every object on destroy, from each matched cluster through its kubeconfig Secret. A cluster that is gone is skipped.
@@ -82,6 +83,52 @@ resource "capi_cluster_resource_set" "registry" {
 - `manifest` (String) The applied ClusterResourceSet as YAML.
 - `objects` (Attributes List) The objects the manifests define, in order: what `prune` tracks. (see [below for nested schema](#nestedatt--objects))
 - `status` (Attributes) What each matched cluster's binding reports. (see [below for nested schema](#nestedatt--status))
+
+<a id="nestedatt--cluster"></a>
+### Nested Schema for `cluster`
+
+Required:
+
+- `connection` (Attributes, Sensitive) How to reach the cluster that manages it. Exactly one of `kubeconfig`, `kubernetes`, or `endpoint` with `secrets`. (see [below for nested schema](#nestedatt--cluster--connection))
+- `name` (String) Name of the Cluster.
+
+Optional:
+
+- `namespace` (String) Namespace of the Cluster. Default `default`.
+
+<a id="nestedatt--cluster--connection"></a>
+### Nested Schema for `cluster.connection`
+
+Optional:
+
+- `endpoint` (String) API endpoint of a cluster that manages itself; with `secrets`, each operation derives a short-lived admin credential.
+- `kubeconfig` (String, Sensitive) Kubeconfig content of the managing cluster.
+- `kubernetes` (Attributes) Kubernetes connection to the managing cluster, with the attributes of the `kubernetes` provider: `config_path`/`config_paths` with `config_context*`, or `host` with a token, a client certificate or basic auth. (see [below for nested schema](#nestedatt--cluster--connection--kubernetes))
+- `secrets` (Map of String, Sensitive) Root secrets of a cluster that manages itself (`capi_cluster.provider_secrets`), keyed `<secret>/<key>`.
+
+<a id="nestedatt--cluster--connection--kubernetes"></a>
+### Nested Schema for `cluster.connection.kubernetes`
+
+Optional:
+
+- `client_certificate` (String) PEM-encoded client certificate for TLS authentication.
+- `client_key` (String, Sensitive) PEM-encoded client certificate key for TLS authentication.
+- `cluster_ca_certificate` (String) PEM-encoded root certificates bundle for TLS authentication.
+- `config_context` (String) Context to choose from the kubeconfig.
+- `config_context_auth_info` (String) Kubeconfig user to use with the context.
+- `config_context_cluster` (String) Kubeconfig cluster to use with the context.
+- `config_path` (String) Path to a kubeconfig file (`~` is expanded).
+- `config_paths` (List of String) Paths to kubeconfig files, merged in order.
+- `host` (String) The hostname (in form of URI) of the Kubernetes API server.
+- `insecure` (Boolean) Whether the server is accessed without verifying its TLS certificate.
+- `password` (String, Sensitive) The password for HTTP basic authentication.
+- `proxy_url` (String) URL of the proxy to reach the API server through.
+- `tls_server_name` (String) Server name sent for SNI and checked against the server certificate.
+- `token` (String, Sensitive) Bearer token.
+- `username` (String) The username for HTTP basic authentication.
+
+
+
 
 <a id="nestedatt--timeouts"></a>
 ### Nested Schema for `timeouts`
@@ -181,7 +228,9 @@ The [`terraform import` command](https://developer.hashicorp.com/terraform/cli/c
 
 ```shell
 #!/bin/bash
+# An optional @<context> suffix names the management cluster's kubeconfig
+# context (KUBE_CONFIG_PATH, else ~/.kube/config); without it, the current one.
 # namespace/name of the ClusterResourceSet; its ConfigMaps and Secrets are
 # read back into manifests and secrets.
-terraform import capi_cluster_resource_set.lb_pool capi/tinkerbell-lb-pool
+terraform import capi_cluster_resource_set.lb_pool capi/tinkerbell-lb-pool@admin@mgmt
 ```

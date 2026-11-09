@@ -188,9 +188,8 @@ resource "capi_cluster" "kairos" {
   control_plane = {
     provider = "talos"
     replicas = 3
-    # The cluster renders its own control-plane machine template: a
-    # capi_machine_template cannot precede the cluster whose bootstrap installs
-    # the CRDs. A change is a new hash-named template and a rollout.
+    # The cluster renders its own control-plane machine template. A change
+    # is a new hash-named template and a rollout.
     machine_spec = { hardwareAffinity = { required = [{ labelSelector = { matchLabels = { type = "cp" } } }] } }
     spec = {
       controlPlaneConfig = {
@@ -220,8 +219,7 @@ resource "capi_cluster" "kairos" {
     self_managed = true # required: the live node is disposable, CAPI must move off it
 
     # The providers of a self-managed cluster: installed on the live node and
-    # again on the cluster before the move. On an external management cluster
-    # these are capi_provider resources instead.
+    # again on the cluster before the move.
     providers = {
       infrastructure = {
         tinkerbell = {
@@ -233,8 +231,8 @@ resource "capi_cluster" "kairos" {
         talos = {
           version      = "v0.8.2"
           fetch_config = { owner = "sidero-community" }
-          # Default worker TalosConfigTemplate.spec for capi_bootstrap_template
-          # resources that leave it to the provider.
+          # Default worker TalosConfigTemplate.spec, under every node group's
+          # own bootstrap spec.
           resource_config = yamlencode({
             talosVersion     = local.talos_version
             strategicPatches = [local.talos_cni_patch, local.talos_common_patch]
@@ -301,7 +299,8 @@ resource "capi_cluster" "kairos" {
   # cluster after the move: the cluster's addon declarations (CAAPH brings
   # them up on the cluster once its control plane is initialized), IPAM pools,
   # anything the cluster objects reference. After the pivot, more addons are
-  # capi_helm_chart_proxy and capi_cluster_resource_set resources.
+  # capi_helm_chart_proxy and capi_cluster_resource_set resources built from
+  # cluster = capi_cluster.kairos.ref.
   manifests = {
     management = [
       local.cilium_proxy,
@@ -364,42 +363,25 @@ resource "capi_cluster" "kairos" {
   }
 }
 
-# Workers join after the pivot as node groups on the cluster, which now
-# manages itself: point the provider block at it through the kubeconfig
-# ephemeral.capi_kubeconfig derives from provider_secrets.
-resource "capi_machine_template" "worker" {
-  name           = "${local.cluster_name}-worker"
-  namespace      = local.namespace
-  infrastructure = "tinkerbell"
-  api_version    = "infrastructure.cluster.x-k8s.io/v1beta1"
-  kind           = "TinkerbellMachineTemplate"
-  spec           = { hardwareAffinity = { required = [{ labelSelector = { matchLabels = { type = "worker" } } }] } }
-  depends_on     = [capi_cluster.kairos]
-}
-
-resource "capi_bootstrap_template" "worker" {
-  name        = "${local.cluster_name}-worker"
-  namespace   = local.namespace
-  bootstrap   = "talos"
-  api_version = "bootstrap.cluster.x-k8s.io/v1alpha3"
-  kind        = "TalosConfigTemplate"
-  spec = {
-    generateType     = "worker"
-    talosVersion     = local.talos_version
-    strategicPatches = [local.talos_cni_patch, local.talos_common_patch]
-  }
-  depends_on = [capi_cluster.kairos]
-}
-
+# Workers join after the pivot as node groups built from the cluster, which
+# now manages itself: its ref carries the endpoint and root secrets every
+# operation derives a short-lived credential from.
 resource "capi_machine_deployment" "md_0" {
-  cluster   = capi_cluster.kairos.name
-  namespace = local.namespace
-  name      = "md-0"
-  replicas  = 1
-  version   = "v1.34.0"
-  template = {
-    infrastructure = capi_machine_template.worker.ref
-    bootstrap      = capi_bootstrap_template.worker.ref
+  cluster  = capi_cluster.kairos.ref
+  name     = "md-0"
+  replicas = 1
+  version  = "v1.34.0"
+
+  infrastructure = {
+    provider = "tinkerbell"
+    spec     = { hardwareAffinity = { required = [{ labelSelector = { matchLabels = { type = "worker" } } }] } }
+  }
+  bootstrap = {
+    provider = "talos"
+    spec = {
+      talosVersion     = local.talos_version
+      strategicPatches = [local.talos_cni_patch, local.talos_common_patch]
+    }
   }
 }
 

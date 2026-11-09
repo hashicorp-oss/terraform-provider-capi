@@ -17,9 +17,9 @@ Roll a MachineDeployment or a control plane out again without a spec change, the
 # does not capture.
 action "capi_rollout_restart" "workers" {
   config {
-    kind      = "MachineDeployment"
-    name      = capi_machine_deployment.workers.object_name
-    namespace = "capi"
+    cluster = capi_cluster.prod.ref
+    kind    = "MachineDeployment"
+    name    = capi_machine_deployment.workers.object_name
   }
 }
 
@@ -39,10 +39,53 @@ resource "terraform_data" "image" {
 
 ### Required
 
+- `cluster` (Attributes) The cluster, as `capi_cluster.<name>.ref`, or `{ name, namespace, connection }` written by hand for a cluster outside the configuration. The object is in the cluster's namespace. (see [below for nested schema](#nestedatt--cluster))
 - `name` (String) Object name (a `capi_machine_deployment`'s `object_name`).
 
 ### Optional
 
 - `api_version` (String) `group/version` of `kind`. Resolved from the installed CRDs when unset.
 - `kind` (String) `MachineDeployment` (default) or a control-plane kind that supports a rollout time (`KubeadmControlPlane`).
-- `namespace` (String) Namespace. Default `default`.
+
+<a id="nestedatt--cluster"></a>
+### Nested Schema for `cluster`
+
+Required:
+
+- `connection` (Attributes) How to reach the cluster that manages it. (see [below for nested schema](#nestedatt--cluster--connection))
+- `name` (String) Name of the Cluster.
+
+Optional:
+
+- `namespace` (String) Namespace of the Cluster. Default `default`.
+
+<a id="nestedatt--cluster--connection"></a>
+### Nested Schema for `cluster.connection`
+
+Optional:
+
+- `endpoint` (String) Endpoint of a cluster that manages itself.
+- `kubeconfig` (String) Kubeconfig content.
+- `kubernetes` (Attributes) Kubernetes connection. (see [below for nested schema](#nestedatt--cluster--connection--kubernetes))
+- `secrets` (Map of String) Root secrets of a cluster that manages itself.
+
+<a id="nestedatt--cluster--connection--kubernetes"></a>
+### Nested Schema for `cluster.connection.kubernetes`
+
+Optional:
+
+- `client_certificate` (String) PEM-encoded client certificate for TLS authentication.
+- `client_key` (String) PEM-encoded client certificate key for TLS authentication.
+- `cluster_ca_certificate` (String) PEM-encoded root certificates bundle for TLS authentication.
+- `config_context` (String) Context to choose from the kubeconfig.
+- `config_context_auth_info` (String) Kubeconfig user to use with the context.
+- `config_context_cluster` (String) Kubeconfig cluster to use with the context.
+- `config_path` (String) Path to a kubeconfig file (`~` is expanded).
+- `config_paths` (List of String) Paths to kubeconfig files, merged in order.
+- `host` (String) The hostname (in form of URI) of the Kubernetes API server.
+- `insecure` (Boolean) Whether the server is accessed without verifying its TLS certificate.
+- `password` (String) The password for HTTP basic authentication.
+- `proxy_url` (String) URL of the proxy to reach the API server through.
+- `tls_server_name` (String) Server name sent for SNI and checked against the server certificate.
+- `token` (String) Bearer token.
+- `username` (String) The username for HTTP basic authentication.

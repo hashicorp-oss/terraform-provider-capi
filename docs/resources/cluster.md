@@ -2,69 +2,99 @@
 page_title: Cluster (Resource)
 subcategory: ""
 description: |-
-  A Cluster API cluster, the way aws_eks_cluster is an EKS cluster: identity, version, network, the control plane, and, for a cluster that manages itself, the create-only bootstrap that stands it up. On the management cluster the provider block names, create applies the Cluster, the <Infra>Cluster and the <CP>ControlPlane (or a Cluster with a topology on class) and waits. With management.self_managed, create runs the pivot: a bootstrap cluster (kind on the runner, or a disposable Kairos live node), management.providers, the seed inventory and manifests.management, the first control plane, the Tinkerbell handover, clusterctl move, and the bootstrap's teardown; progress is recorded in status.phase (and, in finer detail, in private state) and a failed run resumes from it, skipping what must not run twice. Node groups are capi_machine_deployment, templates capi_machine_template, addons capi_helm_chart_proxy and capi_cluster_resource_set, machines capi_hardware. Import with [namespace/]name.
+  A Cluster API cluster, the way aws_eks_cluster is an EKS cluster: identity, version, network, the control plane, and, for a cluster that manages itself, the create-only bootstrap that stands it up. On the management cluster management names (kubeconfig, kubernetes, or another capi_cluster's ref), create applies the Cluster, the <Infra>Cluster and the <CP>ControlPlane (or a Cluster with a topology on class) and waits. With management.self_managed, create runs the pivot: a bootstrap cluster (kind on the runner, or a disposable Kairos live node), management.providers, the seed inventory and manifests.management, the first control plane, the Tinkerbell handover, clusterctl move, and the bootstrap's teardown; progress is recorded in status.phase (and, in finer detail, in private state) and a failed run resumes from it, skipping what must not run twice. Node groups are capi_machine_deployment, addons capi_helm_chart_proxy and capi_cluster_resource_set, machines capi_hardware. Every other resource builds from the cluster through its ref. Import with [namespace/]name[@<context>] (kubeconfig from KUBE_CONFIG_PATH, else ~/.kube/config).
 ---
 
 # Cluster (Resource)
 
-A Cluster API cluster, the way `aws_eks_cluster` is an EKS cluster: identity, version, network, the control plane, and, for a cluster that manages itself, the create-only bootstrap that stands it up. On the management cluster the provider block names, create applies the `Cluster`, the `<Infra>Cluster` and the `<CP>ControlPlane` (or a `Cluster` with a topology on `class`) and waits. With `management.self_managed`, create runs the pivot: a bootstrap cluster (kind on the runner, or a disposable Kairos live node), `management.providers`, the seed `inventory` and `manifests.management`, the first control plane, the Tinkerbell handover, `clusterctl move`, and the bootstrap's teardown; progress is recorded in `status.phase` (and, in finer detail, in private state) and a failed run resumes from it, skipping what must not run twice. Node groups are `capi_machine_deployment`, templates `capi_machine_template`, addons `capi_helm_chart_proxy` and `capi_cluster_resource_set`, machines `capi_hardware`. Import with `[namespace/]name`.
+A Cluster API cluster, the way `aws_eks_cluster` is an EKS cluster: identity, version, network, the control plane, and, for a cluster that manages itself, the create-only bootstrap that stands it up. On the management cluster `management` names (`kubeconfig`, `kubernetes`, or another `capi_cluster`'s `ref`), create applies the `Cluster`, the `<Infra>Cluster` and the `<CP>ControlPlane` (or a `Cluster` with a topology on `class`) and waits. With `management.self_managed`, create runs the pivot: a bootstrap cluster (kind on the runner, or a disposable Kairos live node), `management.providers`, the seed `inventory` and `manifests.management`, the first control plane, the Tinkerbell handover, `clusterctl move`, and the bootstrap's teardown; progress is recorded in `status.phase` (and, in finer detail, in private state) and a failed run resumes from it, skipping what must not run twice. Node groups are `capi_machine_deployment`, addons `capi_helm_chart_proxy` and `capi_cluster_resource_set`, machines `capi_hardware`. Every other resource builds from the cluster through its `ref`. Import with `[namespace/]name[@<context>]` (kubeconfig from `KUBE_CONFIG_PATH`, else `~/.kube/config`).
 
 ## Example Usage
 
 ```terraform
-# A docker cluster on the management cluster the provider block names. Its
-# control-plane machine template is a resource of its own; node groups are
-# capi_machine_deployment resources.
-resource "capi_machine_template" "cp" {
-  name           = "my-cluster-cp"
-  infrastructure = "docker"
-  spec           = {}
-}
-
+# A docker cluster on an existing management cluster, rendering its own
+# control-plane machine template. Node groups build from its ref.
 resource "capi_cluster" "example" {
   name               = "my-cluster"
   kubernetes_version = "v1.31.0"
 
+  management = {
+    kubernetes = { config_path = "~/.kube/config", config_context = "kind-mgmt" }
+  }
+
   infrastructure = { provider = "docker" }
 
   control_plane = {
-    provider       = "kubeadm"
-    replicas       = 1
-    infrastructure = capi_machine_template.cp.ref
+    provider     = "kubeadm"
+    replicas     = 1
+    machine_spec = {}
   }
 
   timeouts = { create = "30m" }
 }
 
-resource "capi_machine_template" "worker" {
-  name           = "my-cluster-worker"
-  infrastructure = "docker"
-  spec           = {}
-}
-
-resource "capi_bootstrap_template" "worker" {
-  name      = "my-cluster-worker"
-  bootstrap = "kubeadm"
-  spec      = {}
-}
-
 resource "capi_machine_deployment" "md_0" {
-  cluster  = capi_cluster.example.name
+  cluster  = capi_cluster.example.ref
   name     = "md-0"
   replicas = 2
   version  = "v1.31.0"
-  template = {
-    infrastructure = capi_machine_template.worker.ref
-    bootstrap      = capi_bootstrap_template.worker.ref
-  }
+
+  infrastructure = { provider = "docker", spec = {} }
+  bootstrap      = { provider = "kubeadm", spec = {} }
 }
 
-# A cluster instantiating a ClusterClass.
+# Topology mode: the cluster generates its own ClusterClass from the same
+# specs, plus a worker class per class.workers entry, and installs the
+# providers it lists on the management cluster (never removing them).
 resource "capi_cluster" "classy" {
   name               = "classy"
   kubernetes_version = "v1.31.0"
-  class              = capi_cluster_class.main.ref
-  control_plane      = { replicas = 3 }
+
+  management = {
+    kubernetes = { config_path = "~/.kube/config", config_context = "kind-mgmt" }
+    providers = {
+      addon = { helm = {} }
+    }
+  }
+
+  infrastructure = { provider = "docker" }
+  control_plane  = { provider = "kubeadm", replicas = 3, machine_spec = {} }
+
+  class = {
+    variables = [{
+      name     = "imageRepository"
+      required = false
+      schema   = { openAPIV3Schema = { type = "string", default = "registry.k8s.io" } }
+    }]
+    workers = {
+      default = { machine_spec = {}, bootstrap_spec = {} }
+    }
+  }
+  variables = { imageRepository = "registry.k8s.io" }
+
+  # Objects the cluster needs on its management cluster before its machines
+  # (here the CNI's HelmChartProxy), owned for its life.
+  manifests = {
+    management = [file("${path.module}/cni-proxy.yaml")]
+  }
+}
+
+resource "capi_machine_deployment" "classy_default" {
+  cluster  = capi_cluster.classy.ref
+  name     = "md-0"
+  class    = { name = "default" }
+  replicas = 2
+}
+
+# A workload cluster managed by a self-managed cluster of this configuration.
+resource "capi_cluster" "edge" {
+  name               = "edge"
+  kubernetes_version = "v1.34.0"
+
+  management = { cluster = capi_cluster.kairos.ref }
+
+  infrastructure = { provider = "tinkerbell" }
+  control_plane  = { provider = "talos", replicas = 1, machine_spec = {} }
 }
 ```
 
@@ -77,34 +107,44 @@ resource "capi_cluster" "classy" {
 
 ### Optional
 
-- `class` (Attributes) Topology mode: the ClusterClass the cluster instantiates, as a `capi_cluster_class` ref (exclusive with `infrastructure`). `kubernetes_version` is required. Switching between a class and a direct control plane replaces the cluster. (see [below for nested schema](#nestedatt--class))
+- `class` (Attributes) Topology mode: the cluster generates its own ClusterClass and is a topology of it. The class's templates come from the same inputs as direct mode (`infrastructure.spec` is the infrastructure ClusterTemplate, `control_plane.spec` the ControlPlaneTemplate, `control_plane.machine_spec` its machine template) plus one worker class per `workers` entry. Templates are named `<cluster>[-<role>]-<8 hex of the spec>` (or keep the name an import recorded), so a spec change is a new template and a rollout, and old ones are deleted once nothing uses them. `kubernetes_version` is required. Switching between a class and direct mode, or renaming the class, replaces the cluster. (see [below for nested schema](#nestedatt--class))
 - `control_plane` (Attributes) The control plane. With a `class` only `replicas` applies; otherwise `provider` and `infrastructure` are required and the `<CP>ControlPlane` is rendered from them. (see [below for nested schema](#nestedatt--control_plane))
 - `infrastructure` (Attributes) The cluster's `<Infra>Cluster` (direct mode; exclusive with `class`). The kind comes from the provider's CRDs. (see [below for nested schema](#nestedatt--infrastructure))
 - `inventory` (Attributes) The seed hardware inventory of a self-managed Tinkerbell cluster: each machine becomes a Tinkerbell Hardware, a rufio Machine and a BMC credentials Secret in the cluster namespace, applied to the bootstrap cluster before the cluster objects and again to the cluster after the pivot. The `management.bootstrap.machine` entry is left out while it hosts the bootstrap cluster and registered as a netboot target after the pivot. Machines added later are `capi_hardware` resources. (see [below for nested schema](#nestedatt--inventory))
 - `kubernetes_version` (String) Kubernetes version of the cluster (`v1.34.0`): the control plane's `version`, or `spec.topology.version` with a class, where it is required. Changed in place.
-- `management` (Attributes) How the cluster is managed. Leave it out for a cluster on the management cluster the provider block names (its providers are `capi_provider` resources). Set `self_managed` for a cluster that becomes its own management cluster: everything under `bootstrap` and `providers` is used at create and never diffed afterwards. (see [below for nested schema](#nestedatt--management))
+- `management` (Attributes) How the cluster is managed: on an existing management cluster named by exactly one of `kubeconfig`, `kubernetes` or `cluster`, or `self_managed`, standing up its own through a bootstrap cluster. `providers` are the CAPI providers this cluster needs on its management cluster. (see [below for nested schema](#nestedatt--management))
 - `manifests` (Attributes) Raw Kubernetes manifests the provider applies for you. (see [below for nested schema](#nestedatt--manifests))
 - `namespace` (String) Namespace on the management cluster where the cluster's objects live. Default `default`.
 - `network` (Attributes) Cluster networking, as in `Cluster.spec.clusterNetwork` and `Cluster.spec.controlPlaneEndpoint`. Omit for providers that fill the endpoint themselves (e.g. Docker). (see [below for nested schema](#nestedatt--network))
 - `timeouts` (Attributes) (see [below for nested schema](#nestedatt--timeouts))
+- `variables` (Dynamic) `Cluster.spec.topology.variables`, an object keyed by variable name. Requires `class`.
 - `wait` (Attributes) What to wait for after an apply, within the operation's `timeouts` (create `2h`, update `60m`, delete `2h` by default). (see [below for nested schema](#nestedatt--wait))
 
 ### Read-Only
 
 - `id` (String) Cluster identifier.
 - `provider_secrets` (Dynamic, Sensitive) The root credential of a self-managed cluster, captured after the pivot (the Talos machine-secrets bundle, or the kubeadm CA): what later runs derive their connection from, and what `ephemeral.capi_kubeconfig` takes as `secrets`. Computed and sensitive; never set by practitioners.
+- `ref` (Attributes) The cluster as other resources take it: `cluster = capi_cluster.<name>.ref`. Its `connection` reaches the cluster that manages this one: the configured management cluster, or, once a self-managed cluster has pivoted, the cluster itself through `endpoint` and its root `secrets`. Null while a self-managed create has not finished. (see [below for nested schema](#nestedatt--ref))
 - `status` (Attributes) Computed cluster status. (see [below for nested schema](#nestedatt--status))
 
 <a id="nestedatt--class"></a>
 ### Nested Schema for `class`
 
-Required:
+Optional:
 
-- `name` (String) ClusterClass name.
+- `bootstrap` (Attributes) The worker classes' bootstrap provider. (see [below for nested schema](#nestedatt--class--bootstrap))
+- `name` (String) ClusterClass name. Default the cluster's name; set it to adopt a live class of another name.
+- `patches` (Dynamic) `ClusterClass.spec.patches`, a list as CAPI defines it.
+- `variables` (Dynamic) `ClusterClass.spec.variables`, a list as CAPI defines it.
+- `workers` (Dynamic) Worker classes, an object keyed by class name: `{ <class> = { machine_spec = {...}, bootstrap_spec = {...}, failure_domain, labels, annotations } }`. `machine_spec` is the infrastructure MachineTemplate spec, `bootstrap_spec` the bootstrap ConfigTemplate spec. Node groups are `capi_machine_deployment` with `class = { name = "<class>" }`.
+
+<a id="nestedatt--class--bootstrap"></a>
+### Nested Schema for `class.bootstrap`
 
 Optional:
 
-- `namespace` (String) ClusterClass namespace, when not the cluster's.
+- `provider` (String) Bootstrap provider name. Default `control_plane.provider` (talos, kubeadm).
+
 
 
 <a id="nestedatt--control_plane"></a>
@@ -112,8 +152,8 @@ Optional:
 
 Optional:
 
-- `infrastructure` (Attributes) The control-plane machines' `<Infra>MachineTemplate`, as a `capi_machine_template` ref. A new revision rolls the control plane. Exclusive with `machine_spec`. (see [below for nested schema](#nestedatt--control_plane--infrastructure))
-- `machine_spec` (Dynamic) The control-plane `<Infra>MachineTemplate` spec (Tinkerbell `hardwareAffinity`) as an object with the CRD's camelCase keys, for a cluster that renders its own template: a self-managed cluster, whose CRDs exist only once it is bootstrapped, so a `capi_machine_template` cannot precede it. The template is named `<name>-control-plane-<hash of the spec>`; a change is a new template and a control-plane rollout. Exclusive with `infrastructure`.
+- `infrastructure` (Attributes) The control-plane machines' `<Infra>MachineTemplate`, as a template ref (an existing template, e.g. one an import found). A new revision rolls the control plane. Exclusive with `machine_spec`. (see [below for nested schema](#nestedatt--control_plane--infrastructure))
+- `machine_spec` (Dynamic) The control-plane `<Infra>MachineTemplate` spec (Tinkerbell `hardwareAffinity`) as an object with the CRD's camelCase keys, for a cluster that renders its own template: a self-managed cluster, whose CRDs exist only once it is bootstrapped, so no template can precede it. The template is named `<name>-control-plane-<hash of the spec>`; a change is a new template and a control-plane rollout. Exclusive with `infrastructure`.
 - `provider` (String) Control-plane provider name (`talos`, `kubeadm`). Changing it replaces the cluster.
 - `replicas` (Number) Number of control plane machines. Use an odd number for HA (1, 3, 5). Scaled in place.
 - `spec` (Dynamic) The `<CP>ControlPlane` spec as an object with the CRD's camelCase keys (Talos `controlPlaneConfig`, kubeadm `kubeadmConfigSpec`), merged over the provider's defaults and `management.providers.control_plane.<name>.resource_config`. `version`, `replicas` and the machine template ref are set by the provider. Applied in place.
@@ -211,8 +251,12 @@ Required:
 Optional:
 
 - `bootstrap` (Attributes) Transient bootstrap cluster configuration, used once at create. `type = "kind"` (default) creates a kind cluster on the machine running Terraform. `type = "kairos"` boots one `inventory.machine` entry from a user-built Kairos live ISO that runs k3s from RAM (see `kairos`); nothing is written to its disk, and after the self-managed pivot it is powered off and provisioned by CAPT as an ordinary cluster member. Beyond `status.bootstrap_cluster` while it is in use, only the progress record in private state remembers the bootstrap cluster (its type, name and, for kind, the machine it runs on). (see [below for nested schema](#nestedatt--management--bootstrap))
-- `providers` (Attributes) The CAPI providers of a self-managed cluster, installed on the bootstrap cluster and again on the cluster before the move (`clusterctl init`), keyed by provider name per type. Changes after create are applied in place (`clusterctl upgrade apply`, init, delete). On an external management cluster use `capi_provider` instead. (see [below for nested schema](#nestedatt--management--providers))
+- `cluster` (Attributes) A `capi_cluster` that manages this one: `management = { cluster = capi_cluster.<management>.ref }`. Set it to `capi_cluster.<name>.ref`, or write `{ name, namespace, connection }` for a cluster outside the configuration. A change of `name` or `namespace` replaces the resource; a change of `connection` does not. (see [below for nested schema](#nestedatt--management--cluster))
+- `kubeconfig` (String, Sensitive) Kubeconfig content of an existing management cluster.
+- `kubernetes` (Attributes) Kubernetes connection to an existing management cluster, with the attributes of the `kubernetes` provider: `config_path`/`config_paths` with `config_context*`, or `host` with a token, a client certificate or basic auth. (see [below for nested schema](#nestedatt--management--kubernetes))
+- `providers` (Attributes) The CAPI providers this cluster needs, keyed by provider name per type (`clusterctl init`; changed entries are `clusterctl upgrade apply`). Self-managed: installed on the bootstrap cluster and again on the cluster before the move; a removed `ipam` or `addon` entry is deleted. On an existing management cluster: leave it out to keep hands off providers someone else manages (no clusterctl call at all); providers already installed are adopted; nothing is ever deleted except, with `uninstall`, what this cluster installed when it is destroyed. (see [below for nested schema](#nestedatt--management--providers))
 - `self_managed` (Boolean) Stand the cluster up through a bootstrap cluster and pivot CAPI management into it (`clusterctl move`). Required for Tinkerbell. Immutable.
+- `uninstall` (Boolean) On destroy, remove the providers this cluster installed on an existing management cluster once the cluster is gone (`clusterctl delete`, keeping CRDs). Providers that were already installed are left. Default `false`: leave it so when the management cluster is shared.
 
 <a id="nestedatt--management--bootstrap"></a>
 ### Nested Schema for `management.bootstrap`
@@ -290,6 +334,74 @@ Optional:
 - `user` (String) Login the cloud-config authorizes.
 
 
+
+
+<a id="nestedatt--management--cluster"></a>
+### Nested Schema for `management.cluster`
+
+Required:
+
+- `connection` (Attributes, Sensitive) How to reach the cluster that manages it. Exactly one of `kubeconfig`, `kubernetes`, or `endpoint` with `secrets`. (see [below for nested schema](#nestedatt--management--cluster--connection))
+- `name` (String) Name of the Cluster.
+
+Optional:
+
+- `namespace` (String) Namespace of the Cluster. Default `default`.
+
+<a id="nestedatt--management--cluster--connection"></a>
+### Nested Schema for `management.cluster.connection`
+
+Optional:
+
+- `endpoint` (String) API endpoint of a cluster that manages itself; with `secrets`, each operation derives a short-lived admin credential.
+- `kubeconfig` (String, Sensitive) Kubeconfig content of the managing cluster.
+- `kubernetes` (Attributes) Kubernetes connection to the managing cluster, with the attributes of the `kubernetes` provider: `config_path`/`config_paths` with `config_context*`, or `host` with a token, a client certificate or basic auth. (see [below for nested schema](#nestedatt--management--cluster--connection--kubernetes))
+- `secrets` (Map of String, Sensitive) Root secrets of a cluster that manages itself (`capi_cluster.provider_secrets`), keyed `<secret>/<key>`.
+
+<a id="nestedatt--management--cluster--connection--kubernetes"></a>
+### Nested Schema for `management.cluster.connection.kubernetes`
+
+Optional:
+
+- `client_certificate` (String) PEM-encoded client certificate for TLS authentication.
+- `client_key` (String, Sensitive) PEM-encoded client certificate key for TLS authentication.
+- `cluster_ca_certificate` (String) PEM-encoded root certificates bundle for TLS authentication.
+- `config_context` (String) Context to choose from the kubeconfig.
+- `config_context_auth_info` (String) Kubeconfig user to use with the context.
+- `config_context_cluster` (String) Kubeconfig cluster to use with the context.
+- `config_path` (String) Path to a kubeconfig file (`~` is expanded).
+- `config_paths` (List of String) Paths to kubeconfig files, merged in order.
+- `host` (String) The hostname (in form of URI) of the Kubernetes API server.
+- `insecure` (Boolean) Whether the server is accessed without verifying its TLS certificate.
+- `password` (String, Sensitive) The password for HTTP basic authentication.
+- `proxy_url` (String) URL of the proxy to reach the API server through.
+- `tls_server_name` (String) Server name sent for SNI and checked against the server certificate.
+- `token` (String, Sensitive) Bearer token.
+- `username` (String) The username for HTTP basic authentication.
+
+
+
+
+<a id="nestedatt--management--kubernetes"></a>
+### Nested Schema for `management.kubernetes`
+
+Optional:
+
+- `client_certificate` (String) PEM-encoded client certificate for TLS authentication.
+- `client_key` (String, Sensitive) PEM-encoded client certificate key for TLS authentication.
+- `cluster_ca_certificate` (String) PEM-encoded root certificates bundle for TLS authentication.
+- `config_context` (String) Context to choose from the kubeconfig.
+- `config_context_auth_info` (String) Kubeconfig user to use with the context.
+- `config_context_cluster` (String) Kubeconfig cluster to use with the context.
+- `config_path` (String) Path to a kubeconfig file (`~` is expanded).
+- `config_paths` (List of String) Paths to kubeconfig files, merged in order.
+- `host` (String) The hostname (in form of URI) of the Kubernetes API server.
+- `insecure` (Boolean) Whether the server is accessed without verifying its TLS certificate.
+- `password` (String, Sensitive) The password for HTTP basic authentication.
+- `proxy_url` (String) URL of the proxy to reach the API server through.
+- `tls_server_name` (String) Server name sent for SNI and checked against the server certificate.
+- `token` (String, Sensitive) Bearer token.
+- `username` (String) The username for HTTP basic authentication.
 
 
 <a id="nestedatt--management--providers"></a>
@@ -833,7 +945,7 @@ Optional:
 
 Optional:
 
-- `management` (List of String) Multi-document YAML strings applied to the management cluster before the cluster objects: IPAM pools and their credentials, extra Secrets, anything the cluster objects reference. Applied with server-side apply on every create and update, and again on the workload cluster after a self-managed pivot. With a pivot this is also where the workload cluster's addons go, as CAAPH `HelmChartProxy` and `ClusterResourceSet` objects (the `helm` addon provider installs CAAPH): CAAPH brings them up on the workload cluster as soon as its control plane is initialized, and the pivot waits for them before management moves. On an external management cluster, prefer `capi_helm_chart_proxy` and `capi_cluster_resource_set`.
+- `management` (List of String) Objects that live on the management cluster (Hardware, rufio Machines and their BMC Secrets, IP pools, HelmChartProxies, ClusterResourceSets, any CR), as YAML or JSON documents (several per element allowed). Applied before the cluster objects, carried to the cluster itself by a self-managed pivot, and owned for the cluster's life: an edited object is re-applied, a removed one deleted from whichever cluster manages this one, and on an existing management cluster all of them are deleted after the cluster on destroy.
 
 
 <a id="nestedatt--network"></a>
@@ -893,6 +1005,49 @@ Optional:
 - `conditions` (List of String) Cluster conditions that must be True (`Available` is `Ready` on the legacy contract; `ControlPlaneInitialized`, `InfrastructureReady`, ...). Default `["Available"]`; an empty list waits for nothing. A self-managed create always waits for the control plane before the pivot.
 
 
+<a id="nestedatt--ref"></a>
+### Nested Schema for `ref`
+
+Read-Only:
+
+- `connection` (Attributes, Sensitive) How to reach the cluster that manages it. (see [below for nested schema](#nestedatt--ref--connection))
+- `name` (String) Name of the Cluster.
+- `namespace` (String) Namespace of the Cluster.
+
+<a id="nestedatt--ref--connection"></a>
+### Nested Schema for `ref.connection`
+
+Read-Only:
+
+- `endpoint` (String) API endpoint of a cluster that manages itself; with `secrets`, each operation derives a short-lived admin credential.
+- `kubeconfig` (String, Sensitive) Kubeconfig content of the managing cluster.
+- `kubernetes` (Attributes) Kubernetes connection to the managing cluster, with the attributes of the `kubernetes` provider: `config_path`/`config_paths` with `config_context*`, or `host` with a token, a client certificate or basic auth. (see [below for nested schema](#nestedatt--ref--connection--kubernetes))
+- `secrets` (Map of String, Sensitive) Root secrets of a cluster that manages itself (`capi_cluster.provider_secrets`), keyed `<secret>/<key>`.
+
+<a id="nestedatt--ref--connection--kubernetes"></a>
+### Nested Schema for `ref.connection.kubernetes`
+
+Read-Only:
+
+- `client_certificate` (String) PEM-encoded client certificate for TLS authentication.
+- `client_key` (String, Sensitive) PEM-encoded client certificate key for TLS authentication.
+- `cluster_ca_certificate` (String) PEM-encoded root certificates bundle for TLS authentication.
+- `config_context` (String) Context to choose from the kubeconfig.
+- `config_context_auth_info` (String) Kubeconfig user to use with the context.
+- `config_context_cluster` (String) Kubeconfig cluster to use with the context.
+- `config_path` (String) Path to a kubeconfig file (`~` is expanded).
+- `config_paths` (List of String) Paths to kubeconfig files, merged in order.
+- `host` (String) The hostname (in form of URI) of the Kubernetes API server.
+- `insecure` (Boolean) Whether the server is accessed without verifying its TLS certificate.
+- `password` (String, Sensitive) The password for HTTP basic authentication.
+- `proxy_url` (String) URL of the proxy to reach the API server through.
+- `tls_server_name` (String) Server name sent for SNI and checked against the server certificate.
+- `token` (String, Sensitive) Bearer token.
+- `username` (String) The username for HTTP basic authentication.
+
+
+
+
 <a id="nestedatt--status"></a>
 ### Nested Schema for `status`
 
@@ -947,14 +1102,16 @@ The [`terraform import` command](https://developer.hashicorp.com/terraform/cli/c
 
 ```shell
 #!/bin/bash
-# [namespace/]name on the management cluster the provider block names. The
-# import reads kubernetes_version, network, class (or infrastructure and
-# control_plane) from the live cluster, so the configuration that describes it
-# plans no change; timeouts, specs, manifests and inventory are configuration
-# only. The first apply afterwards refuses to re-point the Cluster at objects
-# other than the ones it has. A cluster that holds its own Cluster object is
-# imported as externally managed, with a warning: do not destroy it through
-# this resource.
+# [namespace/]name[@<context>] on the management cluster the kubeconfig
+# context names (KUBE_CONFIG_PATH, else ~/.kube/config; no suffix: its current
+# context). The import reads kubernetes_version, network, the providers and
+# specs, and for a topology cluster its ClusterClass and every template the
+# class references (recording their live names), so the configuration that
+# describes it plans no change. A template that would re-render differently
+# fails the import: adopting it would roll machines. The first apply
+# afterwards refuses to re-point the Cluster at other objects. A cluster that
+# holds its own Cluster object is imported as externally managed, with a
+# warning: do not destroy it through this resource.
 terraform import capi_cluster.example my-cluster
-terraform import capi_cluster.example capi-system/my-cluster
+terraform import capi_cluster.example tinkerbell/talos@admin@talos
 ```

@@ -1,34 +1,19 @@
-# Direct mode: the group owns a MachineDeployment built from the template
-# resources' refs. Changing a ref rolls the group out.
-resource "capi_machine_template" "worker" {
-  name           = "worker"
-  namespace      = "capi"
-  infrastructure = "tinkerbell"
-  spec = {
-    hardwareAffinity = { required = [{ labelSelector = { matchLabels = { type = "worker" } } }] }
-  }
-}
-
-resource "capi_bootstrap_template" "worker" {
-  name      = "worker"
-  namespace = "capi"
-  bootstrap = "talos"
-  spec = {
-    generateType = "worker"
-    talosVersion = "v1.13"
-  }
-}
-
+# Direct mode: the group owns a MachineDeployment and renders its own
+# templates, named <cluster>-<name>-<8 hex of the spec>: a spec change is a
+# new template and rolls the group out.
 resource "capi_machine_deployment" "workers" {
-  cluster   = capi_cluster.prod.name
-  namespace = "capi"
-  name      = "workers"
-  replicas  = 3
-  version   = "v1.34.0"
+  cluster  = capi_cluster.prod.ref
+  name     = "workers"
+  replicas = 3
+  version  = "v1.34.0"
 
-  template = {
-    infrastructure = capi_machine_template.worker.ref
-    bootstrap      = capi_bootstrap_template.worker.ref
+  infrastructure = {
+    provider = "tinkerbell"
+    spec     = { hardwareAffinity = { required = [{ labelSelector = { matchLabels = { type = "worker" } } }] } }
+  }
+  bootstrap = {
+    provider = "talos"
+    spec     = { talosVersion = "v1.13" }
   }
 
   labels  = { tier = "worker" }
@@ -40,12 +25,11 @@ resource "capi_machine_deployment" "workers" {
 }
 
 # Topology mode: the group is one entry of the Cluster's topology workers,
-# instantiating a worker class of the ClusterClass. The cluster autoscaler
-# owns the count between min and max.
+# instantiating a worker class of the cluster's ClusterClass. The cluster
+# autoscaler owns the count between min and max.
 resource "capi_machine_deployment" "autoscaled" {
-  cluster   = capi_cluster.prod.name
-  namespace = "capi"
-  name      = "workers-amd64"
+  cluster = capi_cluster.prod.ref
+  name    = "workers-amd64"
 
   class = {
     name      = "worker-amd64"

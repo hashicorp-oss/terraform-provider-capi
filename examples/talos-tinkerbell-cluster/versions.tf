@@ -3,8 +3,8 @@ terraform {
 
   required_providers {
     capi = { source = "hashicorp-oss/capi" }
-    # One object only: the UniFi credentials Secret (ipam.tf). capi_object
-    # writes an object's spec, and a Secret has none.
+    # One object only: the UniFi credentials Secret (ipam.tf), kept out of
+    # capi_cluster's manifests, which are not sensitive.
     kubernetes = { source = "hashicorp/kubernetes" }
   }
 }

@@ -1,11 +1,13 @@
 # terraform-provider-capi: implementation guide
 
-The provider block is the management cluster (as the `aws` provider block is
-the AWS API), every separable Cluster API object is its own resource, and
-`capi_cluster` keeps what `aws_eks_cluster` would: identity, version, network,
-the control plane, the create-only bootstrap, waits, status. Design:
-`docs/superpowers/specs/2026-11-04-provider-design.md`; build plan:
-`docs/superpowers/plans/2026-11-05-eks-shaped-resources.md`.
+`capi_cluster` is the root: it names its management cluster (or stands one up
+and pivots into it), installs its providers, renders its ClusterClass and
+templates, and owns the objects it needs on its management cluster. Every
+other resource builds from it through `cluster = capi_cluster.<name>.ref`; the
+provider block names no cluster. Design:
+`docs/superpowers/specs/2026-11-09-cluster-root-design.md` (the earlier
+EKS-shaped layout: `2026-11-04-provider-design.md`); build plan:
+`docs/superpowers/plans/2026-11-09-cluster-root.md`.
 
 ---
 
@@ -42,17 +44,21 @@ contract label for the core contract in use; `ByKind` for a kind name;
 
 | Resource | Object(s) | Cloud analogue |
 | --- | --- | --- |
-| `capi_cluster` | `Cluster`, `<Infra>Cluster`, `<CP>ControlPlane` (+ its own machine template with `machine_spec`), or a topology `Cluster` on a class; the bootstrap/pivot | `aws_eks_cluster` |
-| `capi_machine_template` (`role` machine/cluster), `capi_control_plane_template`, `capi_bootstrap_template` | hash-named immutable revisions `<name>-<8 hex sha256(spec)>`, `ref`, GC beyond `revision_history` | `aws_launch_template` |
-| `capi_machine_deployment` | `MachineDeployment` (direct) or one topology entry under its own field manager | `aws_eks_node_group` |
+| `capi_cluster` (root) | `Cluster`, `<Infra>Cluster`, `<CP>ControlPlane` (+ its own machine template), or with `class` a generated `ClusterClass`, its hash-named templates and a topology `Cluster`; providers, `manifests.management`, `inventory`; the bootstrap/pivot; exports `ref` | `aws_eks_cluster` |
+| `capi_machine_deployment` | `MachineDeployment` with its own hash-named templates (direct) or one topology entry under its own field manager | `aws_eks_node_group` |
 | `capi_machine_health_check` | `MachineHealthCheck` (v1beta2 `checks`/`remediation` and legacy shapes) | — |
-| `capi_cluster_class` | `ClusterClass` from template refs; exports `ref`, `classes` | — |
 | `capi_helm_chart_proxy` | CAAPH `HelmChartProxy` + per-cluster `HelmReleaseProxy` wait; `force_delete` | `aws_eks_addon` |
 | `capi_cluster_resource_set` | `ClusterResourceSet` + its ConfigMaps/Secrets; `prune`, `wait.applied`/`ready` | `aws_eks_addon` |
 | `capi_hardware` | Tinkerbell `Hardware`, rufio `Machine`, BMC `Secret`; `adopted`, `force` | `aws_ec2_host` |
-| `capi_provider` | one clusterctl provider: init / upgrade apply / delete; `kinds`, `ref` | `aws_eks_addon` |
 | `capi_object` | any CR of an installed provider | `kubernetes_manifest` |
-| ephemeral `capi_kubeconfig` | `<name>-kubeconfig` Secret, or derived from `provider_secrets` | `aws_eks_cluster_auth` |
+| ephemeral `capi_kubeconfig` | `<name>-kubeconfig` Secret, or derived from the ref's root secrets | `aws_eks_cluster_auth` |
+
+Every resource except `capi_cluster` (and data `capi_provider_components`)
+takes `cluster` = a cluster reference (`capi/cluster_ref.go`: `{name,
+namespace, connection {kubeconfig | kubernetes | endpoint + secrets}}`,
+`objectClientFor` opens it per operation, `splitImportConnection` reads an
+import ID's `@<context>` suffix; variants for ephemeral, data source and action
+schemas in `cluster_ref_variants.go`).
 | data `capi_cluster`, `capi_provider_components` | describe; kinds a release ships | — |
 
 Shared machinery: `internal/capi/objects.go` (`ObjectClient`: server-side
@@ -60,70 +66,52 @@ apply with a field manager, get, list, delete, patch, condition and deletion
 waits, `WithFieldManager`, `WorkloadClient` through a cluster's kubeconfig
 Secret), `capi/object_engine.go` (render, apply-and-wait, subset
 drift detection, `wait` and metadata attributes, `attr.Value` ↔ Go for
-dynamic specs), `capi/connection.go` (the provider block's
-`kubeconfig` content or `kubernetes` block, materialised lazily as a file).
+dynamic specs), `capi/connection.go` (`connectKubernetes`: kubeconfig content
+or a `kubernetes` block written to a private file).
 
 ---
 
-## 3. `capi_cluster` (schema version 5)
+## 3. `capi_cluster` (schema version 6)
 
 ### 3.1 Target HCL
 
 ```hcl
-# On the management cluster the provider block names (providers are capi_provider resources).
-resource "capi_cluster" "dev" {
+provider "capi" {}
+
+resource "capi_cluster" "dev" {                      # on an existing management cluster
   name               = "dev"
   kubernetes_version = "v1.31.0"
+  management         = { kubernetes = { config_path = "~/.kube/config", config_context = "mgmt" } }
   infrastructure     = { provider = "docker" }
-  control_plane      = { provider = "kubeadm", replicas = 1, infrastructure = capi_machine_template.cp.ref }
+  control_plane      = { provider = "kubeadm", replicas = 1, machine_spec = {} }
 }
 
-# Topology mode.
-resource "capi_cluster" "classy" {
-  name               = "classy"
-  kubernetes_version = "v1.34.0"
-  class              = capi_cluster_class.main.ref
-  control_plane      = { replicas = 3 }
+resource "capi_cluster" "talos" {                    # topology: the class is generated
+  name = "talos"; namespace = "tinkerbell"; kubernetes_version = "v1.37.0"
+  management     = { kubernetes = { config_path = "~/.kube/talos", config_context = "admin@talos" } }
+  infrastructure = { provider = "tinkerbell", spec = {} }
+  control_plane  = { provider = "talos", replicas = 3, machine_spec = {...}, spec = {...} }
+  class          = { variables = [...], patches = [...], workers = { general = { machine_spec = {...}, bootstrap_spec = {...} } } }
+  variables      = { talosVersion = "v1.13" }
+  manifests      = { management = [yamlencode(local.ip_pool), yamlencode(local.cilium_proxy)] }
 }
 
-# Self-managed Tinkerbell cluster: bootstrap, providers, seed inventory and manifests are create-only.
-resource "capi_cluster" "prod" {
-  name               = "prod"
-  namespace          = "tinkerbell"
-  kubernetes_version = "v1.34.0"
-  network            = { control_plane_endpoint = { host = "192.168.1.100" } }
-
-  infrastructure = { provider = "tinkerbell", spec = { templateInline = file("workflow.yaml") } }   # TinkerbellCluster.spec
-  control_plane = {
-    provider     = "talos"
-    replicas     = 3
-    machine_spec = { hardwareAffinity = { required = [{ labelSelector = { matchLabels = { type = "cp" } } }] } }  # own template: CRDs do not exist before the bootstrap
-    spec         = { controlPlaneConfig = { controlplane = { talosVersion = "v1.13", strategicPatches = [...] } } } # TalosControlPlane.spec
-  }
-
-  management = {
-    self_managed = true
-    providers = {                    # the six clusterctl provider maps, keyed by provider name
-      infrastructure = { tinkerbell = { version = "v0.7.9", fetch_config = { owner = "tinkerbell-community" } } }
-      bootstrap      = { talos = { version = "v0.8.2", fetch_config = { owner = "sidero-community" }, resource_config = yamlencode({ talosVersion = "v1.13" }) } }
-      control_plane  = { talos = { version = "v0.8.0", fetch_config = { owner = "sidero-community" } } }
-      addon          = { helm = {} }
-    }
-    bootstrap = {
-      type = "kairos", machine = "nuc", on_failure = "resume"
-      boot   = { method = "manual" | "auto" | "virtual_media", device = "usb", timeout = "10m", attempts = 3 }
-      kairos = { iso = "http://.../kairos.iso", address = "192.168.1.50", ssh = { user = "kairos", private_key = file("...") } }
-      addons = { helm = [{ name = "tinkerbell", chart = "oci://...", values = yamlencode({ deployment = { hostNetwork = true } }) }] }
-    }
-  }
-  manifests = { management = [local.cilium_proxy, local.tinkerbell_proxy] }   # HelmChartProxy/CRS YAML for the workload's addons
-  inventory = { machine = [{ hostname = "nuc", network = {...}, bmc = {...}, labels = { type = "worker" } }, ...] }
-  wait      = { conditions = ["Available"] }
-  timeouts  = { create = "3h", delete = "2h" }
+resource "capi_cluster" "edge" {                     # managed by another capi_cluster
+  management = { cluster = capi_cluster.prod.ref }
+  ...
 }
 
-# Node groups, addons and machines are their own resources, applied against
-# the cluster once it manages itself (provider alias on ephemeral.capi_kubeconfig).
+resource "capi_cluster" "prod" {                     # self-managed: bootstrap + pivot (create-only bits)
+  management = { self_managed = true, providers = {...}, bootstrap = { type = "kairos", ... } }
+  inventory  = { machine = [...] }
+  ...
+}
+
+resource "capi_machine_deployment" "general" {       # builds from the cluster
+  cluster = capi_cluster.talos.ref
+  name    = "general"
+  class   = { name = "general" }
+}
 ```
 
 ### 3.2 Attributes
@@ -133,18 +121,24 @@ resource "capi_cluster" "prod" {
 | `name`, `namespace` | Required / Optional-Computed (`default`); RequiresReplace | the Cluster's identity |
 | `kubernetes_version` | Optional, in place | CP `version`, or `spec.topology.version` (required with `class`) |
 | `network` | Optional, in place | `control_plane_endpoint {host, port}`, `pods`/`services {cidr_blocks}`, `service_domain` |
-| `infrastructure` | `{ provider (RequiresReplace), spec (Dynamic) }` | direct mode; exclusive with `class` |
-| `control_plane` | `{ provider (RequiresReplace), replicas, infrastructure = ref, machine_spec (Dynamic), spec (Dynamic) }` | with `class` only `replicas`; otherwise `provider` and one of `infrastructure`/`machine_spec` required |
-| `class` | `{ name, namespace }` | topology mode; class↔direct switch replaces (ModifyPlan) |
-| `management` | `{ self_managed (RequiresReplace), providers { core, infrastructure, bootstrap, control_plane, ipam, addon }, bootstrap { type, machine, on_failure, boot, kairos, addons } }` | `providers` and `bootstrap` only with `self_managed` (ValidateConfig) |
-| `manifests.management` | List(String), re-applied | applied before the cluster objects and again after a move |
-| `inventory` | `{ manage, source, machine[] }` | seed inventory of a self-managed Tinkerbell cluster; later machines are `capi_hardware` |
+| `infrastructure` | `{ provider (RequiresReplace), spec (Dynamic) }` | required; with `class` its spec is the ClusterTemplate's |
+| `control_plane` | `{ provider (RequiresReplace), replicas, infrastructure = ref, machine_spec (Dynamic), spec (Dynamic) }` | `provider` required; direct: one of `infrastructure`/`machine_spec`; `class`: `machine_spec`, no ref |
+| `class` | `{ name, variables (Dynamic), patches (Dynamic), workers (Dynamic: {<class> = {machine_spec, bootstrap_spec, failure_domain, labels, annotations}}), bootstrap { provider } }` | generated ClusterClass (`validateClusterShape`); class↔direct switch and a `class.name` change replace (ModifyPlan) |
+| `variables` | Dynamic object | `spec.topology.variables`; needs `class` |
+| `management` | `{ kubeconfig, kubernetes, cluster (a ref), uninstall, self_managed (RequiresReplace), providers {6 maps}, bootstrap {...} }` | exactly one connection unless `self_managed` (`validateManagementConnection`); `bootstrap` only with `self_managed` |
+| `manifests.management` | List(String), owned | applied before the cluster objects (and after a move); removed objects pruned (`PreviousManagementManifests`), deleted on destroy of an external cluster |
+| `inventory` | `{ manage, source, machine[] }` | Tinkerbell seed inventory, same ownership as manifests; later machines are `capi_hardware` |
+| `ref` | Computed `{name, namespace, connection (Sensitive)}` | what dependents take; kept across in-place updates (`plannedRef`); null until a self-managed create finishes |
 | `wait` | `{ conditions (default ["Available"]) }` | `Available` is `Ready` on the legacy contract; empty list waits for nothing |
 | `timeouts` | `{ create (2h), update (60m), delete (2h) }` | operation budgets; the waits get what is left (`remaining(ctx, …)`) |
 | `status` | Computed | `phase`, `error`, `endpoint`, `ca_certificate`, `description`, `bootstrap_cluster`, `conditions[]` |
 | `provider_secrets` | Computed, sensitive, `UseNonNullStateForUnknown` | root credential captured after the pivot (`<name>-talos` bundle or `<name>-ca`) |
 
-Removed in v5: `cluster_class`, `topology` (control plane → `control_plane.replicas`; workers → `capi_machine_deployment`), `output.kubeconfig_path` and `status.kubeconfig` (→ `ephemeral.capi_kubeconfig`), the six top-level provider maps (→ `management.providers`), `management.{kubeconfig, skip_init, uninstall, namespace}` (the provider block is the management connection; providers on it are `capi_provider`).
+Private state: `create`/`delete` (checkpoints), `import`, `templates` (the
+generated templates' names and hashes by role plus retired revisions,
+`cluster_templates.go`), `providers_adopted`. Removed in v6: the provider
+block's connection, `capi_provider`, `capi_cluster_class` and the template
+resources; `class` is no longer a reference.
 
 ### 3.3 Provider maps (`management.providers`)
 
@@ -155,11 +149,16 @@ Removed in v5: `cluster_class`, `topology` (control plane → `control_plane.rep
 `capi.ProviderConfig` in a `capi.ProviderSet`; `fetch_config` resolves through
 `capi.ResolveFetchURL` (`internal/capi/fetch.go`); customizations through the
 customizing repository factory injected into both the init and the cluster
-client (`newClusterctlClient`). Mutability: `infrastructure`/`bootstrap`/
-`control_plane` key changes replace (`providerMapRequiresReplace` compares key
-sets); other changes are `clusterctl upgrade apply` / init / delete in place
+client (`newClusterctlClient`). Self-managed: `infrastructure`/`bootstrap`/
+`control_plane` key changes replace (`providerMapRequiresReplace`); other
+changes are `clusterctl upgrade apply` / init / delete in place
 (`providerChanges` → `UpgradeProviders`/`RemovedProviders`, `SkipInit` when
-nothing changed). `resource_config` of the infrastructure and control-plane
+nothing changed). On an existing management cluster (`provider_adoption.go`):
+no entries means no clusterctl call at all (talos: CAPI Operator); init with
+`InitNoDefaults` for new entries, upgrade for changed ones, never delete (a
+removed entry warns); providers already installed are adopted
+(`providers_adopted`), and destroy with `uninstall` removes only the rest
+(`UninstallSet`). `resource_config` of the infrastructure and control-plane
 entries merges under the cluster's `infrastructure.spec` / `control_plane.spec`
 (RFC 7396: `providerDefaults` ← `resource_config` ← cluster spec ← wiring).
 
@@ -171,8 +170,18 @@ Direct mode: `Cluster <name>` (network + refs), `<Infra>Cluster <name>`,
 `machine_spec`, the hash-named `<Infra>MachineTemplate
 <name>-control-plane-<hash>` (a spec change rotates it and rolls the control
 plane). With a `control_plane.infrastructure` ref nothing else is generated.
-Topology mode: one `Cluster` with `spec.topology {classRef|class, version,
-controlPlane.replicas}`; the ClusterClass is `capi_cluster_class`. Golden
+Class mode (`generate_clusterclass.go`, v1beta2 core only): the
+`<Infra>ClusterTemplate <name>-<hash>`, `<CP>ControlPlaneTemplate` and
+`<Infra>MachineTemplate` `<name>-control-plane-<hash>`, per worker class a
+MachineTemplate and a ConfigTemplate `<name>-<class>-<hash>` (bootstrap
+provider: `class.bootstrap.provider`, default the control plane's), the
+`ClusterClass` and a `Cluster` with `spec.topology {classRef, version,
+controlPlane.replicas, variables}` (no workers: node groups are
+`capi_machine_deployment` entries). `TemplateObject` hashes the wrapped
+`{"template":{"spec":...}}` and keeps a recorded name while the hash matches;
+`ManifestGenerator.Render` returns the names used (`Generated.Templates`,
+`ClusterResult.Templates`). `ClassRef` (a Cluster on an existing class) is
+still rendered by `topologyOnClassRef` but nothing in `capi/` sets it. Golden
 manifests: `internal/capi/testdata/golden/` (`UPDATE_GOLDEN=1 go test
 ./internal/capi -run TestGenerate` regenerates). CRD fixtures:
 `internal/capi/testdata/crds/`.
@@ -180,7 +189,8 @@ manifests: `internal/capi/testdata/golden/` (`UPDATE_GOLDEN=1 go test
 ### 3.5 Lifecycle (`cluster_resource.go`, `internal/capi/manager.go`)
 
 - **Create/Update** share `run`: external management (`!self_managed`) →
-  the provider block's kubeconfig, `SkipInit`; a self-managed cluster that has
+  `externalConnection` (management.kubeconfig/kubernetes/cluster), providers
+  per `externalProviderPlan`, previous manifests pruned; a self-managed cluster that has
   pivoted (`status.phase == ready`) → a kubeconfig derived from
   `provider_secrets` + `status.endpoint` (`derivedKubeconfig`), providers
   converged by `providerChanges`; otherwise the bootstrap flow
@@ -223,8 +233,9 @@ manifests: `internal/capi/testdata/golden/` (`UPDATE_GOLDEN=1 go test
   proxies) → init workload → `clusterctl move` → re-apply inventory and
   manifests → delete bootstrap → `rootSecrets` into `provider_secrets` →
   readiness.
-- **Read**: `GetClusterInfo` through `managementKubeconfig` (provider block,
-  kind bootstrap path while unpivoted, derived otherwise). `ErrClusterNotFound`
+- **Read**: `GetClusterInfo` through `managementKubeconfig` (the management
+  connection, kind bootstrap path while unpivoted, derived otherwise); a v5
+  state with no connection recorded warns and keeps state. `ErrClusterNotFound`
   removes the resource; any other error keeps state. Status carries the
   Cluster's conditions and `RenderObjectTree` description.
 - **Delete**: unpivoted self-managed → delete through the kind bootstrap or
@@ -232,8 +243,8 @@ manifests: `internal/capi/testdata/golden/` (`UPDATE_GOLDEN=1 go test
   to vanish; self-managed = reverse pivot through a fresh kind cluster,
   `deleteSelfManaged`, resumable). Failures are errors, never warnings.
 - **Import** (`cluster_import.go`, `internal/capi/adopt.go`; spec
-  `2026-11-06-cluster-import-design.md`): `[namespace/]name` on the provider
-  block's management cluster. `ReadLiveCluster`/`Inputs` read the version,
+  `2026-11-06-cluster-import-design.md`): `[namespace/]name[@<context>]` on
+  the kubeconfig context the suffix names (written to `management.kubernetes`). `ReadLiveCluster`/`Inputs` read the version,
   network, class or providers, replicas and the control plane's template
   (`machine_spec` when generator-named, else a ref) into the state Create
   would store, so the canonical configuration plans no change; an unreadable
@@ -245,7 +256,7 @@ manifests: `internal/capi/testdata/golden/` (`UPDATE_GOLDEN=1 go test
 
 ### 3.6 State upgrades (`cluster_resource_upgrade.go`)
 
-Every upgrader is a raw-JSON rewrite to v5: `upgradeV0JSON` (flat → v1 shape),
+Every upgrader is a raw-JSON rewrite to v6: `upgradeV0JSON` (flat → v1 shape),
 `upgradeV1JSON` (→ v2 → v3 → v4 → v5), `upgradeV2JSON`, `upgradeV3JSON`
 (`upgradeV3ToV4JSON` refuses Talos/in-place bootstraps), `upgradeV4JSON`:
 namespace to the top level, provider maps under `management.providers`,
@@ -265,20 +276,22 @@ duration moves to the configuration's `timeouts`), `status.phase = ready`,
 | 3 | generated manifests: `resource_config`, `network`, `cluster_class` |
 | 4 | Kairos pivot only; `cni`, `management.addons`, Talos bootstrapper removed |
 | 5 | EKS shape: `namespace`, `infrastructure`/`control_plane`/`class`, `management.providers`, phases and `on_failure`, `wait.conditions`, derived connection |
+| 6 | cluster as root: `management.{kubeconfig, kubernetes, cluster, uninstall}`, `ref`, generated `class` + `variables` (`upgradeV5JSON`; a v5 class reference refuses and names import; v4's `management.kubeconfig` path becomes `management.kubernetes.config_path`) |
 
 ---
 
 ## 4. Other resources: what to know
 
-- **Templates** (`template_resource.go`): `ModifyPlan` computes `object_name`,
-  `revision`, `ref` from the planned spec; `collect` keeps the current,
-  referenced and `revision_history` unreferenced revisions
-  (`capi.TemplateReferences` scans MDs, MachineSets, MachinePools,
-  ClusterClasses, control planes). Delete refuses while the current revision
-  is referenced. `api_version` renders at plan; otherwise resolved from CRDs.
-- **Node groups** (`machine_deployment_*.go`): `nodeGroupInputs` → direct
-  `MachineDeployment` (autoscaler annotations on the object, selector labels
-  on the template) or a topology entry applied under
+- **Templates** have no resource: `capi_cluster` (class, control plane) and
+  direct-mode node groups render them (`capi.TemplateObject`), record the
+  names in private `templates`, and `capi.CollectRetiredTemplates` deletes
+  replaced revisions once `capi.TemplateReferences` (MDs, MachineSets,
+  MachinePools, ClusterClasses, control planes) shows nothing uses them.
+- **Node groups** (`machine_deployment_*.go`, schema v2): `nodeGroupInputs` →
+  direct `MachineDeployment` on its own templates (`nodeGroupTemplates`:
+  `infrastructure`/`bootstrap {provider, spec}`, `<cluster>-<name>-<hash>`,
+  removed with the group) (autoscaler annotations on the object, selector
+  labels on the template) or a topology entry applied under
   `terraform-provider-capi/machine-deployment/<name>` (listType=map keyed by
   name, so capi_cluster never touches it); `readClusterFacts` supplies the
   core version, topology version, worker classes and failure domains; a wait
@@ -295,18 +308,17 @@ duration moves to the configuration's `timeouts`), `status.phase = ready`,
 - **Hardware**: `capi.HardwareObjects`; CAPT ownership labels
   `v1alpha1.tinkerbell.org/ownerName|ownerNamespace`, provisioned annotation
   `v1alpha1.tinkerbell.org/provisioned`; `adopted` = provisioned + PXE off.
-- **Provider**: `ClusterctlInstaller.Init` with `NoDefaults` (clusterctl's
-  `-` provider for bootstrap/control-plane) so no kubeadm sneaks in; the core
-  is still added on a first init. Declare `core` and depend on it. A provider
-  already installed at create (or imported) is adopted: private key
-  `adopted`, version still converged, destroy leaves it installed (warning in
-  `ModifyPlan`).
+- **Import** (`capi_cluster`): a topology cluster's ClusterClass and every
+  template it references are read (`LiveCluster.readClass`) and mapped onto
+  `class`/`control_plane`/`infrastructure`/`variables` (`classInputs`); each
+  template is re-rendered and must equal the live spec, else the import
+  fails naming it and the differing keys; live names are recorded with the
+  generator's hash (`ClusterInputs.Recorded` → private `templates`).
+  `CheckAdoption` also compares the class's template refs.
 - **Ephemeral `capi_kubeconfig`**: no `RenewAt` (the resource has no Renew,
   and a renewed certificate cannot reach configured provider blocks); a
-  derived certificate defaults to 8h. `capi_cluster`'s own derived
+  derived certificate defaults to 8h; `cluster` is a reference. `capi_cluster`'s own derived
   kubeconfig lives for what is left of the operation's timeout + 1h.
-- **Cluster class**: v1beta2 `templateRef` vs legacy `ref`; `variables` and
-  `patches` are dynamic lists passed through.
 
 ---
 

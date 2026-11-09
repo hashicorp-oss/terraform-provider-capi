@@ -8,17 +8,6 @@ output "worker_deployments" {
   value       = local.worker_deployments
 }
 
-output "template_names" {
-  description = "Current revision of every template the ClusterClass references (<name>-<8 hex of the spec>)."
-  value = {
-    cluster               = capi_machine_template.cluster.object_name
-    control_plane         = capi_control_plane_template.this.object_name
-    control_plane_machine = capi_machine_template.control_plane.object_name
-    worker_machine        = { for name, t in capi_machine_template.worker : name => t.object_name }
-    worker_config         = { for name, t in capi_bootstrap_template.worker : name => t.object_name }
-  }
-}
-
 output "cluster" {
   description = "The Cluster: id (namespace/name), endpoint and conditions."
   value = {

@@ -3,7 +3,7 @@
 resource "capi_helm_chart_proxy" "cilium" {
   name      = "cilium"
   namespace = "capi"
-  cluster   = capi_cluster.prod.name
+  cluster   = capi_cluster.prod.ref
 
   chart = {
     name       = "cilium"
@@ -22,7 +22,7 @@ resource "capi_helm_chart_proxy" "cilium" {
     timeout = "10m"
   }
 
-  wait = { timeout = "15m" }
+  timeouts = { create = "15m", update = "15m" }
 }
 
 # cert-manager on every cluster labelled tier=edge, installed once and then
@@ -30,6 +30,7 @@ resource "capi_helm_chart_proxy" "cilium" {
 resource "capi_helm_chart_proxy" "cert_manager" {
   name             = "cert-manager"
   namespace        = "capi"
+  cluster          = capi_cluster.prod.ref # its management cluster; the selector picks the clusters
   cluster_selector = { tier = "edge" }
   strategy         = "InstallOnce"
 

@@ -2,12 +2,12 @@
 page_title: Provider Components (Data Source)
 subcategory: ""
 description: |-
-  The components of a CAPI provider release, fetched exactly as clusterctl init would fetch them (pinned version, fetch_config, the clusterctl config file and environment all apply), and the kinds its CRDs serve. With literal inputs it is read at plan time, so objects of the provider (capi_machine_template, capi_object) can name their api_version and kind from kinds and render completely on the first plan, before any cluster exists.
+  The components of a CAPI provider release, fetched exactly as clusterctl init would fetch them (pinned version, fetch_config, the clusterctl config file and environment all apply), and the kinds its CRDs serve. With literal inputs it is read at plan time, so objects of the provider (capi_object) can name their api_version and kind from kinds and render completely on the first plan, before any cluster exists.
 ---
 
 # Provider Components (Data Source)
 
-The components of a CAPI provider release, fetched exactly as `clusterctl init` would fetch them (pinned `version`, `fetch_config`, the clusterctl config file and environment all apply), and the kinds its CRDs serve. With literal inputs it is read at plan time, so objects of the provider (`capi_machine_template`, `capi_object`) can name their `api_version` and `kind` from `kinds` and render completely on the first plan, before any cluster exists.
+The components of a CAPI provider release, fetched exactly as `clusterctl init` would fetch them (pinned `version`, `fetch_config`, the clusterctl config file and environment all apply), and the kinds its CRDs serve. With literal inputs it is read at plan time, so objects of the provider (`capi_object`) can name their `api_version` and `kind` from `kinds` and render completely on the first plan, before any cluster exists.
 
 ## Example Usage
 

@@ -9,17 +9,18 @@
 > `capi_cluster` documentation before interrupting one.
 
 The provider manages [Cluster API](https://cluster-api.sigs.k8s.io) clusters
-through clusterctl's own libraries, the way the `aws` provider manages EKS:
-the provider block names the management cluster, `capi_cluster` is the
-cluster (identity, version, network, control plane, waits), and every other
-Cluster API object is its own resource: node groups, machine templates,
-classes, health checks, addons, Tinkerbell hardware and clusterctl providers.
+through clusterctl's own libraries. `capi_cluster` is the root: it names (or
+stands up and pivots into) its management cluster, installs its providers,
+renders its ClusterClass and templates, and owns the objects it needs there.
+Everything else builds from it through `cluster = capi_cluster.<name>.ref`:
+node groups, health checks, addons, Tinkerbell hardware, provider objects,
+the ephemeral kubeconfig, the data source and the actions.
 
 ## Documentation
 
 Browse the documentation on the [Terraform provider registry](https://registry.terraform.io/providers/hashicorp-oss/capi/latest/docs),
 or in [`docs/`](./docs). The design is in
-[`docs/superpowers/specs/2026-11-04-provider-design.md`](./docs/superpowers/specs/2026-11-04-provider-design.md).
+[`docs/superpowers/specs/2026-11-09-cluster-root-design.md`](./docs/superpowers/specs/2026-11-09-cluster-root-design.md).
 
 ## Supported Cluster API Versions
 
@@ -40,25 +41,24 @@ terraform {
   }
 }
 
-provider "capi" {
-  kubernetes = {
-    config_path    = "~/.kube/config"
-    config_context = "mgmt"
-  }
-}
-
-resource "capi_machine_template" "cp" {
-  name           = "dev-cp"
-  infrastructure = "docker"
-  spec           = {}
-}
+provider "capi" {}
 
 resource "capi_cluster" "dev" {
   name               = "dev"
   kubernetes_version = "v1.34.0"
+  management         = { kubernetes = { config_path = "~/.kube/config", config_context = "mgmt" } }
   infrastructure     = { provider = "docker" }
-  control_plane      = { provider = "kubeadm", replicas = 1, infrastructure = capi_machine_template.cp.ref }
+  control_plane      = { provider = "kubeadm", replicas = 1, machine_spec = {} }
   timeouts           = { create = "30m" }
+}
+
+resource "capi_machine_deployment" "md_0" {
+  cluster        = capi_cluster.dev.ref
+  name           = "md-0"
+  replicas       = 2
+  version        = "v1.34.0"
+  infrastructure = { provider = "docker", spec = {} }
+  bootstrap      = { provider = "kubeadm", spec = {} }
 }
 ```
 

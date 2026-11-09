@@ -5,7 +5,7 @@
 resource "capi_cluster_resource_set" "lb_pool" {
   name      = "tinkerbell-lb-pool"
   namespace = "capi"
-  cluster   = capi_cluster.prod.name
+  cluster   = capi_cluster.prod.ref
   strategy  = "Reconcile"
 
   manifests = [
@@ -28,6 +28,7 @@ resource "capi_cluster_resource_set" "lb_pool" {
 resource "capi_cluster_resource_set" "registry" {
   name             = "registry-credentials"
   namespace        = "capi"
+  cluster          = capi_cluster.prod.ref # its management cluster; the selector picks the clusters
   cluster_selector = { tier = "edge" }
 
   secrets = [

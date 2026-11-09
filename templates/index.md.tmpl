@@ -9,40 +9,46 @@ description: |-
 {{ .Description | trimspace }}
 
 The provider manages [Cluster API](https://cluster-api.sigs.k8s.io) clusters
-through clusterctl's own libraries, the way the `aws` provider manages EKS:
+through clusterctl's own libraries. Everything builds from the cluster:
 
-- The provider block names the **management cluster**.
-- `capi_cluster` is the cluster: identity, version, network, control plane and
-  waits. With `management.self_managed` it also stands up its own management
-  cluster through a disposable bootstrap cluster and pivots into itself.
-- Every other Cluster API object is its own resource: node groups
-  (`capi_machine_deployment`), launch-template-style revisions
-  (`capi_machine_template`, `capi_control_plane_template`,
-  `capi_bootstrap_template`), classes, health checks, addons
-  (`capi_helm_chart_proxy`, `capi_cluster_resource_set`), Tinkerbell hardware
-  and clusterctl providers.
+- `capi_cluster` is the root. It names its management cluster
+  (`management.kubeconfig`, `management.kubernetes`, or another
+  `capi_cluster`'s `ref`), or, with `management.self_managed`, stands one up
+  through a disposable bootstrap cluster and pivots into itself. It installs
+  the providers it lists (`management.providers`), renders its own ClusterClass
+  and templates (`class`), and owns the objects it needs on its management
+  cluster (`manifests.management`, `inventory`).
+- Every other resource builds from it through `cluster = capi_cluster.<name>.ref`:
+  node groups (`capi_machine_deployment`), health checks, addons
+  (`capi_helm_chart_proxy`, `capi_cluster_resource_set`), Tinkerbell hardware,
+  any provider object (`capi_object`), the ephemeral kubeconfig, the data
+  source and the actions.
+- The provider block names no cluster.
 
 ## Example Usage
 
 {{ tffile "examples/provider/provider.tf" }}
 
-## Reaching a self-managed cluster
+## Reaching a cluster
 
-A cluster that manages itself has no other management cluster to name in the
-provider block. Derive a kubeconfig from the root credential the pivot
-captured, with an ephemeral resource, so it never enters state:
+A `capi_cluster`'s `ref` carries the stable inputs of a connection to the
+cluster that manages it: the configured management connection, or, once a
+self-managed cluster has pivoted, its endpoint and root secrets, from which
+each operation derives a short-lived admin credential. For the `kubernetes`
+or `helm` providers, take a kubeconfig from the ephemeral resource, so it
+never enters state:
 
 ```terraform
 ephemeral "capi_kubeconfig" "self" {
-  cluster  = capi_cluster.mgmt.name
-  secrets  = capi_cluster.mgmt.provider_secrets
-  endpoint = capi_cluster.mgmt.status.endpoint
-  ttl      = "8h"
+  cluster = capi_cluster.mgmt.ref
+  ttl     = "8h"
 }
 
-provider "capi" {
-  alias      = "self"
-  kubeconfig = ephemeral.capi_kubeconfig.self.raw
+provider "kubernetes" {
+  host                   = ephemeral.capi_kubeconfig.self.host
+  cluster_ca_certificate = ephemeral.capi_kubeconfig.self.cluster_ca_certificate
+  client_certificate     = ephemeral.capi_kubeconfig.self.client_certificate
+  client_key             = ephemeral.capi_kubeconfig.self.client_key
 }
 ```
 
@@ -57,7 +63,10 @@ operation's timeout.
 ## Import
 
 Every resource can be imported by ID (`terraform import`, or an `import`
-block with `id`) and, with Terraform 1.12 or later, by `identity`. A
+block with `id`) and, with Terraform 1.12 or later, by `identity`. Import gets
+no configuration, so an ID takes an optional `@<context>` suffix naming the
+management cluster's kubeconfig context (the file is `KUBE_CONFIG_PATH`, else
+`~/.kube/config`), for example `tinkerbell/talos@admin@talos`. A
 `capi_cluster` that stopped mid-create keeps its progress in private state, so
 the next apply resumes it rather than starting over.
 

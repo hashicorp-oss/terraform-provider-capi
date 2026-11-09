@@ -147,7 +147,6 @@ resource "capi_cluster" "workload" {
   }
 
   management = {
-    kubeconfig   = "/tmp/capi-bootstrap.kubeconfig"
     self_managed = true
   }
 
@@ -245,7 +244,6 @@ The `capi_cluster` resource handles all of this when `management.self_managed = 
 
 ```hcl
 management {
-  kubeconfig   = "/tmp/capi-bootstrap.kubeconfig"
   self_managed = true   # ← triggers the full pivot workflow
 }
 ```
@@ -302,7 +300,6 @@ resource "capi_cluster" "production" {
   }
 
   management = {
-    kubeconfig   = "/tmp/capi-bootstrap.kubeconfig"
     self_managed = true
     namespace    = "default"
   }

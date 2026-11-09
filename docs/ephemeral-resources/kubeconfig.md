@@ -3,44 +3,30 @@
 page_title: "capi_kubeconfig Ephemeral Resource - capi"
 subcategory: ""
 description: |-
-  A workload cluster's kubeconfig for the life of a Terraform run, never written to state. With secrets unset it is read from the <cluster>-kubeconfig Secret on the management cluster the provider block names, the way clusterctl get kubeconfig reads it. With secrets set to a capi_cluster's provider_secrets it is derived instead: a client certificate for system:masters, valid for ttl, signed by the cluster CA those secrets carry. That is how a self-managed cluster is reached, since no other authority holds a credential for it. Feed raw to the capi, kubernetes or helm provider blocks.
+  A cluster's kubeconfig for the life of a Terraform run, never written to state. cluster is a capi_cluster's ref. For a cluster on an existing management cluster it is read from the <cluster>-kubeconfig Secret there, the way clusterctl get kubeconfig reads it. For a self-managed cluster (whose ref carries its endpoint and root secrets) it is derived instead: a client certificate for system:masters, valid for ttl, signed by the cluster CA. Feed raw to the kubernetes or helm provider blocks.
 ---
 
 # capi_kubeconfig (Ephemeral Resource)
 
-A workload cluster's kubeconfig for the life of a Terraform run, never written to state. With `secrets` unset it is read from the `<cluster>-kubeconfig` Secret on the management cluster the provider block names, the way `clusterctl get kubeconfig` reads it. With `secrets` set to a `capi_cluster`'s `provider_secrets` it is derived instead: a client certificate for `system:masters`, valid for `ttl`, signed by the cluster CA those secrets carry. That is how a self-managed cluster is reached, since no other authority holds a credential for it. Feed `raw` to the `capi`, `kubernetes` or `helm` provider blocks.
+A cluster's kubeconfig for the life of a Terraform run, never written to state. `cluster` is a `capi_cluster`'s `ref`. For a cluster on an existing management cluster it is read from the `<cluster>-kubeconfig` Secret there, the way `clusterctl get kubeconfig` reads it. For a self-managed cluster (whose `ref` carries its endpoint and root `secrets`) it is derived instead: a client certificate for `system:masters`, valid for `ttl`, signed by the cluster CA. Feed `raw` to the `kubernetes` or `helm` provider blocks.
 
 ## Example Usage
 
 ```terraform
-# A kubeconfig for a workload cluster, never written to state: read from its
-# <cluster>-kubeconfig Secret on the management cluster.
+# A cluster's kubeconfig for the run, never stored: read from the
+# <cluster>-kubeconfig Secret on its management cluster, or, for a
+# self-managed cluster whose ref carries its endpoint and root secrets,
+# derived as a short-lived admin credential.
 ephemeral "capi_kubeconfig" "prod" {
-  cluster   = capi_cluster.prod.name
-  namespace = "capi"
+  cluster = capi_cluster.prod.ref
+  ttl     = "8h"
 }
 
 provider "kubernetes" {
-  alias                  = "prod"
   host                   = ephemeral.capi_kubeconfig.prod.host
   cluster_ca_certificate = ephemeral.capi_kubeconfig.prod.cluster_ca_certificate
   client_certificate     = ephemeral.capi_kubeconfig.prod.client_certificate
   client_key             = ephemeral.capi_kubeconfig.prod.client_key
-}
-
-# A self-managed cluster, reached through a certificate derived from its root
-# credential. The certificate must outlast the run: a provider block is
-# configured once and cannot be handed a renewed one.
-ephemeral "capi_kubeconfig" "self" {
-  cluster  = capi_cluster.mgmt.name
-  secrets  = capi_cluster.mgmt.provider_secrets
-  endpoint = capi_cluster.mgmt.status.endpoint
-  ttl      = "8h"
-}
-
-provider "capi" {
-  alias      = "self"
-  kubeconfig = ephemeral.capi_kubeconfig.self.raw
 }
 ```
 
@@ -49,13 +35,10 @@ provider "capi" {
 
 ### Required
 
-- `cluster` (String) Cluster name.
+- `cluster` (Attributes) The cluster, as `capi_cluster.<name>.ref`, or `{ name, namespace, connection }` written by hand for a cluster outside the configuration. (see [below for nested schema](#nestedatt--cluster))
 
 ### Optional
 
-- `endpoint` (String) API server URL the derived kubeconfig points at, e.g. `https://10.0.0.160:6443`. Required with `secrets`; a `capi_cluster`'s `status.endpoint`.
-- `namespace` (String) Namespace of the Cluster object on the management cluster. Default `default`.
-- `secrets` (Dynamic, Sensitive) A `capi_cluster`'s `provider_secrets`: the Talos machine-secrets bundle or the kubeadm CA of a self-managed cluster. When set, the kubeconfig is derived from it and nothing is read from a management cluster.
 - `ttl` (String) Validity of a derived client certificate, as a Go duration. Default `8h`. Make it outlast the longest run that uses it: Terraform configures a provider block once per run and cannot hand it a renewed certificate, so one that expires mid-apply fails every call after.
 
 ### Read-Only
@@ -66,3 +49,46 @@ provider "capi" {
 - `host` (String) API server URL of the kubeconfig's current context.
 - `raw` (String, Sensitive) The kubeconfig.
 - `token` (String, Sensitive) Bearer token, when the kubeconfig authenticates with one.
+
+<a id="nestedatt--cluster"></a>
+### Nested Schema for `cluster`
+
+Required:
+
+- `connection` (Attributes, Sensitive) How to reach the cluster that manages it. (see [below for nested schema](#nestedatt--cluster--connection))
+- `name` (String) Name of the Cluster.
+
+Optional:
+
+- `namespace` (String) Namespace of the Cluster. Default `default`.
+
+<a id="nestedatt--cluster--connection"></a>
+### Nested Schema for `cluster.connection`
+
+Optional:
+
+- `endpoint` (String) Endpoint of a cluster that manages itself.
+- `kubeconfig` (String, Sensitive) Kubeconfig content.
+- `kubernetes` (Attributes) Kubernetes connection. (see [below for nested schema](#nestedatt--cluster--connection--kubernetes))
+- `secrets` (Map of String, Sensitive) Root secrets of a cluster that manages itself.
+
+<a id="nestedatt--cluster--connection--kubernetes"></a>
+### Nested Schema for `cluster.connection.kubernetes`
+
+Optional:
+
+- `client_certificate` (String) PEM-encoded client certificate for TLS authentication.
+- `client_key` (String, Sensitive) PEM-encoded client certificate key for TLS authentication.
+- `cluster_ca_certificate` (String) PEM-encoded root certificates bundle for TLS authentication.
+- `config_context` (String) Context to choose from the kubeconfig.
+- `config_context_auth_info` (String) Kubeconfig user to use with the context.
+- `config_context_cluster` (String) Kubeconfig cluster to use with the context.
+- `config_path` (String) Path to a kubeconfig file (`~` is expanded).
+- `config_paths` (List of String) Paths to kubeconfig files, merged in order.
+- `host` (String) The hostname (in form of URI) of the Kubernetes API server.
+- `insecure` (Boolean) Whether the server is accessed without verifying its TLS certificate.
+- `password` (String, Sensitive) The password for HTTP basic authentication.
+- `proxy_url` (String) URL of the proxy to reach the API server through.
+- `tls_server_name` (String) Server name sent for SNI and checked against the server certificate.
+- `token` (String, Sensitive) Bearer token.
+- `username` (String) The username for HTTP basic authentication.

@@ -1,13 +1,4 @@
-# The management cluster, through a kubeconfig file and context.
-provider "capi" {
-  kubernetes = {
-    config_path    = "~/.kube/config"
-    config_context = "mgmt"
-  }
-}
-
-# Or kubeconfig content, typically an ephemeral capi_kubeconfig.
-provider "capi" {
-  alias      = "content"
-  kubeconfig = file("~/.kube/mgmt.kubeconfig")
-}
+# The provider block names no cluster: capi_cluster names its management
+# cluster (or stands one up and pivots into it), and every other resource
+# builds from a capi_cluster through `cluster = capi_cluster.<name>.ref`.
+provider "capi" {}

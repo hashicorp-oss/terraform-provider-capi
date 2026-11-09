@@ -2,8 +2,7 @@
 # reconciled away, and resume it afterwards.
 action "capi_pause" "prod" {
   config {
-    cluster   = "prod"
-    namespace = "capi"
+    cluster = capi_cluster.prod.ref
   }
 }
 

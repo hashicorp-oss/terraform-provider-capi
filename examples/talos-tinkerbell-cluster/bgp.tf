@@ -79,7 +79,7 @@ locals {
     # The router-facing instance. No routerID on purpose: Talos takes the
     # lowest IPv4 across the advertised links, which is the node's own address
     # only while it sorts below the VIP (the precondition on
-    # capi_control_plane_template.this). Advertising the upstream link also
+    # capi_cluster.this). Advertising the upstream link also
     # originates the node network's connected prefix, which the router's own
     # connected route outranks.
     {
@@ -134,7 +134,7 @@ locals {
   ]
 }
 
-# Plan-time checks the preconditions on capi_control_plane_template.this read.
+# Plan-time checks the preconditions on capi_cluster.this read.
 locals {
   vip_int = local.ipv4_int[var.virtual_ip]
 
@@ -239,11 +239,10 @@ resource "capi_cluster_resource_set" "cilium_bgp" {
 
   name      = "${var.cluster_name}-cilium-bgp"
   namespace = var.namespace
-  cluster   = capi_cluster.this.name
+  cluster   = capi_cluster.this.ref
   strategy  = "Reconcile"
   manifests = [join("---\n", [for object in local.cilium_bgp_objects : yamlencode(object)])]
   prune     = true
   timeouts  = { create = "30m", update = "30m" }
 
-  depends_on = [capi_helm_chart_proxy.cilium]
 }

@@ -3,7 +3,7 @@
 resource "capi_hardware" "cp_1" {
   name      = "cp-1"
   namespace = "capi"
-  cluster   = "prod"
+  cluster   = capi_cluster.prod.ref
 
   network = {
     mac_address = "aa:bb:cc:dd:ee:01"
@@ -26,7 +26,7 @@ resource "capi_hardware" "cp_1" {
 resource "capi_hardware" "worker_1" {
   name      = "worker-1"
   namespace = "capi"
-  cluster   = "prod"
+  cluster   = capi_cluster.prod.ref
 
   network = { mac_address = "aa:bb:cc:dd:ee:11", ip_address = "10.0.80.21", netmask = "255.255.255.0", gateway = "10.0.80.1" }
   disk    = { device = "/dev/sda" }

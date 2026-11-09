@@ -2,12 +2,12 @@
 page_title: Machine Health Check (Resource)
 subcategory: ""
 description: |-
-  A MachineHealthCheck of a cluster on the management cluster the provider block names: which machines are watched (one of machine_deployment, control_plane or selector), what makes one unhealthy, and when remediation is allowed. The object's API version follows the installed core provider; the v1beta2 and legacy spec shapes render from the same configuration. Import with namespace/name.
+  A MachineHealthCheck of a cluster, on its management cluster: which machines are watched (one of machine_deployment, control_plane or selector), what makes one unhealthy, and when remediation is allowed. The object's API version follows the installed core provider; the v1beta2 and legacy spec shapes render from the same configuration. Import with namespace/name[@<context>].
 ---
 
 # Machine Health Check (Resource)
 
-A MachineHealthCheck of a cluster on the management cluster the provider block names: which machines are watched (one of `machine_deployment`, `control_plane` or `selector`), what makes one unhealthy, and when remediation is allowed. The object's API version follows the installed core provider; the v1beta2 and legacy spec shapes render from the same configuration. Import with `namespace/name`.
+A MachineHealthCheck of a cluster, on its management cluster: which machines are watched (one of `machine_deployment`, `control_plane` or `selector`), what makes one unhealthy, and when remediation is allowed. The object's API version follows the installed core provider; the v1beta2 and legacy spec shapes render from the same configuration. Import with `namespace/name[@<context>]`.
 
 ## Example Usage
 
@@ -15,8 +15,7 @@ A MachineHealthCheck of a cluster on the management cluster the provider block n
 # Watch a node group's machines; replace one whose node is not Ready for 5m,
 # as long as no more than 40% of the group is unhealthy at once.
 resource "capi_machine_health_check" "workers" {
-  cluster            = capi_cluster.prod.name
-  namespace          = "capi"
+  cluster            = capi_cluster.prod.ref
   name               = "workers"
   machine_deployment = capi_machine_deployment.workers.name
 
@@ -32,8 +31,7 @@ resource "capi_machine_health_check" "workers" {
 # Watch the control plane with the default checks; never remediate more than
 # one machine at a time.
 resource "capi_machine_health_check" "control_plane" {
-  cluster       = capi_cluster.prod.name
-  namespace     = "capi"
+  cluster       = capi_cluster.prod.ref
   name          = "control-plane"
   control_plane = true
 
@@ -46,14 +44,13 @@ resource "capi_machine_health_check" "control_plane" {
 
 ### Required
 
-- `cluster` (String) Name of the Cluster.
+- `cluster` (Attributes) The Cluster whose machines are checked. Set it to `capi_cluster.<name>.ref`, or write `{ name, namespace, connection }` for a cluster outside the configuration. A change of `name` or `namespace` replaces the resource; a change of `connection` does not. (see [below for nested schema](#nestedatt--cluster))
 - `name` (String) Object name.
 
 ### Optional
 
 - `control_plane` (Boolean) Watch the control-plane machines.
 - `machine_deployment` (String) Watch the machines of this `capi_machine_deployment` (by its `name`), in either mode.
-- `namespace` (String) Namespace of the Cluster. Default `default`.
 - `node_startup_timeout` (String) How long a machine may go without a node before it is unhealthy, as a Go duration. CAPI's default is `10m`.
 - `remediation` (Attributes) When and how unhealthy machines are remediated. Without it, the owner replaces each unhealthy machine while at most 100% are unhealthy. (see [below for nested schema](#nestedatt--remediation))
 - `selector` (Map of String) Watch the machines carrying these labels.
@@ -67,7 +64,54 @@ resource "capi_machine_health_check" "control_plane" {
 - `conditions` (Attributes List) The object's conditions. (see [below for nested schema](#nestedatt--conditions))
 - `id` (String) The ID of this resource.
 - `manifest` (String) The applied object as YAML.
+- `namespace` (String) Namespace of the check: the Cluster's (`cluster.namespace`).
 - `status` (Attributes) The object's status. (see [below for nested schema](#nestedatt--status))
+
+<a id="nestedatt--cluster"></a>
+### Nested Schema for `cluster`
+
+Required:
+
+- `connection` (Attributes, Sensitive) How to reach the cluster that manages it. Exactly one of `kubeconfig`, `kubernetes`, or `endpoint` with `secrets`. (see [below for nested schema](#nestedatt--cluster--connection))
+- `name` (String) Name of the Cluster.
+
+Optional:
+
+- `namespace` (String) Namespace of the Cluster. Default `default`.
+
+<a id="nestedatt--cluster--connection"></a>
+### Nested Schema for `cluster.connection`
+
+Optional:
+
+- `endpoint` (String) API endpoint of a cluster that manages itself; with `secrets`, each operation derives a short-lived admin credential.
+- `kubeconfig` (String, Sensitive) Kubeconfig content of the managing cluster.
+- `kubernetes` (Attributes) Kubernetes connection to the managing cluster, with the attributes of the `kubernetes` provider: `config_path`/`config_paths` with `config_context*`, or `host` with a token, a client certificate or basic auth. (see [below for nested schema](#nestedatt--cluster--connection--kubernetes))
+- `secrets` (Map of String, Sensitive) Root secrets of a cluster that manages itself (`capi_cluster.provider_secrets`), keyed `<secret>/<key>`.
+
+<a id="nestedatt--cluster--connection--kubernetes"></a>
+### Nested Schema for `cluster.connection.kubernetes`
+
+Optional:
+
+- `client_certificate` (String) PEM-encoded client certificate for TLS authentication.
+- `client_key` (String, Sensitive) PEM-encoded client certificate key for TLS authentication.
+- `cluster_ca_certificate` (String) PEM-encoded root certificates bundle for TLS authentication.
+- `config_context` (String) Context to choose from the kubeconfig.
+- `config_context_auth_info` (String) Kubeconfig user to use with the context.
+- `config_context_cluster` (String) Kubeconfig cluster to use with the context.
+- `config_path` (String) Path to a kubeconfig file (`~` is expanded).
+- `config_paths` (List of String) Paths to kubeconfig files, merged in order.
+- `host` (String) The hostname (in form of URI) of the Kubernetes API server.
+- `insecure` (Boolean) Whether the server is accessed without verifying its TLS certificate.
+- `password` (String, Sensitive) The password for HTTP basic authentication.
+- `proxy_url` (String) URL of the proxy to reach the API server through.
+- `tls_server_name` (String) Server name sent for SNI and checked against the server certificate.
+- `token` (String, Sensitive) Bearer token.
+- `username` (String) The username for HTTP basic authentication.
+
+
+
 
 <a id="nestedatt--remediation"></a>
 ### Nested Schema for `remediation`
@@ -179,6 +223,8 @@ The [`terraform import` command](https://developer.hashicorp.com/terraform/cli/c
 
 ```shell
 #!/bin/bash
+# An optional @<context> suffix names the management cluster's kubeconfig
+# context (KUBE_CONFIG_PATH, else ~/.kube/config); without it, the current one.
 # namespace/name of the MachineHealthCheck.
-terraform import capi_machine_health_check.workers capi/workers
+terraform import capi_machine_health_check.workers capi/workers@admin@mgmt
 ```

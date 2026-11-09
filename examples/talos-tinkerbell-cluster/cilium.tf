@@ -1,11 +1,11 @@
 # Cilium on the cluster, through CAAPH, when var.cilium is set.
 #
-# The proxy names the cluster by its cluster-name label instead of referencing
-# capi_cluster, so it exists before the Cluster does: capi_cluster depends on
-# it, and CAAPH installs the release once the control plane is initialized.
-# The order matters. Until a CNI runs no node is Ready, so the Cluster's
-# Available wait and every node group would hold up a proxy created after
-# them. Its own wait passes at once, since no Cluster matches it yet.
+# The HelmChartProxy is a manifest of capi_cluster.this (cluster.tf), so it
+# exists before the Cluster does and CAAPH installs the release once the
+# control plane is initialized. It has to: until a CNI runs no node is Ready,
+# so a capi_helm_chart_proxy built from the cluster would wait on a cluster
+# that waits on it. Addons the cluster's readiness does not need are
+# capi_helm_chart_proxy resources with cluster = capi_cluster.this.ref.
 #
 # The endpoint does not wait for any of this: the control planes originate it
 # from the host (bgp.tf). Cilium's BGP objects follow in
@@ -50,27 +50,20 @@ locals {
   }
 }
 
-resource "capi_helm_chart_proxy" "cilium" {
-  count = var.cilium == null ? 0 : 1
-
-  name      = "${var.cluster_name}-cilium"
-  namespace = var.namespace
-  cluster   = var.cluster_name
-
-  chart = {
-    name       = "cilium"
-    repository = var.cilium.repository
-    version    = var.cilium.version
-  }
-
-  release = {
-    name      = "cilium"
-    namespace = "kube-system"
-    values    = yamlencode(merge(local.cilium_talos_values, var.cilium.values))
-  }
-
-  options = {
-    wait    = true
-    timeout = "10m"
+locals {
+  cilium_proxy = var.cilium == null ? null : {
+    apiVersion = "addons.cluster.x-k8s.io/v1alpha1"
+    kind       = "HelmChartProxy"
+    metadata   = { name = "${var.cluster_name}-cilium", namespace = var.namespace }
+    spec = {
+      clusterSelector = { matchLabels = { "cluster.x-k8s.io/cluster-name" = var.cluster_name } }
+      repoURL         = var.cilium.repository
+      chartName       = "cilium"
+      version         = var.cilium.version
+      releaseName     = "cilium"
+      namespace       = "kube-system"
+      valuesTemplate  = yamlencode(merge(local.cilium_talos_values, var.cilium.values))
+      options         = { wait = true, timeout = "10m0s" }
+    }
   }
 }

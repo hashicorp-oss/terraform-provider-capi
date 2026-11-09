@@ -13,14 +13,15 @@ node instead of with the router. The module can install Cilium and deliver
 its side of the peering, or leave both to whatever already owns them (see
 "Cilium").
 
-It runs against an existing management cluster: the one the `capi` provider
-block names. In cluster-bootstrap that is the cluster itself, stood up by
-`modules/bootstrap` with its providers installed by `modules/core`.
+`capi_cluster.this` is the root: it names its management cluster
+(`var.management`, a kubeconfig file and context), and every other resource
+builds from it through `cluster = capi_cluster.this.ref`. In cluster-bootstrap
+the management cluster is the cluster itself, stood up by `modules/bootstrap`
+with its providers installed by `modules/core` (CAPI Operator), so
+`management.providers` is left out and the module never touches providers.
 
 ```hcl
-provider "capi" {
-  kubernetes = { config_path = "~/.kube/talos" }
-}
+provider "capi" {}
 
 provider "kubernetes" {
   config_path = "~/.kube/talos"
@@ -29,6 +30,7 @@ provider "kubernetes" {
 module "cluster" {
   source = "./examples/talos-tinkerbell-cluster"
 
+  management          = { config_path = "~/.kube/talos", config_context = "admin@talos" }
   cluster_name        = "talos"
   namespace           = "tinkerbell"
   kubernetes_version  = "1.36.4"
@@ -125,13 +127,14 @@ the router. The instance is bound to a VRF and reached over a veth pair:
 
 The module covers two pieces, each opt-in:
 
-- **`cilium`** installs Cilium through a `capi_helm_chart_proxy`, with
+- **`cilium`** installs Cilium through a CAAPH `HelmChartProxy` in
+  `capi_cluster.this`'s `manifests.management`, with
   Talos' requirements (kube-proxy replacement, KubePrism on
   `localhost:7445`, Talos-mounted cgroups, the agent's capabilities), a
   cluster-pool IPAM over `pod_cidr`, and the BGP control plane. `values`
-  replaces those by top-level key. The proxy selects the cluster by name, so
-  it is created before `capi_cluster`, which depends on it. Until a CNI runs,
-  no node is Ready. A proxy created after the Cluster would wait behind the
+  replaces those by top-level key. The proxy selects the cluster by name and
+  is applied before the cluster objects: until a CNI runs no node is Ready,
+  so a `capi_helm_chart_proxy` built from the cluster would wait behind the
   Cluster's `Available` wait and never get the chance to install. Your
   `strategic_patches` still have to turn kube-proxy off and remove the
   generated Flannel (KubeProxyConfig `enabled: false`, KubeFlannelCNIConfig
@@ -182,18 +185,17 @@ Cilium peers with the router directly, cluster-bootstrap's
 
 | cluster-bootstrap (`kubectl_manifest` unless noted) | Here |
 | --- | --- |
-| `TinkerbellClusterTemplate` | `capi_machine_template.cluster` (`role = "cluster"`) |
-| `TalosControlPlaneTemplate`, hash-named in locals | `capi_control_plane_template.this` |
-| control-plane `TinkerbellMachineTemplate` | `capi_machine_template.control_plane` |
-| worker `TinkerbellMachineTemplate` per deployment | `capi_machine_template.worker[*]` |
-| worker `TalosConfigTemplate` per deployment | `capi_bootstrap_template.worker[*]` |
-| `ClusterClass` with 5 variables and 5 patches | `capi_cluster_class.this`, no variables or patches |
+| `TinkerbellClusterTemplate` | rendered by `capi_cluster.this` from `infrastructure` |
+| `TalosControlPlaneTemplate`, hash-named in locals | rendered from `control_plane.spec` (`local.control_plane_spec`) |
+| control-plane `TinkerbellMachineTemplate` | rendered from `control_plane.machine_spec` |
+| worker `TinkerbellMachineTemplate` and `TalosConfigTemplate` per deployment | rendered from `class.workers[*]` (`local.worker_classes`) |
+| `ClusterClass` with 5 variables and 5 patches | rendered by `capi_cluster.this` (`class`), no variables or patches |
 | `Cluster` with `spec.topology` and inline `workers.machineDeployments` | `capi_cluster.this` and `capi_machine_deployment.worker[*]` |
 | UniFi `Secret` | `kubernetes_secret_v1.unifi_credentials` |
-| UniFi `Instance`, `IPPool` | `capi_object.unifi_instance`, `capi_object.ip_pool` |
+| UniFi `Instance`, `IPPool` | `capi_cluster.this` `manifests.management` (`local.unifi_instance`, `local.ip_pool`) |
 | `module.node`: `Hardware`, rufio `Machine`, BMC `Secret`, `kubernetes_labels.variant` | `capi_hardware.node[*]` |
 | Control-plane BGP documents (data-lookup's config-patches, passed in `strategic_patches`) | `local.bgp_documents`, appended to the control-plane template only (bgp.tf) |
-| Cilium `helm_release` (core module) | `capi_helm_chart_proxy.cilium`, opt-in (`cilium`) |
+| Cilium `helm_release` (core module) | a `HelmChartProxy` in `capi_cluster.this` `manifests.management`, opt-in (`cilium`) |
 | Cilium BGP objects and the `ip-pool` CiliumLoadBalancerIPPool (core base chart) | `capi_cluster_resource_set.cilium_bgp`, opt-in (`bgp.cilium_peering`, `bgp.load_balancer_cidrs`) |
 | kube-apiserver LoadBalancer Service on the previous endpoint (core base chart) | not rendered: it serves an existing cluster's old endpoint during a move |
 
@@ -220,11 +222,12 @@ Cilium peers with the router directly, cluster-bootstrap's
 - **Waits.** The original applied with 1-minute timeouts and did not wait. Here
   `capi_cluster` waits up to 90 minutes for the Cluster's `Available` condition,
   and each group waits up to 60 minutes for `Available` and `MachinesUpToDate`.
-- **Ordering.** The original ordered nodes after the Cluster. Here the Cluster
-  depends on the Hardware: machines have something to claim at create, and on
-  destroy the Cluster goes first, so CAPT releases each Hardware before it is
-  deleted. `capi_hardware` refuses to delete Hardware a machine still owns
-  unless `force` is set.
+- **Ordering.** Everything builds from `capi_cluster.this`, the Hardware
+  included, as in the original. On destroy the Hardware goes first; CAPT
+  must have released it, since `capi_hardware` refuses to delete Hardware a
+  machine still owns unless `force` is set. A cluster created from nothing
+  needs its control-plane boards before its first machine: put those in
+  `capi_cluster`'s `inventory` (or `manifests.management`) instead.
 - **Labels.** `capi_hardware` applies only the label keys it sets, under its
   own field manager. The owner labels CAPT stamps are left alone and a changed
   variant label is applied in place, so `kubernetes_labels.variant` is not
@@ -251,23 +254,33 @@ These are not covered by the provider yet:
   `provider_options` (`rpc`, another `preferredOrder`) are not supported.
   Nothing waits for the Machine's `Contactable` condition. A BMC without
   credentials gets no rufio Machine.
-- **Secrets.** `capi_object` writes only an object's `spec`, so the UniFi
-  credentials Secret needs the `kubernetes` provider.
-- **`topology_objects` output.** The template resources export refs and
-  revision names, not manifests, so the multi-document YAML used as input to
+- **Secrets.** The UniFi credentials Secret stays with the `kubernetes`
+  provider: `manifests.management` is not sensitive.
+- **`topology_objects` output.** `capi_cluster` does not export the class's
+  rendered manifests, so the multi-document YAML used as input to
   `clusterctl alpha topology plan` is not produced.
 
 ## Moving a live cluster to this module
 
-This module is not a drop-in replacement for objects that already exist:
+Import the live cluster instead of creating it:
 
-- Every template gets a new revision name, because the hash covers different
-  content.
+```sh
+KUBE_CONFIG_PATH=~/.kube/talos terraform import module.cluster.capi_cluster.this tinkerbell/talos@admin@talos
+```
+
+The import reads the live ClusterClass and every template it references into
+`class`, `control_plane` and `infrastructure`, and records each template's
+live name, so the templates are adopted as they are. If re-rendering any of
+them from the imported values would change its spec, the import fails and
+names the template and the keys: adopting it would roll machines. Compare
+those with this module's locals before planning.
+
+- The class keeps cluster-bootstrap's 5 variables and 5 patches only if you
+  set them on `class` and `variables`; this module bakes them into the specs.
 - The Cluster's topology worker entries move from the `terraform` field
   manager to one manager per group.
 
-Plan the move on a non-production cluster first. Compare the rendered
-templates with the live ones before switching the class over.
+Plan the move on a non-production cluster first.
 
 ## Tests
 

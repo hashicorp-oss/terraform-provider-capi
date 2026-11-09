@@ -2,12 +2,12 @@
 page_title: Hardware (Resource)
 subcategory: ""
 description: |-
-  One bare-metal machine registered with Tinkerbell on the management cluster the provider block names: a Hardware, and with bmc a rufio Machine and its credentials Secret (<name>-bmc-auth), which have no life without each other. The Tinkerbell stack (tink, rufio) must serve those kinds. Delete refuses while a TinkerbellMachine owns the Hardware, naming it; force powers the machine off through its BMC first. Import with namespace/name.
+  One bare-metal machine registered with Tinkerbell on its cluster's management cluster: a Hardware, and with bmc a rufio Machine and its credentials Secret (<name>-bmc-auth), which have no life without each other. The Tinkerbell stack (tink, rufio) must serve those kinds. Delete refuses while a TinkerbellMachine owns the Hardware, naming it; force powers the machine off through its BMC first. Import with namespace/name[@<context>].
 ---
 
 # Hardware (Resource)
 
-One bare-metal machine registered with Tinkerbell on the management cluster the provider block names: a `Hardware`, and with `bmc` a rufio `Machine` and its credentials `Secret` (`<name>-bmc-auth`), which have no life without each other. The Tinkerbell stack (tink, rufio) must serve those kinds. Delete refuses while a TinkerbellMachine owns the Hardware, naming it; `force` powers the machine off through its BMC first. Import with `namespace/name`.
+One bare-metal machine registered with Tinkerbell on its cluster's management cluster: a `Hardware`, and with `bmc` a rufio `Machine` and its credentials `Secret` (`<name>-bmc-auth`), which have no life without each other. The Tinkerbell stack (tink, rufio) must serve those kinds. Delete refuses while a TinkerbellMachine owns the Hardware, naming it; `force` powers the machine off through its BMC first. Import with `namespace/name[@<context>]`.
 
 ## Example Usage
 
@@ -17,7 +17,7 @@ One bare-metal machine registered with Tinkerbell on the management cluster the 
 resource "capi_hardware" "cp_1" {
   name      = "cp-1"
   namespace = "capi"
-  cluster   = "prod"
+  cluster   = capi_cluster.prod.ref
 
   network = {
     mac_address = "aa:bb:cc:dd:ee:01"
@@ -40,7 +40,7 @@ resource "capi_hardware" "cp_1" {
 resource "capi_hardware" "worker_1" {
   name      = "worker-1"
   namespace = "capi"
-  cluster   = "prod"
+  cluster   = capi_cluster.prod.ref
 
   network = { mac_address = "aa:bb:cc:dd:ee:11", ip_address = "10.0.80.21", netmask = "255.255.255.0", gateway = "10.0.80.1" }
   disk    = { device = "/dev/sda" }
@@ -54,6 +54,7 @@ resource "capi_hardware" "worker_1" {
 
 ### Required
 
+- `cluster` (Attributes) The cluster the machine belongs to: its name is stamped as the `cluster.x-k8s.io/cluster-name` label, and the Hardware lives on its management cluster. Set it to `capi_cluster.<name>.ref`, or write `{ name, namespace, connection }` for a cluster outside the configuration. A change of `name` or `namespace` replaces the resource; a change of `connection` does not. (see [below for nested schema](#nestedatt--cluster))
 - `name` (String) Hostname; the object names.
 - `network` (Attributes) The primary interface. (see [below for nested schema](#nestedatt--network))
 
@@ -61,7 +62,6 @@ resource "capi_hardware" "worker_1" {
 
 - `adopted` (Boolean) The machine already runs the cluster: mark the Hardware provisioned and keep it off PXE, so CAPT adopts the node rather than re-imaging it.
 - `bmc` (Attributes) Out-of-band management. Redfish with basic auth by default; Intel AMT when the port is 16992 or 16993. (see [below for nested schema](#nestedatt--bmc))
-- `cluster` (String) Cluster name stamped as the `cluster.x-k8s.io/cluster-name` label.
 - `disk` (Attributes) The install disk. (see [below for nested schema](#nestedatt--disk))
 - `force` (Boolean) On destroy, power the machine off through its BMC and delete the objects even while a TinkerbellMachine owns the Hardware.
 - `labels` (Map of String) Labels on the Hardware, which a machine template's `hardwareAffinity` selects by (`type = "cp"`).
@@ -73,6 +73,52 @@ resource "capi_hardware" "worker_1" {
 - `id` (String) The ID of this resource.
 - `manifest` (String) The applied objects as YAML, the Secret's credentials redacted.
 - `status` (Attributes) What CAPT has done with the Hardware. (see [below for nested schema](#nestedatt--status))
+
+<a id="nestedatt--cluster"></a>
+### Nested Schema for `cluster`
+
+Required:
+
+- `connection` (Attributes, Sensitive) How to reach the cluster that manages it. Exactly one of `kubeconfig`, `kubernetes`, or `endpoint` with `secrets`. (see [below for nested schema](#nestedatt--cluster--connection))
+- `name` (String) Name of the Cluster.
+
+Optional:
+
+- `namespace` (String) Namespace of the Cluster. Default `default`.
+
+<a id="nestedatt--cluster--connection"></a>
+### Nested Schema for `cluster.connection`
+
+Optional:
+
+- `endpoint` (String) API endpoint of a cluster that manages itself; with `secrets`, each operation derives a short-lived admin credential.
+- `kubeconfig` (String, Sensitive) Kubeconfig content of the managing cluster.
+- `kubernetes` (Attributes) Kubernetes connection to the managing cluster, with the attributes of the `kubernetes` provider: `config_path`/`config_paths` with `config_context*`, or `host` with a token, a client certificate or basic auth. (see [below for nested schema](#nestedatt--cluster--connection--kubernetes))
+- `secrets` (Map of String, Sensitive) Root secrets of a cluster that manages itself (`capi_cluster.provider_secrets`), keyed `<secret>/<key>`.
+
+<a id="nestedatt--cluster--connection--kubernetes"></a>
+### Nested Schema for `cluster.connection.kubernetes`
+
+Optional:
+
+- `client_certificate` (String) PEM-encoded client certificate for TLS authentication.
+- `client_key` (String, Sensitive) PEM-encoded client certificate key for TLS authentication.
+- `cluster_ca_certificate` (String) PEM-encoded root certificates bundle for TLS authentication.
+- `config_context` (String) Context to choose from the kubeconfig.
+- `config_context_auth_info` (String) Kubeconfig user to use with the context.
+- `config_context_cluster` (String) Kubeconfig cluster to use with the context.
+- `config_path` (String) Path to a kubeconfig file (`~` is expanded).
+- `config_paths` (List of String) Paths to kubeconfig files, merged in order.
+- `host` (String) The hostname (in form of URI) of the Kubernetes API server.
+- `insecure` (Boolean) Whether the server is accessed without verifying its TLS certificate.
+- `password` (String, Sensitive) The password for HTTP basic authentication.
+- `proxy_url` (String) URL of the proxy to reach the API server through.
+- `tls_server_name` (String) Server name sent for SNI and checked against the server certificate.
+- `token` (String, Sensitive) Bearer token.
+- `username` (String) The username for HTTP basic authentication.
+
+
+
 
 <a id="nestedatt--network"></a>
 ### Nested Schema for `network`
@@ -159,6 +205,8 @@ The [`terraform import` command](https://developer.hashicorp.com/terraform/cli/c
 
 ```shell
 #!/bin/bash
+# An optional @<context> suffix names the management cluster's kubeconfig
+# context (KUBE_CONFIG_PATH, else ~/.kube/config); without it, the current one.
 # namespace/name of the Hardware.
-terraform import capi_hardware.cp_1 capi/cp-1
+terraform import capi_hardware.cp_1 capi/cp-1@admin@mgmt
 ```

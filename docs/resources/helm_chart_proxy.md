@@ -2,12 +2,12 @@
 page_title: Helm Chart Proxy (Resource)
 subcategory: ""
 description: |-
-  A Helm chart the addon provider for Helm (CAAPH) installs on every cluster cluster_selector matches, the way aws_eks_addon installs an addon on an EKS cluster: a HelmChartProxy on the management cluster the provider block names. CAAPH creates a HelmReleaseProxy per matched cluster and runs Helm through that cluster's kubeconfig Secret; wait watches those and, when one fails, quotes Helm's message and revision. Requires the helm addon provider on the management cluster. Import with namespace/name.
+  A Helm chart the addon provider for Helm (CAAPH) installs on cluster (or every cluster cluster_selector matches), the way aws_eks_addon installs an addon on an EKS cluster: a HelmChartProxy on the cluster's management cluster. CAAPH creates a HelmReleaseProxy per matched cluster and runs Helm through that cluster's kubeconfig Secret; wait watches those and, when one fails, quotes Helm's message and revision. Requires the helm addon provider on the management cluster. Import with namespace/name[@<context>].
 ---
 
 # Helm Chart Proxy (Resource)
 
-A Helm chart the addon provider for Helm (CAAPH) installs on every cluster `cluster_selector` matches, the way `aws_eks_addon` installs an addon on an EKS cluster: a `HelmChartProxy` on the management cluster the provider block names. CAAPH creates a `HelmReleaseProxy` per matched cluster and runs Helm through that cluster's kubeconfig Secret; `wait` watches those and, when one fails, quotes Helm's message and revision. Requires the `helm` addon provider on the management cluster. Import with `namespace/name`.
+A Helm chart the addon provider for Helm (CAAPH) installs on `cluster` (or every cluster `cluster_selector` matches), the way `aws_eks_addon` installs an addon on an EKS cluster: a `HelmChartProxy` on the cluster's management cluster. CAAPH creates a `HelmReleaseProxy` per matched cluster and runs Helm through that cluster's kubeconfig Secret; `wait` watches those and, when one fails, quotes Helm's message and revision. Requires the `helm` addon provider on the management cluster. Import with `namespace/name[@<context>]`.
 
 ## Example Usage
 
@@ -17,7 +17,7 @@ A Helm chart the addon provider for Helm (CAAPH) installs on every cluster `clus
 resource "capi_helm_chart_proxy" "cilium" {
   name      = "cilium"
   namespace = "capi"
-  cluster   = capi_cluster.prod.name
+  cluster   = capi_cluster.prod.ref
 
   chart = {
     name       = "cilium"
@@ -36,7 +36,7 @@ resource "capi_helm_chart_proxy" "cilium" {
     timeout = "10m"
   }
 
-  wait = { timeout = "15m" }
+  timeouts = { create = "15m", update = "15m" }
 }
 
 # cert-manager on every cluster labelled tier=edge, installed once and then
@@ -44,6 +44,7 @@ resource "capi_helm_chart_proxy" "cilium" {
 resource "capi_helm_chart_proxy" "cert_manager" {
   name             = "cert-manager"
   namespace        = "capi"
+  cluster          = capi_cluster.prod.ref # its management cluster; the selector picks the clusters
   cluster_selector = { tier = "edge" }
   strategy         = "InstallOnce"
 
@@ -79,12 +80,12 @@ resource "capi_helm_chart_proxy" "cert_manager" {
 ### Required
 
 - `chart` (Attributes) The chart. (see [below for nested schema](#nestedatt--chart))
+- `cluster` (Attributes) The cluster to install on (selects by its `cluster.x-k8s.io/cluster-name` label unless `cluster_selector` is set), and the connection to its management cluster. Set it to `capi_cluster.<name>.ref`, or write `{ name, namespace, connection }` for a cluster outside the configuration. A change of `name` or `namespace` replaces the resource; a change of `connection` does not. (see [below for nested schema](#nestedatt--cluster))
 - `name` (String) Object name.
 
 ### Optional
 
-- `cluster` (String) Install on this one cluster (selects by its `cluster.x-k8s.io/cluster-name` label). Exclusive with `cluster_selector`.
-- `cluster_selector` (Map of String) Install on every Cluster in the namespace carrying these labels. Exclusive with `cluster`.
+- `cluster_selector` (Map of String) Install on every Cluster in the namespace carrying these labels instead of `cluster` alone; `cluster` then only names the management cluster.
 - `credentials` (Attributes) OCI registry credentials from a Secret in the same namespace. (see [below for nested schema](#nestedatt--credentials))
 - `force_delete` (Boolean) On destroy, when CAAPH cannot uninstall a release because its cluster no longer exists, remove the finalizers it leaves behind instead of failing.
 - `namespace` (String) Namespace, which the matched Clusters share. Default `default`.
@@ -113,6 +114,52 @@ Required:
 Optional:
 
 - `version` (String) Chart version. Unset follows the latest.
+
+
+<a id="nestedatt--cluster"></a>
+### Nested Schema for `cluster`
+
+Required:
+
+- `connection` (Attributes, Sensitive) How to reach the cluster that manages it. Exactly one of `kubeconfig`, `kubernetes`, or `endpoint` with `secrets`. (see [below for nested schema](#nestedatt--cluster--connection))
+- `name` (String) Name of the Cluster.
+
+Optional:
+
+- `namespace` (String) Namespace of the Cluster. Default `default`.
+
+<a id="nestedatt--cluster--connection"></a>
+### Nested Schema for `cluster.connection`
+
+Optional:
+
+- `endpoint` (String) API endpoint of a cluster that manages itself; with `secrets`, each operation derives a short-lived admin credential.
+- `kubeconfig` (String, Sensitive) Kubeconfig content of the managing cluster.
+- `kubernetes` (Attributes) Kubernetes connection to the managing cluster, with the attributes of the `kubernetes` provider: `config_path`/`config_paths` with `config_context*`, or `host` with a token, a client certificate or basic auth. (see [below for nested schema](#nestedatt--cluster--connection--kubernetes))
+- `secrets` (Map of String, Sensitive) Root secrets of a cluster that manages itself (`capi_cluster.provider_secrets`), keyed `<secret>/<key>`.
+
+<a id="nestedatt--cluster--connection--kubernetes"></a>
+### Nested Schema for `cluster.connection.kubernetes`
+
+Optional:
+
+- `client_certificate` (String) PEM-encoded client certificate for TLS authentication.
+- `client_key` (String, Sensitive) PEM-encoded client certificate key for TLS authentication.
+- `cluster_ca_certificate` (String) PEM-encoded root certificates bundle for TLS authentication.
+- `config_context` (String) Context to choose from the kubeconfig.
+- `config_context_auth_info` (String) Kubeconfig user to use with the context.
+- `config_context_cluster` (String) Kubeconfig cluster to use with the context.
+- `config_path` (String) Path to a kubeconfig file (`~` is expanded).
+- `config_paths` (List of String) Paths to kubeconfig files, merged in order.
+- `host` (String) The hostname (in form of URI) of the Kubernetes API server.
+- `insecure` (Boolean) Whether the server is accessed without verifying its TLS certificate.
+- `password` (String, Sensitive) The password for HTTP basic authentication.
+- `proxy_url` (String) URL of the proxy to reach the API server through.
+- `tls_server_name` (String) Server name sent for SNI and checked against the server certificate.
+- `token` (String, Sensitive) Bearer token.
+- `username` (String) The username for HTTP basic authentication.
+
+
 
 
 <a id="nestedatt--credentials"></a>
@@ -276,6 +323,8 @@ The [`terraform import` command](https://developer.hashicorp.com/terraform/cli/c
 
 ```shell
 #!/bin/bash
+# An optional @<context> suffix names the management cluster's kubeconfig
+# context (KUBE_CONFIG_PATH, else ~/.kube/config); without it, the current one.
 # namespace/name of the HelmChartProxy.
-terraform import capi_helm_chart_proxy.cilium capi/cilium
+terraform import capi_helm_chart_proxy.cilium capi/cilium@admin@mgmt
 ```

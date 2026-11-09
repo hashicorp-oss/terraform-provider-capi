@@ -2,9 +2,9 @@
 # does not capture.
 action "capi_rollout_restart" "workers" {
   config {
-    kind      = "MachineDeployment"
-    name      = capi_machine_deployment.workers.object_name
-    namespace = "capi"
+    cluster = capi_cluster.prod.ref
+    kind    = "MachineDeployment"
+    name    = capi_machine_deployment.workers.object_name
   }
 }
 
