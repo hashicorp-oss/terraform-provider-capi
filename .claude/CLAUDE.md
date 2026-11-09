@@ -249,7 +249,10 @@ manifests: `internal/capi/testdata/golden/` (`UPDATE_GOLDEN=1 go test
   (`machine_spec` when generator-named, else a ref) into the state Create
   would store, so the canonical configuration plans no change; an unreadable
   cluster fails the import. Private key `import` makes the first Update run
-  `CheckAdoption` (refuse to re-point refs) before applying. Provider and
+  `CheckAdoption` (refuse to re-point refs) and `Manager.AdoptCluster`
+  (re-apply the imported state without forcing) before applying, and that
+  update applies with `CreateClusterOptions.TakeOver` (see "Field-manager
+  takeover" below). Provider and
   `self_managed` replace only when state recorded a value. A cluster that
   holds its own Cluster object imports as external with a warning
   (self-managed import is not built yet).
@@ -315,6 +318,20 @@ duration moves to the configuration's `timeouts`), `status.phase = ready`,
   fails naming it and the differing keys; live names are recorded with the
   generator's hash (`ClusterInputs.Recorded` → private `templates`).
   `CheckAdoption` also compares the class's template refs.
+- **Field-manager takeover** (`internal/capi/takeover.go`,
+  `capi/import_takeover.go`): every importing resource writes private key
+  `import` (`markImported`); its first update gets a `TakeOverReport`
+  (`takeOverAfterImport`), applies through `ObjectClient.WithTakeOver`
+  (capi_cluster: `TakeOver` on the run), warns once (`addTakeOverWarning`)
+  and clears the key. Takeover strips, from other Apply managers at the same
+  API version (never update managers, the status subresource or this
+  provider's own `terraform-provider-capi[/...]` managers), the fields this
+  manager owns after its apply: whole list items, leaves elsewhere, never a
+  field it does not set (taking a whole foreign set would delete, say, a
+  Hardware's user data on the next apply). The managedFields rewrite is a
+  JSON patch with the resourceVersion. capi_cluster and node groups (also on
+  delete) first re-apply the state (`AdoptCluster`, `adoptNodeGroup`) so a
+  removal in that update takes effect.
 - **Ephemeral `capi_kubeconfig`**: no `RenewAt` (the resource has no Renew,
   and a renewed certificate cannot reach configured provider blocks); a
   derived certificate defaults to 8h; `cluster` is a reference. `capi_cluster`'s own derived

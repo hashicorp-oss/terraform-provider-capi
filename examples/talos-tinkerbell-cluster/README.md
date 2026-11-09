@@ -321,13 +321,14 @@ record it as an absolute path, which is why `cluster.tf` passes
   `wait_for_service_account_token`). The `strategicPatches` variable gains its
   sensitive mark, and `status` is recomputed. Each manifest and Hardware was
   compared field by field with the live object.
-- **Field managers.** The first apply takes the Cluster's topology, the
-  templates and the Hardware under this provider's field managers, but
-  cluster-bootstrap's `terraform` manager keeps its share. A later removal (a
-  worker group, a class variable) is applied as this provider's, and the API
-  server keeps a list entry another manager still owns. Drop that manager's
-  entry from `metadata.managedFields` once cluster-bootstrap no longer
-  applies these objects.
+- **Field managers.** cluster-bootstrap's managers (`terraform`,
+  `terraform-hardware`, `Terraform`, ...) applied every object first. The
+  first apply after the import takes the fields this module sets away from
+  them and warns once with what it took, so a later removal (a worker group,
+  a class variable) takes effect. Fields this module does not set, such as
+  the Hardware's network seed and user data, stay theirs. Stop applying
+  cluster-bootstrap's cluster module first: its next run would take its
+  share back.
 
 Plan the move on a non-production cluster first.
 
