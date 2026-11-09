@@ -357,6 +357,7 @@ Optional:
 - `kubeconfig` (String, Sensitive) Kubeconfig content of the managing cluster.
 - `kubernetes` (Attributes) Kubernetes connection to the managing cluster, with the attributes of the `kubernetes` provider: `config_path`/`config_paths` with `config_context*`, or `host` with a token, a client certificate or basic auth. (see [below for nested schema](#nestedatt--management--cluster--connection--kubernetes))
 - `secrets` (Map of String, Sensitive) Root secrets of a cluster that manages itself (`capi_cluster.provider_secrets`), keyed `<secret>/<key>`.
+- `secrets_cluster` (String) The self-managed cluster `endpoint` and `secrets` belong to. Default the referenced cluster.
 
 <a id="nestedatt--management--cluster--connection--kubernetes"></a>
 ### Nested Schema for `management.cluster.connection.kubernetes`
@@ -1023,6 +1024,7 @@ Read-Only:
 - `kubeconfig` (String, Sensitive) Kubeconfig content of the managing cluster.
 - `kubernetes` (Attributes) Kubernetes connection to the managing cluster, with the attributes of the `kubernetes` provider: `config_path`/`config_paths` with `config_context*`, or `host` with a token, a client certificate or basic auth. (see [below for nested schema](#nestedatt--ref--connection--kubernetes))
 - `secrets` (Map of String, Sensitive) Root secrets of a cluster that manages itself (`capi_cluster.provider_secrets`), keyed `<secret>/<key>`.
+- `secrets_cluster` (String) The self-managed cluster `endpoint` and `secrets` belong to. Default the referenced cluster.
 
 <a id="nestedatt--ref--connection--kubernetes"></a>
 ### Nested Schema for `ref.connection.kubernetes`
@@ -1104,7 +1106,9 @@ The [`terraform import` command](https://developer.hashicorp.com/terraform/cli/c
 #!/bin/bash
 # [namespace/]name[@<context>] on the management cluster the kubeconfig
 # context names (KUBE_CONFIG_PATH, else ~/.kube/config; no suffix: its current
-# context). The import reads kubernetes_version, network, the providers and
+# context). The kubeconfig file is recorded as an absolute path
+# (management.kubernetes.config_path): configure it the same, e.g. with
+# pathexpand(), for a first plan without changes. The import reads kubernetes_version, network, the providers and
 # specs, and for a topology cluster its ClusterClass and every template the
 # class references (recording their live names), so the configuration that
 # describes it plans no change. A template that would re-render differently

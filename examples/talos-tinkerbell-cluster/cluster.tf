@@ -8,7 +8,7 @@ resource "capi_cluster" "this" {
 
   management = {
     kubernetes = {
-      config_path    = var.management.config_path
+      config_path    = pathexpand(var.management.config_path)
       config_context = var.management.config_context
     }
   }

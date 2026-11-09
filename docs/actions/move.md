@@ -53,6 +53,7 @@ Optional:
 - `kubeconfig` (String) Kubeconfig content.
 - `kubernetes` (Attributes) Kubernetes connection. (see [below for nested schema](#nestedatt--cluster--connection--kubernetes))
 - `secrets` (Map of String) Root secrets of a cluster that manages itself.
+- `secrets_cluster` (String) The self-managed cluster endpoint and secrets belong to. Default the referenced cluster.
 
 <a id="nestedatt--cluster--connection--kubernetes"></a>
 ### Nested Schema for `cluster.connection.kubernetes`

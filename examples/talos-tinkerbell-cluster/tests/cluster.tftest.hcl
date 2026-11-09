@@ -259,6 +259,11 @@ run "class_and_cluster" {
   command = plan
 
   assert {
+    condition     = !startswith(capi_cluster.this.management.kubernetes.config_path, "~")
+    error_message = "the kubeconfig path is absolute, as an import records it, so the first plan after an import changes nothing"
+  }
+
+  assert {
     condition     = toset(keys(capi_cluster.this.class.workers)) == toset(["amd64", "arm64"])
     error_message = "one worker class per group"
   }

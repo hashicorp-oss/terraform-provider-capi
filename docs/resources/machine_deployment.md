@@ -111,6 +111,7 @@ Optional:
 - `kubeconfig` (String, Sensitive) Kubeconfig content of the managing cluster.
 - `kubernetes` (Attributes) Kubernetes connection to the managing cluster, with the attributes of the `kubernetes` provider: `config_path`/`config_paths` with `config_context*`, or `host` with a token, a client certificate or basic auth. (see [below for nested schema](#nestedatt--cluster--connection--kubernetes))
 - `secrets` (Map of String, Sensitive) Root secrets of a cluster that manages itself (`capi_cluster.provider_secrets`), keyed `<secret>/<key>`.
+- `secrets_cluster` (String) The self-managed cluster `endpoint` and `secrets` belong to. Default the referenced cluster.
 
 <a id="nestedatt--cluster--connection--kubernetes"></a>
 ### Nested Schema for `cluster.connection.kubernetes`

@@ -268,7 +268,10 @@ Import the live cluster instead of creating it:
 KUBE_CONFIG_PATH=~/.kube/talos terraform import module.cluster.capi_cluster.this tinkerbell/talos@admin@talos
 ```
 
-The import reads the live ClusterClass and every template it references into
+The import records the kubeconfig file as an absolute path, which is why
+`cluster.tf` passes `pathexpand(var.management.config_path)`: the first plan
+after the import must show no change. The import reads the live ClusterClass
+and every template it references into
 `class`, `control_plane` and `infrastructure`, and records each template's
 live name, so the templates are adopted as they are. If re-rendering any of
 them from the imported values would change its spec, the import fails and
