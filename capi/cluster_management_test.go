@@ -373,7 +373,12 @@ func TestPreviousManagementManifests(t *testing.T) {
 	if d.HasError() {
 		t.Fatal(d)
 	}
-	state.Manifests = mustObject(t, ctx, manifestsAttrTypes(), manifestsModel{Management: list})
+	state.Manifests = mustObject(
+		t,
+		ctx,
+		manifestsAttrTypes(),
+		manifestsModel{Management: list, Secrets: types.ListNull(types.StringType)},
+	)
 	got, d := previousManagementManifests(ctx, state, false)
 	if d.HasError() {
 		t.Fatal(d)

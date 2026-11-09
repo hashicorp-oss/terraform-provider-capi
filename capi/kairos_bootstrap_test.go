@@ -6,12 +6,15 @@ package capi
 import (
 	"context"
 	"encoding/json"
+	"reflect"
 	"strings"
 	"testing"
 
+	"github.com/hashicorp/terraform-plugin-framework/diag"
 	"github.com/hashicorp/terraform-plugin-framework/resource"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema"
 	"github.com/hashicorp/terraform-plugin-framework/types"
+	"github.com/tinkerbell-community/terraform-provider-capi/internal/capi"
 	"github.com/tinkerbell-community/terraform-provider-capi/internal/capi/bmc"
 )
 
@@ -48,9 +51,10 @@ func kairosData(
 		HostKey: types.StringNull(),
 	}
 	k := kairosModel{
-		ISO:     types.StringValue("http://files.example/kairos.iso.custom.iso"),
-		Address: types.StringNull(),
-		SSH:     types.ObjectNull(kairosSSHAttrTypes()),
+		ISO:       types.StringValue("http://files.example/kairos.iso.custom.iso"),
+		Address:   types.StringNull(),
+		SSH:       types.ObjectNull(kairosSSHAttrTypes()),
+		Workloads: nullWorkloads(),
 	}
 	bs := managementBootstrapModel{
 		Type: types.StringValue(
@@ -324,8 +328,9 @@ func TestValidateManagementBootstrap_ManualBootNeedsNoBMC(t *testing.T) {
 			Machine: types.StringValue("nuc"),
 			Boot:    boot(method),
 			Kairos: mustObject(t, ctx, kairosAttrTypes(), kairosModel{
-				ISO:     types.StringValue("http://x/k.iso"),
-				Address: types.StringNull(),
+				ISO:       types.StringValue("http://x/k.iso"),
+				Address:   types.StringNull(),
+				Workloads: nullWorkloads(),
 				SSH: mustObject(
 					t,
 					ctx,
@@ -469,5 +474,101 @@ func TestUpgradeV3JSON(t *testing.T) {
 	}
 	if _, err := upgradeV3JSON([]byte(`{"name":"x","management":null}`)); err != nil {
 		t.Errorf("no management block is fine: %v", err)
+	}
+}
+
+func nullWorkloads() types.List {
+	return types.ListNull(types.ObjectType{AttrTypes: workloadSelectorAttrTypes()})
+}
+
+func workloadsList(ctx context.Context, t *testing.T, pairs ...string) types.List {
+	t.Helper()
+	var entries []workloadSelectorModel
+	for i := 0; i+1 < len(pairs); i += 2 {
+		entries = append(entries, workloadSelectorModel{
+			Namespace: types.StringValue(pairs[i]),
+			Selector:  types.StringValue(pairs[i+1]),
+		})
+	}
+	l, d := types.ListValueFrom(
+		ctx,
+		types.ObjectType{AttrTypes: workloadSelectorAttrTypes()},
+		entries,
+	)
+	if d.HasError() {
+		t.Fatal(d)
+	}
+	return l
+}
+
+// What the node starts itself reaches the engine, and sensitive manifests go
+// to the management cluster ahead of the others.
+func TestBuildCreateOptions_KairosWorkloadsAndSecrets(t *testing.T) {
+	ctx := context.Background()
+	data := kairosData(
+		ctx,
+		t,
+		true,
+		func(_ *managementBootstrapModel, k *kairosModel, _ *kairosSSHModel) {
+			k.Workloads = workloadsList(ctx, t,
+				"tinkerbell", "app.kubernetes.io/instance=tinkerbell",
+				"metallb-system", "app.kubernetes.io/instance=metallb",
+			)
+		},
+	)
+	secrets, _ := types.ListValueFrom(
+		ctx,
+		types.StringType,
+		[]string{"kind: Secret\nmetadata: {name: bmc}\n"},
+	)
+	management, _ := types.ListValueFrom(
+		ctx,
+		types.StringType,
+		[]string{"kind: Hardware\nmetadata: {name: cp-1}\n"},
+	)
+	data.Manifests = mustObject(t, ctx, manifestsAttrTypes(), manifestsModel{
+		Management: management,
+		Secrets:    secrets,
+	})
+
+	opts, diags := buildCreateOptions(ctx, data)
+	if diags.HasError() {
+		t.Fatalf("diags: %v", diags)
+	}
+	want := []capi.WorkloadSelector{
+		{Namespace: "tinkerbell", Selector: "app.kubernetes.io/instance=tinkerbell"},
+		{Namespace: "metallb-system", Selector: "app.kubernetes.io/instance=metallb"},
+	}
+	if !reflect.DeepEqual(opts.BootstrapWorkloads, want) {
+		t.Errorf("BootstrapWorkloads = %+v, want %+v", opts.BootstrapWorkloads, want)
+	}
+	if len(opts.ManagementManifests) != 2 ||
+		!strings.Contains(string(opts.ManagementManifests[0]), "kind: Secret") ||
+		!strings.Contains(string(opts.ManagementManifests[1]), "kind: Hardware") {
+		t.Errorf("secrets go first, then management: %q", opts.ManagementManifests)
+	}
+}
+
+func TestValidateManagementBootstrap_KairosWorkloadSelectors(t *testing.T) {
+	ctx := context.Background()
+	for selector, ok := range map[string]bool{
+		"app.kubernetes.io/instance=tinkerbell": true,
+		"app in (a,b),tier!=db":                 true,
+		"app=(":                                 false,
+		"  ":                                    false,
+	} {
+		data := kairosData(
+			ctx,
+			t,
+			true,
+			func(_ *managementBootstrapModel, k *kairosModel, _ *kairosSSHModel) {
+				k.Workloads = workloadsList(ctx, t, "tinkerbell", selector)
+			},
+		)
+		var diags diag.Diagnostics
+		validateManagementBootstrap(ctx, data, &diags)
+		if diags.HasError() == ok {
+			t.Errorf("selector %q: diagnostics %v, want ok=%v", selector, diags, ok)
+		}
 	}
 }

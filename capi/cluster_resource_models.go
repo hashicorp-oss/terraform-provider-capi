@@ -151,9 +151,21 @@ type bootModel struct {
 
 // kairosModel configures the disposable Kairos live node (type = "kairos").
 type kairosModel struct {
-	ISO     types.String `tfsdk:"iso"`
-	Address types.String `tfsdk:"address"`
-	SSH     types.Object `tfsdk:"ssh"` // kairosSSHModel
+	ISO       types.String `tfsdk:"iso"`
+	Address   types.String `tfsdk:"address"`
+	SSH       types.Object `tfsdk:"ssh"`       // kairosSSHModel
+	Workloads types.List   `tfsdk:"workloads"` // []workloadSelectorModel
+}
+
+// workloadSelectorModel names the workloads of one release a bootstrap node
+// starts itself.
+type workloadSelectorModel struct {
+	Namespace types.String `tfsdk:"namespace"`
+	Selector  types.String `tfsdk:"selector"`
+}
+
+func workloadSelectorAttrTypes() map[string]attr.Type {
+	return map[string]attr.Type{"namespace": types.StringType, "selector": types.StringType}
 }
 
 // kairosSSHModel is how the live node is reached.
@@ -277,6 +289,7 @@ type inventoryModel struct {
 // manifestsModel carries raw manifests the provider applies for the user.
 type manifestsModel struct {
 	Management types.List `tfsdk:"management"`
+	Secrets    types.List `tfsdk:"secrets"`
 }
 
 // machineModel describes a single machine in the inventory.
@@ -393,6 +406,9 @@ func kairosAttrTypes() map[string]attr.Type {
 		"iso":     types.StringType,
 		"address": types.StringType,
 		"ssh":     types.ObjectType{AttrTypes: kairosSSHAttrTypes()},
+		"workloads": types.ListType{
+			ElemType: types.ObjectType{AttrTypes: workloadSelectorAttrTypes()},
+		},
 	}
 }
 
@@ -534,6 +550,7 @@ func inventoryAttrTypes() map[string]attr.Type {
 func manifestsAttrTypes() map[string]attr.Type {
 	return map[string]attr.Type{
 		"management": types.ListType{ElemType: types.StringType},
+		"secrets":    types.ListType{ElemType: types.StringType},
 	}
 }
 
@@ -1451,9 +1468,37 @@ func buildCreateOptions(
 		diags.Append(d...)
 		opts.BootstrapAddons, d = addonSetFromModel(ctx, ad)
 		diags.Append(d...)
+		// What a Kairos node starts itself, stopped where the addons are
+		// uninstalled.
+		if bs != nil && bs.Type.ValueString() == "kairos" {
+			k, d := extractKairos(ctx, bs)
+			diags.Append(d...)
+			opts.BootstrapWorkloads, d = kairosWorkloads(ctx, k)
+			diags.Append(d...)
+		}
 	}
 
 	return opts, diags
+}
+
+// kairosWorkloads is management.bootstrap.kairos.workloads for the engine.
+func kairosWorkloads(
+	ctx context.Context,
+	k *kairosModel,
+) ([]capi.WorkloadSelector, diag.Diagnostics) {
+	if k == nil || k.Workloads.IsNull() || k.Workloads.IsUnknown() {
+		return nil, nil
+	}
+	var entries []workloadSelectorModel
+	diags := k.Workloads.ElementsAs(ctx, &entries, false)
+	out := make([]capi.WorkloadSelector, 0, len(entries))
+	for _, e := range entries {
+		out = append(out, capi.WorkloadSelector{
+			Namespace: e.Namespace.ValueString(),
+			Selector:  e.Selector.ValueString(),
+		})
+	}
+	return out, diags
 }
 
 // bootstrapType is management.bootstrap.type ("kind" when the block sets
@@ -1550,8 +1595,13 @@ func extractManifests(
 	if diags.HasError() {
 		return nil, diags
 	}
+	// Secrets first: an object that reads one (an IPAM instance, a BMC
+	// connection) finds it.
+	secrets, d := stringList(ctx, m.Secrets)
+	diags.Append(d...)
 	docs, d := stringList(ctx, m.Management)
 	diags.Append(d...)
+	docs = append(secrets, docs...)
 	out := make([][]byte, 0, len(docs))
 	for _, doc := range docs {
 		if strings.TrimSpace(doc) == "" {

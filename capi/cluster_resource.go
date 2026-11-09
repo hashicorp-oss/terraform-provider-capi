@@ -39,6 +39,7 @@ import (
 	"github.com/tinkerbell-community/terraform-provider-capi/capi/validators"
 	"github.com/tinkerbell-community/terraform-provider-capi/internal/capi"
 	"github.com/tinkerbell-community/terraform-provider-capi/internal/capi/addons"
+	"k8s.io/apimachinery/pkg/labels"
 	"sigs.k8s.io/yaml"
 )
 
@@ -460,6 +461,22 @@ func (r *clusterResource) Schema(
 											},
 										},
 									},
+									"workloads": schema.ListNestedAttribute{
+										MarkdownDescription: "Workloads the node starts itself: the releases its cloud-config installs as k3s `HelmChart` manifests (its Tinkerbell on host networking, a load balancer for its address). Each entry names a namespace and a label selector, `app.kubernetes.io/instance=<release>` for a Helm chart. The provider waits until every entry matches at least one ready Deployment, StatefulSet or DaemonSet before it applies the cluster objects, and in the handover, where it uninstalls `addons`, stops them: Deployments and StatefulSets are scaled to zero and DaemonSets given a node selector no node carries, then it waits until no pod matches. k3s runs Helm again only when a `HelmChart` changes, so nothing restarts them before the node is powered off. Use it for a stack the node brings up without the provider; `addons` for one the provider installs.",
+										Optional:            true,
+										NestedObject: schema.NestedAttributeObject{
+											Attributes: map[string]schema.Attribute{
+												"namespace": schema.StringAttribute{
+													MarkdownDescription: "Namespace of the workloads.",
+													Required:            true,
+												},
+												"selector": schema.StringAttribute{
+													MarkdownDescription: "Label selector of the workloads and their pods, e.g. `app.kubernetes.io/instance=tinkerbell`.",
+													Required:            true,
+												},
+											},
+										},
+									},
 								},
 							},
 							"addons": addonsAttribute(
@@ -479,6 +496,12 @@ func (r *clusterResource) Schema(
 						MarkdownDescription: "Objects that live on the management cluster (Hardware, rufio Machines and their BMC Secrets, IP pools, HelmChartProxies, ClusterResourceSets, any CR), as YAML or JSON documents (several per element allowed). Applied before the cluster objects, carried to the cluster itself by a self-managed pivot, and owned for the cluster's life: an edited object is re-applied, a removed one deleted from whichever cluster manages this one, and on an existing management cluster all of them are deleted after the cluster on destroy.",
 						ElementType:         types.StringType,
 						Optional:            true,
+					},
+					"secrets": schema.ListAttribute{
+						MarkdownDescription: "Documents for the management cluster whose content is sensitive (BMC credentials, an IPAM provider's API key), handled exactly like `management` and applied ahead of it, so an object that reads a Secret finds it. Kept out of plans. On a self-managed cluster this is how credentials reach the bootstrap cluster, which no other resource can write to before the pivot.",
+						ElementType:         types.StringType,
+						Optional:            true,
+						Sensitive:           true,
 					},
 				},
 			},
@@ -2484,6 +2507,31 @@ func validateKairosBootstrap(
 	if !s.Port.IsNull() && !s.Port.IsUnknown() &&
 		(s.Port.ValueInt64() < 1 || s.Port.ValueInt64() > 65535) {
 		diags.AddError(summary, "management.bootstrap.kairos.ssh.port must be between 1 and 65535.")
+	}
+	if !k.Workloads.IsNull() && !k.Workloads.IsUnknown() {
+		var workloads []workloadSelectorModel
+		diags.Append(k.Workloads.ElementsAs(ctx, &workloads, false)...)
+		for i, w := range workloads {
+			if w.Selector.IsUnknown() {
+				continue
+			}
+			sel := strings.TrimSpace(w.Selector.ValueString())
+			_, err := labels.Parse(sel)
+			if sel == "" {
+				err = errors.New("empty: it would match every workload in the namespace")
+			}
+			if err != nil {
+				diags.AddError(
+					summary,
+					fmt.Sprintf(
+						"management.bootstrap.kairos.workloads[%d].selector %q is not a usable label selector: %v",
+						i,
+						w.Selector.ValueString(),
+						err,
+					),
+				)
+			}
+		}
 	}
 }
 

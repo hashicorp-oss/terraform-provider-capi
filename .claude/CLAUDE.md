@@ -126,7 +126,7 @@ resource "capi_machine_deployment" "general" {       # builds from the cluster
 | `class` | `{ name, variables (Dynamic), patches (Dynamic), workers (Dynamic: {<class> = {machine_spec, bootstrap_spec, failure_domain, labels, annotations}}), bootstrap { provider } }` | generated ClusterClass (`validateClusterShape`); class↔direct switch and a `class.name` change replace (ModifyPlan) |
 | `variables` | Dynamic object | `spec.topology.variables`; needs `class` |
 | `management` | `{ kubeconfig, kubernetes, cluster (a ref), uninstall, self_managed (RequiresReplace), providers {6 maps}, bootstrap {...} }` | exactly one connection unless `self_managed` (`validateManagementConnection`); `bootstrap` only with `self_managed` |
-| `manifests.management` | List(String), owned | applied before the cluster objects (and after a move); removed objects pruned (`PreviousManagementManifests`), deleted on destroy of an external cluster |
+| `manifests.management`, `manifests.secrets` | List(String), owned; `secrets` Sensitive | applied before the cluster objects (`secrets` first) and after a move; removed objects pruned (`PreviousManagementManifests`), deleted on destroy of an external cluster; `secrets` is how credentials reach a bootstrap cluster |
 | `inventory` | `{ manage, source, machine[] }` | Tinkerbell seed inventory, same ownership as manifests; later machines are `capi_hardware` |
 | `ref` | Computed `{name, namespace, connection (Sensitive)}` | what dependents take; kept across in-place updates (`plannedRef`); null until a self-managed create finishes |
 | `wait` | `{ conditions (default ["Available"]) }` | `Available` is `Ready` on the legacy contract; empty list waits for nothing |
@@ -229,8 +229,11 @@ manifests: `internal/capi/testdata/golden/` (`UPDATE_GOLDEN=1 go test
   bootstrap → providers + `bootstrap.addons` → inventory (bootstrap machine
   excluded) + `manifests.management` → cluster objects →
   `ControlPlaneInitialized` → `handOver` (pause the Cluster, Tinkerbell
-  quiescence, uninstall bootstrap addons, `WaitForAddons` on the CAAPH
-  proxies) → init workload → `clusterctl move` → re-apply inventory and
+  quiescence, uninstall bootstrap addons and stop what the node started
+  itself, `management.bootstrap.kairos.workloads` through `NodeStack`:
+  Deployments/StatefulSets to zero, DaemonSets onto no node; both waited for
+  after the bootstrap addons and both under step `bootstrap_addons_removed`,
+  `WaitForAddons` on the CAAPH proxies) → init workload → `clusterctl move` → re-apply inventory and
   manifests → delete bootstrap → `rootSecrets` into `provider_secrets` →
   readiness.
 - **Read**: `GetClusterInfo` through `managementKubeconfig` (the management

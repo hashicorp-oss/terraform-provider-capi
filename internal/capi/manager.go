@@ -51,6 +51,7 @@ type Manager struct {
 	describer     ClusterDescriber
 	addons        AddonInstaller
 	quiescer      Quiescer
+	nodeStack     NodeStack
 	secrets       SecretReader
 	objects       func(*Cluster) (*ObjectClient, error)
 	logger        *log.Logger
@@ -115,6 +116,12 @@ func WithQuiescer(q Quiescer) ManagerOption {
 	return func(m *Manager) { m.quiescer = q }
 }
 
+// WithNodeStack sets how the manager waits for and stops the workloads a
+// bootstrap node starts itself (BootstrapWorkloads).
+func WithNodeStack(s NodeStack) ManagerOption {
+	return func(m *Manager) { m.nodeStack = s }
+}
+
 // WithLogger sets the logger implementation.
 func WithLogger(l *log.Logger) ManagerOption {
 	return func(m *Manager) { m.logger = l }
@@ -141,6 +148,7 @@ func NewManager(opts ...ManagerOption) *Manager {
 		infoRetriever: infoRetriever,
 		describer:     infoRetriever,
 		quiescer:      NewTinkerbellQuiescer(),
+		nodeStack:     NewDynamicNodeStack(),
 		objects: func(c *Cluster) (*ObjectClient, error) {
 			return NewObjectClient(c, DefaultFieldManager)
 		},
@@ -270,12 +278,24 @@ func (m *Manager) CreateCluster(
 	pivot := opts.SelfManaged && needsBootstrap
 
 	// Step 2b: the bootstrap cluster's own stack (a Tinkerbell on host
-	// networking), uninstalled again before management moves away. A resume
-	// after the handover removed it must not bring it back: the workload's
+	// networking), installed here or started by the node itself, and stopped
+	// again before management moves away. A resume after the handover
+	// stopped it must neither bring it back nor wait for it: the workload's
 	// Tinkerbell already answers DHCP.
 	if needsBootstrap && !cp.Done(StepBootstrapAddonsRemoved) {
 		if err := m.installAddons(ctx, mgmtCluster, opts.BootstrapAddons); err != nil {
 			return fail(fmt.Errorf("installing bootstrap addons: %w", err))
+		}
+		if len(opts.BootstrapWorkloads) > 0 {
+			m.logger.Printf("Waiting for the workloads %s starts itself", mgmtCluster.Name)
+			if err := m.nodeStack.WaitReady(
+				ctx,
+				mgmtCluster,
+				opts.BootstrapWorkloads,
+				waitOpts,
+			); err != nil {
+				return fail(fmt.Errorf("waiting for the bootstrap node's workloads: %w", err))
+			}
 		}
 	}
 	advance(PhaseInitialized)
@@ -1150,16 +1170,32 @@ func (m *Manager) handOver(
 		return fmt.Errorf("waiting for provisioning to go idle before the move: %w", err)
 	}
 	advance(PhasePaused)
-	if !opts.BootstrapAddons.Empty() && !cp.Done(StepBootstrapAddonsRemoved) {
-		m.logger.Printf("Uninstalling the bootstrap addons from %s", bootstrap.Name)
-		if m.addons == nil {
-			return fmt.Errorf(
-				"uninstalling addons on %s: no addon installer configured",
-				bootstrap.Name,
-			)
+	stack := !opts.BootstrapAddons.Empty() || len(opts.BootstrapWorkloads) > 0
+	if stack && !cp.Done(StepBootstrapAddonsRemoved) {
+		if !opts.BootstrapAddons.Empty() {
+			m.logger.Printf("Uninstalling the bootstrap addons from %s", bootstrap.Name)
+			if m.addons == nil {
+				return fmt.Errorf(
+					"uninstalling addons on %s: no addon installer configured",
+					bootstrap.Name,
+				)
+			}
+			if err := m.addons.Uninstall(ctx, bootstrap, opts.BootstrapAddons); err != nil {
+				return fmt.Errorf("uninstalling the bootstrap addons: %w", err)
+			}
 		}
-		if err := m.addons.Uninstall(ctx, bootstrap, opts.BootstrapAddons); err != nil {
-			return fmt.Errorf("uninstalling the bootstrap addons: %w", err)
+		// What the node started itself is stopped, not uninstalled: its
+		// pods go, so its Tinkerbell stops answering DHCP.
+		if len(opts.BootstrapWorkloads) > 0 {
+			m.logger.Printf("Stopping the workloads %s started itself", bootstrap.Name)
+			if err := m.nodeStack.Stop(
+				ctx,
+				bootstrap,
+				opts.BootstrapWorkloads,
+				waitOpts,
+			); err != nil {
+				return fmt.Errorf("stopping the bootstrap node's workloads: %w", err)
+			}
 		}
 		cp.Mark(StepBootstrapAddonsRemoved)
 	}

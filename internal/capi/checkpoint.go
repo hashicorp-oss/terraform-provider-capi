@@ -16,9 +16,10 @@ type Step string
 
 const (
 	// StepBootstrapAddonsRemoved: the bootstrap cluster's own provisioning
-	// stack (its Tinkerbell) was uninstalled in the handover. Installing it
-	// again on a resume would put a second DHCP responder next to the
-	// workload cluster's.
+	// stack (its Tinkerbell) was uninstalled, or for what the node started
+	// itself stopped, in the handover. Installing or waiting for it again on
+	// a resume would put a second DHCP responder next to the workload
+	// cluster's, or wait for a stack that is meant to be down.
 	StepBootstrapAddonsRemoved Step = "bootstrap_addons_removed"
 
 	// StepMoved: clusterctl move finished, so the cluster's CAPI objects live

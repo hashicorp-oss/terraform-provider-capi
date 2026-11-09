@@ -329,6 +329,7 @@ Required:
 Optional:
 
 - `address` (String) Address the live node takes (SSH and the Kubernetes API). Defaults to the bootstrap machine's `network.ip_address`.
+- `workloads` (Attributes List) Workloads the node starts itself: the releases its cloud-config installs as k3s `HelmChart` manifests (its Tinkerbell on host networking, a load balancer for its address). Each entry names a namespace and a label selector, `app.kubernetes.io/instance=<release>` for a Helm chart. The provider waits until every entry matches at least one ready Deployment, StatefulSet or DaemonSet before it applies the cluster objects, and in the handover, where it uninstalls `addons`, stops them: Deployments and StatefulSets are scaled to zero and DaemonSets given a node selector no node carries, then it waits until no pod matches. k3s runs Helm again only when a `HelmChart` changes, so nothing restarts them before the node is powered off. Use it for a stack the node brings up without the provider; `addons` for one the provider installs. (see [below for nested schema](#nestedatt--management--bootstrap--kairos--workloads))
 
 <a id="nestedatt--management--bootstrap--kairos--ssh"></a>
 ### Nested Schema for `management.bootstrap.kairos.ssh`
@@ -342,6 +343,15 @@ Optional:
 - `host_key` (String) The node's SSH host public key in `authorized_keys` format, when the ISO embeds one; any other host key is then refused. A live image that runs from RAM generates a new host key at every boot, so by default none is checked.
 - `port` (Number) SSH port.
 - `user` (String) Login the cloud-config authorizes.
+
+
+<a id="nestedatt--management--bootstrap--kairos--workloads"></a>
+### Nested Schema for `management.bootstrap.kairos.workloads`
+
+Required:
+
+- `namespace` (String) Namespace of the workloads.
+- `selector` (String) Label selector of the workloads and their pods, e.g. `app.kubernetes.io/instance=tinkerbell`.
 
 
 
@@ -957,6 +967,7 @@ Optional:
 Optional:
 
 - `management` (List of String) Objects that live on the management cluster (Hardware, rufio Machines and their BMC Secrets, IP pools, HelmChartProxies, ClusterResourceSets, any CR), as YAML or JSON documents (several per element allowed). Applied before the cluster objects, carried to the cluster itself by a self-managed pivot, and owned for the cluster's life: an edited object is re-applied, a removed one deleted from whichever cluster manages this one, and on an existing management cluster all of them are deleted after the cluster on destroy.
+- `secrets` (List of String, Sensitive) Documents for the management cluster whose content is sensitive (BMC credentials, an IPAM provider's API key), handled exactly like `management` and applied ahead of it, so an object that reads a Secret finds it. Kept out of plans. On a self-managed cluster this is how credentials reach the bootstrap cluster, which no other resource can write to before the pivot.
 
 
 <a id="nestedatt--network"></a>

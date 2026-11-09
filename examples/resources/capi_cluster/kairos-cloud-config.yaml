@@ -40,13 +40,15 @@
 # waits for SSH, and you power the node off after the pivot.
 #
 # management.bootstrap.addons installs the live node's Tinkerbell after k3s is
-# up. The node can also bring it up itself: write a k3s HelmChart manifest to
-# /var/lib/rancher/k3s/server/manifests/ from a stages.boot write_files entry
-# and leave management.bootstrap.addons empty. The provider then only waits for
-# the node to be Ready; it cannot uninstall a release it did not install, so a
-# self-installed stack must be stopped by the node (a k3s HelmChart is removed
-# by deleting its manifest) before the pivot, which the provider cannot do for
-# you. Prefer management.bootstrap.addons.
+# up. The node can also bring it up itself: write k3s HelmChart manifests to
+# /var/lib/rancher/k3s/server/manifests/ from a stages.boot files entry, leave
+# management.bootstrap.addons empty, and name the releases in
+# management.bootstrap.kairos.workloads (namespace and
+# app.kubernetes.io/instance=<release>). The provider waits for them before
+# the cluster objects and scales them to zero in the handover, so the node
+# stops answering DHCP before the cluster's own Tinkerbell takes over.
+# examples/talos-tinkerbell-cluster renders such a cloud-config (MetalLB and
+# Tinkerbell on host networking) as its bootstrap_cloud_config output.
 hostname: nuc
 
 users:

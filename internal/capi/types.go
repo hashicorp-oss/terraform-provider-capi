@@ -290,6 +290,12 @@ type CreateClusterOptions struct {
 	// are CAAPH HelmChartProxy objects, not this set.
 	BootstrapAddons AddonSet
 
+	// BootstrapWorkloads are workloads the bootstrap node starts itself (a
+	// Kairos node's cloud-config k3s HelmCharts): waited for after the
+	// bootstrap addons, and stopped in the handover (scaled to zero, or for
+	// a DaemonSet unscheduled) where BootstrapAddons are uninstalled.
+	BootstrapWorkloads []WorkloadSelector
+
 	// UpgradeProviders are configured providers whose settings changed since
 	// the last apply: they are upgraded (or re-rendered at the same version)
 	// in place with clusterctl upgrade apply, right after init. Ignored with
