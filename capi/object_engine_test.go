@@ -12,6 +12,7 @@ import (
 	"github.com/hashicorp/terraform-plugin-framework/attr"
 	"github.com/hashicorp/terraform-plugin-framework/types"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	k8sschema "k8s.io/apimachinery/pkg/runtime/schema"
 )
 
 func TestGoFromAttrAndBack(t *testing.T) {
@@ -182,5 +183,36 @@ func TestManifestYAMLAndNewObject(t *testing.T) {
 	m, _, _ := unstructured.NestedMap(status.Object, "status")
 	if d, diags := dynamicFromMap(m); diags.HasError() || d.IsNull() {
 		t.Errorf("status dynamic = %v %v", d, diags)
+	}
+}
+
+// An imported object binds to the live one without copying it: controllers
+// write fields (Hardware's instance.userdata carries Talos machine secrets)
+// that must not land in state or in a plan.
+func TestImportedObjectModel_CopiesNoLiveContent(t *testing.T) {
+	live := &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": "tinkerbell.org/v1alpha2",
+		"kind":       "Hardware",
+		"metadata":   map[string]any{"name": "nuc", "namespace": "tinkerbell", "uid": "u-1"},
+		"spec": map[string]any{
+			"instance": map[string]any{"userdata": "machine:\n  ca: SECRET\n"},
+		},
+		"status": map[string]any{"state": "Provisioned"},
+	}}
+	data := importedObjectModel(
+		types.ObjectNull(clusterRefAttrTypes()),
+		"Hardware",
+		k8sschema.GroupVersionKind{Group: "tinkerbell.org", Version: "v1alpha2", Kind: "Hardware"},
+		live,
+	)
+	if !data.Spec.IsNull() || !data.Manifest.IsNull() {
+		t.Errorf(
+			"spec %v manifest %v: the live content must not be copied",
+			data.Spec,
+			data.Manifest,
+		)
+	}
+	if data.UID.ValueString() != "u-1" || data.ID.ValueString() != "Hardware:tinkerbell/nuc" {
+		t.Errorf("uid %v id %v", data.UID, data.ID)
 	}
 }

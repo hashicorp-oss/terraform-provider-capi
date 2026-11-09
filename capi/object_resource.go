@@ -94,7 +94,7 @@ func (r *objectResource) Schema(
 	cluster.PlanModifiers = nil
 	resp.Schema = schema.Schema{
 		Version:             1,
-		MarkdownDescription: "One object of an installed provider on the management cluster, server-side applied under this provider's field manager: the generic form of the typed object resources, for kinds they do not cover. `api_version` and `kind` name the object (take them from `data.capi_provider_components`); or give `kind` with `provider_type` and `provider_name` and the version is resolved from the installed CRDs at apply. Read compares every field `spec` sets against the live object; fields a controller owns never show as drift. Import with `kind:namespace/name[@<context>]`.",
+		MarkdownDescription: "One object of an installed provider on the management cluster, server-side applied under this provider's field manager: the generic form of the typed object resources, for kinds they do not cover. `api_version` and `kind` name the object (take them from `data.capi_provider_components`); or give `kind` with `provider_type` and `provider_name` and the version is resolved from the installed CRDs at apply. Read compares every field `spec` sets against the live object; fields a controller owns never show as drift. Import with `kind:namespace/name[@<context>]`: the import binds the live object without copying its content, so the first plan after it applies the configured `spec`, `labels` and `annotations` in place.",
 		Attributes: map[string]schema.Attribute{
 			"cluster": cluster,
 			"id": schema.StringAttribute{
@@ -527,36 +527,13 @@ func (r *objectResource) ImportState(
 		resp.Diagnostics.AddError("Reading object", err.Error())
 		return
 	}
-	spec, _, _ := unstructured.NestedMap(live.Object, "spec")
-	specVal, d := dynamicFromMap(spec)
-	resp.Diagnostics.Append(d...)
 	clusterName := types.StringNull()
 	if n := live.GetLabels()[clusterNameLabel]; n != "" {
 		clusterName = types.StringValue(n)
 	}
 	ref, d := buildClusterRef(ctx, clusterName, namespace, conn)
 	resp.Diagnostics.Append(d...)
-	data := objectResourceModel{
-		Cluster:  ref,
-		Timeouts: timeoutsNullValue(),
-		ID: types.StringValue(
-			fmt.Sprintf("%s:%s/%s", kind, namespace, name),
-		),
-		APIVersion: types.StringValue(gvk.GroupVersion().String()),
-		Kind: types.StringValue(
-			kind,
-		),
-		ProviderType:   types.StringNull(),
-		ProviderName:   types.StringNull(),
-		Name:           types.StringValue(name),
-		Namespace:      types.StringValue(namespace),
-		Labels:         types.MapNull(types.StringType),
-		Annotations:    types.MapNull(types.StringType),
-		Spec:           specVal,
-		ForceConflicts: types.BoolValue(false),
-		Wait:           types.ObjectNull(objectWaitAttrTypes()),
-		Manifest:       types.StringValue(manifestYAML(live)),
-	}
+	data := importedObjectModel(ref, kind, gvk, live)
 	resp.Diagnostics.Append(r.readInto(&data, live)...)
 	resp.Diagnostics.Append(resp.State.Set(ctx, &data)...)
 	resp.Diagnostics.Append(
@@ -566,4 +543,39 @@ func (r *objectResource) ImportState(
 // UpgradeState turns a version-0 `cluster` name into a cluster reference.
 func (r *objectResource) UpgradeState(context.Context) map[int64]resource.StateUpgrader {
 	return clusterRefUpgraders()
+}
+
+// importedObjectModel is the state an import writes: the live object's
+// identity, and none of its content. The spec, labels and annotations are
+// the configuration's to state (the first plan adopts them, and Read then
+// compares only what the configuration sets); copying the live spec or the
+// whole object would put controller-written fields, secrets included, into
+// state and into the plan.
+func importedObjectModel(
+	ref types.Object,
+	kind string,
+	gvk k8sschema.GroupVersionKind,
+	live *unstructured.Unstructured,
+) objectResourceModel {
+	return objectResourceModel{
+		Cluster:  ref,
+		Timeouts: timeoutsNullValue(),
+		ID: types.StringValue(
+			fmt.Sprintf("%s:%s/%s", kind, live.GetNamespace(), live.GetName()),
+		),
+		APIVersion:     types.StringValue(gvk.GroupVersion().String()),
+		Kind:           types.StringValue(kind),
+		ProviderType:   types.StringNull(),
+		ProviderName:   types.StringNull(),
+		Name:           types.StringValue(live.GetName()),
+		Namespace:      types.StringValue(live.GetNamespace()),
+		Labels:         types.MapNull(types.StringType),
+		Annotations:    types.MapNull(types.StringType),
+		Spec:           types.DynamicNull(),
+		ForceConflicts: types.BoolValue(false),
+		Wait:           types.ObjectNull(objectWaitAttrTypes()),
+		Manifest:       types.StringNull(),
+		UID:            types.StringValue(string(live.GetUID())),
+		Status:         types.DynamicNull(),
+	}
 }
