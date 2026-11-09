@@ -4,11 +4,13 @@
 #
 #   1. The BMC of var.bootstrap.machine boots the Kairos live ISO from virtual
 #      media. The ISO embeds bootstrap_cloud_config (output below): k3s, and as
-#      k3s HelmChart manifests MetalLB and Tinkerbell on host networking.
-#      MetalLB announces tinkerbell_ip from the node, so the node's Tinkerbell
-#      answers on the address the install Task and the iPXE script name.
+#      a k3s HelmChart manifest Tinkerbell on host networking. The node also
+#      holds tinkerbell_ip as a second address, so its Tinkerbell answers on
+#      the address the install Task and the iPXE script name, with no load
+#      balancer between: tootles sees each machine's own address, which is how
+#      it finds the machine's user data.
 #   2. The provider waits for SSH and k3s, runs clusterctl init with the
-#      providers below, and waits for the node's MetalLB and Tinkerbell.
+#      providers below, and waits for the node's Tinkerbell.
 #   3. The management manifests go on: the IPAM instance and pool, the install
 #      Task, Cilium, the seed control plane's Hardware with its BMC Secret, and
 #      the cluster's own Tinkerbell. Then the cluster objects.
@@ -16,10 +18,12 @@
 #      control plane, which matches the control-plane hardwareAffinity. The
 #      other control planes wait for Hardware the node never sees.
 #   5. Once that control plane is initialized the Cluster is paused, in-flight
-#      workflows finish, and the node's MetalLB and Tinkerbell are scaled to
-#      zero (kairos.workloads): nothing on the node answers DHCP or claims
-#      tinkerbell_ip any more. CAAPH brings up Cilium and the cluster's own
-#      Tinkerbell, and the provider waits for them.
+#      workflows finish, and the node's Tinkerbell is scaled to zero
+#      (kairos.workloads): nothing on the node answers DHCP any more. CAAPH
+#      brings up Cilium and the cluster's own Tinkerbell, and the provider waits
+#      for them. tinkerbell_ip stays on the node until it is powered off, but
+#      no machine boots in between: the Cluster is paused, and the other
+#      Hardware only exists once the create has returned.
 #   6. clusterctl init on the cluster, clusterctl move, the management
 #      manifests again on the cluster, then the node's media is ejected and the
 #      node powered off.
@@ -40,18 +44,23 @@ variable "bootstrap" {
     provisions. `iso` is the AuroraBoot image built from the
     bootstrap_cloud_config output, served over http(s) for virtual media.
     `address` is the static address the live node answers on: reserve it for
-    the machine's MAC in DHCP. `ssh.authorized_key` goes into the cloud-config;
-    `ssh.private_key` is how the provider logs in. `boot` is passed to
-    management.bootstrap.boot (`method = "manual"` boots the ISO by hand).
+    the machine's MAC in DHCP. `ssh` is the login: the public key goes into the
+    cloud-config, the private key is how the provider logs in. Give each as
+    content (`private_key`, `authorized_key`) or as a file path
+    (`private_key_file`, `authorized_key_file`; a .tfvars file cannot call
+    file()). `boot` is passed to management.bootstrap.boot (`method =
+    "manual"` boots the ISO by hand).
   EOT
   type = object({
     machine = string
     iso     = string
     address = string
     ssh = object({
-      user           = optional(string, "kairos")
-      private_key    = string
-      authorized_key = string
+      user                = optional(string, "kairos")
+      private_key         = optional(string)
+      private_key_file    = optional(string)
+      authorized_key      = optional(string)
+      authorized_key_file = optional(string)
     })
     boot = optional(object({
       method   = optional(string, "virtual_media")
@@ -59,7 +68,6 @@ variable "bootstrap" {
       timeout  = optional(string, "15m")
       attempts = optional(number, 3)
     }), {})
-    metallb_version = optional(string, "0.15.2")
   })
   default = null
 }
@@ -73,6 +81,17 @@ locals {
   seed_node = local.pivot ? var.control_plane_nodes[0].name : null
 
   bootstrap_node_spec = local.pivot ? try(local.nodes[var.bootstrap.machine], null) : null
+
+  # The SSH keys, given as content or read from a file; null when neither
+  # resolves (a precondition in cluster.tf says which).
+  bootstrap_private_key = !local.pivot ? null : try(
+    var.bootstrap.ssh.private_key != null ? var.bootstrap.ssh.private_key : file(pathexpand(var.bootstrap.ssh.private_key_file)),
+    null,
+  )
+  bootstrap_authorized_key = !local.pivot ? null : try(
+    trimspace(var.bootstrap.ssh.authorized_key != null ? var.bootstrap.ssh.authorized_key : file(pathexpand(var.bootstrap.ssh.authorized_key_file))),
+    null,
+  )
 }
 
 # The CAPI providers, installed on the node and again on the cluster before
@@ -140,11 +159,10 @@ locals {
     kairos = {
       iso     = var.bootstrap.iso
       address = var.bootstrap.address
-      ssh     = { user = var.bootstrap.ssh.user, private_key = var.bootstrap.ssh.private_key }
+      ssh     = { user = var.bootstrap.ssh.user, private_key = local.bootstrap_private_key }
       # What the cloud-config starts: waited for before the cluster objects,
       # scaled to zero in the handover.
       workloads = [
-        { namespace = "metallb-system", selector = "app.kubernetes.io/instance=metallb" },
         { namespace = "tinkerbell", selector = "app.kubernetes.io/instance=tinkerbell" },
       ]
     }
@@ -220,17 +238,23 @@ locals {
     init = { enabled = false }
   }
 
-  # On the Kairos node: MetalLB announces tinkerbell_ip (k3s's own service
-  # load balancer is disabled), and the requests arrive from k3s's pod and
-  # service ranges.
+  # On the Kairos node: requests reach the host-network pod directly, on the
+  # node's address or on tinkerbell_ip, which the node holds (the cloud-config
+  # below). Tinkerbell binds every address. Its Service stays a ClusterIP:
+  # a LoadBalancer would have k3s's service load balancer claim the same host
+  # ports.
   tinkerbell_node_values = {
     trustedProxies = join(",", concat(["10.42.0.0/16", "10.43.0.0/16"], var.node_networks))
-    service = {
-      annotations           = { "metallb.io/loadBalancerIPs" = var.tinkerbell_ip }
-      externalTrafficPolicy = "Cluster"
-    }
-    optional   = { kubevip = { enabled = false } }
-    deployment = local.tinkerbell_deployment
+    service        = { type = "ClusterIP" }
+    optional       = { kubevip = { enabled = false } }
+    deployment = merge(local.tinkerbell_deployment, {
+      envs = merge(local.tinkerbell_deployment.envs, {
+        globals = merge(local.tinkerbell_deployment.envs.globals, {
+          publicIpv4 = var.tinkerbell_ip
+          bindAddr   = "0.0.0.0"
+        })
+      })
+    })
   }
 
   # On the cluster, through CAAPH: Cilium's LB-IPAM takes tinkerbell_ip, and
@@ -306,36 +330,10 @@ locals {
 
 # The live node's cloud-config. k3s auto-deploys every manifest in its
 # manifests directory, HelmCharts included; the files are written at boot,
-# in RAM like the rest of the live system.
+# in RAM like the rest of the live system. Once the network is up the node
+# takes tinkerbell_ip as a /32 on its default-route interface.
 locals {
   bootstrap_k3s_manifests = local.pivot ? {
-    "metallb.yaml" = yamlencode({
-      apiVersion = "helm.cattle.io/v1"
-      kind       = "HelmChart"
-      metadata   = { name = "metallb", namespace = "kube-system" }
-      spec = {
-        repo            = "https://metallb.github.io/metallb"
-        chart           = "metallb"
-        version         = var.bootstrap.metallb_version
-        targetNamespace = "metallb-system"
-        createNamespace = true
-      }
-    })
-    # Applied by k3s until MetalLB's CRDs exist.
-    "metallb-pool.yaml" = join("---\n", [
-      yamlencode({
-        apiVersion = "metallb.io/v1beta1"
-        kind       = "IPAddressPool"
-        metadata   = { name = "tinkerbell", namespace = "metallb-system" }
-        spec       = { addresses = ["${var.tinkerbell_ip}/32"] }
-      }),
-      yamlencode({
-        apiVersion = "metallb.io/v1beta1"
-        kind       = "L2Advertisement"
-        metadata   = { name = "tinkerbell", namespace = "metallb-system" }
-        spec       = { ipAddressPools = ["tinkerbell"] }
-      }),
-    ])
     "tinkerbell.yaml" = yamlencode({
       apiVersion = "helm.cattle.io/v1"
       kind       = "HelmChart"
@@ -355,7 +353,7 @@ locals {
     users = [{
       name                = var.bootstrap.ssh.user
       groups              = ["admin"] # passwordless sudo: the provider falls back to `sudo -n cat` for the kubeconfig
-      ssh_authorized_keys = [var.bootstrap.ssh.authorized_key]
+      ssh_authorized_keys = [local.bootstrap_authorized_key]
     }]
     k3s = {
       enabled = true
@@ -363,12 +361,15 @@ locals {
         "--tls-san=${var.bootstrap.address}", # the provider rewrites the kubeconfig server to it
         "--write-kubeconfig-mode=644",        # lets the SSH user read /etc/rancher/k3s/k3s.yaml
         "--disable=traefik",
-        "--disable=servicelb", # MetalLB announces tinkerbell_ip instead
       ]
     }
     stages = {
+      network = [{
+        name     = "tinkerbell_ip on the default-route interface"
+        commands = ["ip addr replace ${var.tinkerbell_ip}/32 dev \"$(ip -4 route show default | awk '{print $5; exit}')\""]
+      }]
       boot = [{
-        name = "The bootstrap stack: MetalLB and Tinkerbell"
+        name = "The bootstrap stack: Tinkerbell"
         files = [for name, content in local.bootstrap_k3s_manifests : {
           path        = "/var/lib/rancher/k3s/server/manifests/${name}"
           permissions = 384 # 0600

@@ -91,7 +91,11 @@ resource "capi_cluster" "this" {
     }
     precondition {
       condition     = !local.pivot || try(var.bootstrap.address != var.tinkerbell_ip, true)
-      error_message = "bootstrap.address and tinkerbell_ip must differ: MetalLB announces tinkerbell_ip from the Kairos node next to its own address."
+      error_message = "bootstrap.address and tinkerbell_ip must differ: the Kairos node holds tinkerbell_ip next to its own address."
+    }
+    precondition {
+      condition     = !local.pivot || (local.bootstrap_private_key != null && local.bootstrap_authorized_key != null)
+      error_message = "bootstrap.ssh needs the private key (private_key, or a readable private_key_file) and the public key (authorized_key, or a readable authorized_key_file)."
     }
     precondition {
       condition = alltrue([

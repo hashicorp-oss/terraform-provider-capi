@@ -47,8 +47,9 @@
 # app.kubernetes.io/instance=<release>). The provider waits for them before
 # the cluster objects and scales them to zero in the handover, so the node
 # stops answering DHCP before the cluster's own Tinkerbell takes over.
-# examples/talos-tinkerbell-cluster renders such a cloud-config (MetalLB and
-# Tinkerbell on host networking) as its bootstrap_cloud_config output.
+# examples/talos-tinkerbell-cluster renders such a cloud-config (Tinkerbell on
+# host networking, the node holding the Tinkerbell address itself) as its
+# bootstrap_cloud_config output.
 hostname: nuc
 
 users:

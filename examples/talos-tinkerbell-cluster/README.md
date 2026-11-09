@@ -278,8 +278,8 @@ bootstrap = {
   iso     = "http://files.lab.internal/kairos-bootstrap.iso"
   address = "10.1.40.50" # reserve it for the machine's MAC in DHCP
   ssh = {
-    private_key    = file("~/.ssh/kairos-bootstrap")
-    authorized_key = file("~/.ssh/kairos-bootstrap.pub")
+    private_key_file    = "~/.ssh/kairos-bootstrap" # or private_key = <content>
+    authorized_key_file = "~/.ssh/kairos-bootstrap.pub"
   }
   # boot = { method = "virtual_media", device = "cdrom", timeout = "15m", attempts = 3 }
 }
@@ -288,19 +288,19 @@ bootstrap = {
 The sequence:
 
 1. **The node.** Its cloud-config (the `bootstrap_cloud_config` output) starts
-   k3s with Traefik and k3s's service load balancer off. It writes three k3s
-   auto-deploy manifests:
-   - MetalLB, as a `HelmChart`;
-   - an L2 pool holding `tinkerbell_ip` alone;
-   - Tinkerbell on host networking, as a `HelmChart`, from the chart and
-     values talos runs.
+   k3s with Traefik off. It writes Tinkerbell on host networking as a k3s
+   auto-deploy `HelmChart`, from the chart and values talos runs. Once the
+   network is up, the node takes `tinkerbell_ip` as a /32 on its
+   default-route interface, and Tinkerbell binds every address.
 
-   MetalLB announces `tinkerbell_ip` from the node. The install Task's
-   `talos.config` URL, the iPXE script and smee's TFTP host all name that
-   address, so a machine reaches the same address before and after the pivot.
+   The install Task's `talos.config` URL, the iPXE script and smee's TFTP host
+   all name `tinkerbell_ip`, so a machine reaches the same address before and
+   after the pivot. Requests reach the host-network pod directly, with no load
+   balancer in the way, so tootles sees each machine's own address, which is
+   how it finds that machine's user data.
 2. **Providers.** `clusterctl init` installs the releases talos runs: CAPI
    v1.14.4, CAPT v0.10.1, CABPT v0.10.3, CACPPT v0.11.1, UniFi IPAM v0.5.2 and
-   CAAPH v0.6.4. The provider then waits for the node's MetalLB and Tinkerbell
+   CAAPH v0.6.4. The provider then waits for the node's Tinkerbell
    (`management.bootstrap.kairos.workloads`).
 3. **One machine.** The management manifests go on next:
    - the IPAM instance and pool, the install Task and Cilium;
@@ -313,11 +313,14 @@ The sequence:
    Hardware, so it installs only the first control plane. The other control
    planes wait.
 4. **Handover.** Once that control plane is initialized, the Cluster is paused
-   and in-flight workflows finish. The node's MetalLB and Tinkerbell are then
-   scaled to zero: Deployments to no replicas, MetalLB's speaker DaemonSet
-   onto no node. Nothing on the node answers DHCP or claims `tinkerbell_ip`
-   any more. CAAPH brings up Cilium and the cluster's Tinkerbell, which takes
-   `tinkerbell_ip` through Cilium's LB-IPAM, and the provider waits for both.
+   and in-flight workflows finish. The node's Tinkerbell is then scaled to
+   zero, so nothing on the node answers DHCP any more. CAAPH brings up Cilium
+   and the cluster's Tinkerbell, which takes `tinkerbell_ip` through Cilium's
+   LB-IPAM, and the provider waits for both.
+
+   The node keeps `tinkerbell_ip` until it is powered off. Nothing boots
+   against that address in between: the Cluster is paused, and the other
+   Hardware only exists once the create returns.
 5. **Pivot.** `clusterctl init` on the cluster, `clusterctl move`, the
    management manifests applied again on the cluster.
 6. **Teardown.** The node's media is ejected and the node powered off.

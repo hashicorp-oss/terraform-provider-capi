@@ -638,8 +638,9 @@ run "rejects_shared_asns" {
 }
 
 # Pivot mode: the cluster is stood up through a Kairos node booted from
-# virtual media, whose cloud-config runs MetalLB and Tinkerbell as k3s
-# HelmCharts. The node's Tinkerbell installs only the first control plane.
+# virtual media, whose cloud-config runs Tinkerbell as a k3s HelmChart on host
+# networking and gives the node tinkerbell_ip. The node's Tinkerbell installs
+# only the first control plane.
 run "pivot_stands_up_through_a_kairos_node" {
   command = plan
 
@@ -667,8 +668,8 @@ run "pivot_stands_up_through_a_kairos_node" {
   }
 
   assert {
-    condition     = [for w in capi_cluster.this.management.bootstrap.kairos.workloads : "${w.namespace}/${w.selector}"] == ["metallb-system/app.kubernetes.io/instance=metallb", "tinkerbell/app.kubernetes.io/instance=tinkerbell"]
-    error_message = "the node's MetalLB and Tinkerbell are the workloads waited for and scaled to zero in the handover"
+    condition     = [for w in capi_cluster.this.management.bootstrap.kairos.workloads : "${w.namespace}/${w.selector}"] == ["tinkerbell/app.kubernetes.io/instance=tinkerbell"]
+    error_message = "the node's Tinkerbell is the workload waited for and scaled to zero in the handover"
   }
 
   assert {
@@ -707,8 +708,13 @@ run "pivot_stands_up_through_a_kairos_node" {
   }
 
   assert {
-    condition     = contains(yamldecode(trimprefix(output.bootstrap_cloud_config, "#cloud-config\n")).k3s.args, "--disable=servicelb")
-    error_message = "MetalLB replaces k3s's service load balancer on the node"
+    condition     = strcontains(yamldecode(trimprefix(output.bootstrap_cloud_config, "#cloud-config\n")).stages.network[0].commands[0], "ip addr replace 10.1.1.111/32 dev")
+    error_message = "the node holds tinkerbell_ip itself, so its host-network Tinkerbell answers on it with no load balancer in between"
+  }
+
+  assert {
+    condition     = [for f in yamldecode(trimprefix(output.bootstrap_cloud_config, "#cloud-config\n")).stages.boot[0].files : basename(f.path)] == ["tinkerbell.yaml"]
+    error_message = "Tinkerbell is the only stack the node starts"
   }
 
   assert {
@@ -723,8 +729,14 @@ run "pivot_stands_up_through_a_kairos_node" {
     condition = yamldecode(yamldecode([
       for f in yamldecode(trimprefix(output.bootstrap_cloud_config, "#cloud-config\n")).stages.boot[0].files : f.content
       if endswith(f.path, "/tinkerbell.yaml")
-    ][0]).spec.valuesContent).deployment.hostNetwork == true
-    error_message = "the node's Tinkerbell runs on host networking"
+      ][0]).spec.valuesContent).deployment.hostNetwork == true && yamldecode(yamldecode([
+      for f in yamldecode(trimprefix(output.bootstrap_cloud_config, "#cloud-config\n")).stages.boot[0].files : f.content
+      if endswith(f.path, "/tinkerbell.yaml")
+      ][0]).spec.valuesContent).service.type == "ClusterIP" && yamldecode(yamldecode([
+      for f in yamldecode(trimprefix(output.bootstrap_cloud_config, "#cloud-config\n")).stages.boot[0].files : f.content
+      if endswith(f.path, "/tinkerbell.yaml")
+    ][0]).spec.valuesContent).deployment.envs.globals.bindAddr == "0.0.0.0"
+    error_message = "the node's Tinkerbell runs on host networking, bound to every address, behind a ClusterIP Service"
   }
 }
 
