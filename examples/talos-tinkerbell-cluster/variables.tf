@@ -1,8 +1,8 @@
 variable "actions" {
-  description = "Registry and tag of the tinkerbell-community actions (taloscmdline, talosmeta) the staged install workflow runs after image2disk. The tag is a commit SHA so the rendered workflow is reproducible."
+  description = "Registry and tag of the sidero-community actions (taloscmdline, talosmeta) the install Task runs after image2disk. The SHA is pinned so the rendered Task is reproducible."
   type = object({
-    repository = optional(string, "ghcr.io/tinkerbell-community/actions")
-    tag        = optional(string, "5e3a4da0e403460d628ade7088536535c0a9e1e6")
+    repository = optional(string, "ghcr.io/sidero-community/actions")
+    tag        = optional(string, "5d5b43055654656b0b55efa19e0df2e299bbbce9")
   })
   default  = {}
   nullable = false
@@ -21,9 +21,8 @@ variable "namespace" {
 }
 
 # Same shape as modules/cluster in cluster-bootstrap, so callers pass the same
-# values. Object type constraints drop undeclared attributes, so a caller's
-# operating_systems lookup, ipxe_binary and bmc.provider_options are accepted and
-# ignored: capi_hardware has no equivalent yet (README.md, "Gaps").
+# values. interfaces[*].ipxe_binary is accepted and unused: the network seed it
+# belongs to is not rendered (README.md, "Gaps").
 variable "control_plane_nodes" {
   description = "Control-plane machines. The first one already runs the cluster (it was stood up outside CAPI) and is adopted rather than imaged."
   type = list(object({
@@ -31,15 +30,30 @@ variable "control_plane_nodes" {
     machine_type = string
     arch         = string
     interfaces = list(object({
-      mac = string
-      ip  = optional(string)
+      mac         = string
+      ip          = optional(string)
+      ipxe_binary = optional(string)
     }))
     disks = list(object({
       device = string
     }))
     bmc = object({
-      host = string
-      port = number
+      host         = string
+      port         = number
+      insecure_tls = optional(bool, false)
+      boot_mode    = optional(string, "UEFI")
+      # Merged over the default Redfish-over-gofish options (hardware.tf).
+      provider_options = optional(object({
+        preferredOrder = optional(list(string))
+        intelAMT = optional(object({
+          port       = number
+          hostScheme = optional(string, "http")
+        }))
+        rpc = optional(object({
+          consumerURL = string
+          request     = object({ staticHeaders = map(list(string)) })
+        }))
+      }))
       auth = optional(object({
         username = string
         password = string
@@ -57,15 +71,30 @@ variable "worker_nodes" {
     machine_type = string
     arch         = string
     interfaces = list(object({
-      mac = string
-      ip  = optional(string)
+      mac         = string
+      ip          = optional(string)
+      ipxe_binary = optional(string)
     }))
     disks = list(object({
       device = string
     }))
     bmc = object({
-      host = string
-      port = number
+      host         = string
+      port         = number
+      insecure_tls = optional(bool, false)
+      boot_mode    = optional(string, "UEFI")
+      # Merged over the default Redfish-over-gofish options (hardware.tf).
+      provider_options = optional(object({
+        preferredOrder = optional(list(string))
+        intelAMT = optional(object({
+          port       = number
+          hostScheme = optional(string, "http")
+        }))
+        rpc = optional(object({
+          consumerURL = string
+          request     = object({ staticHeaders = map(list(string)) })
+        }))
+      }))
       auth = optional(object({
         username = string
         password = string
@@ -240,7 +269,7 @@ variable "service_cidr" {
 }
 
 variable "tinkerbell_ip" {
-  description = "IP of the Tinkerbell stack; the install workflows point talos.config at tootles on it."
+  description = "IP of the Tinkerbell stack; the install Task points talos.config at tootles on it."
   type        = string
   nullable    = false
 }
@@ -298,8 +327,7 @@ variable "worker_deployments" {
     `image_factory` and `strategic_patches` are this group's own (YAML
     documents rendered by the caller). `replicas` defaults to the worker nodes
     of the variant; with `autoscaling.enabled` the cluster autoscaler owns the
-    count. `install_workflow` is `staged` (image2disk, taloscmdline,
-    talosmeta) or `talos2disk` (needed when the schematic adds extensions).
+    count. Every group installs with the same Task (templates/task-talos-install.yaml).
   EOT
   type = map(object({
     variant          = optional(string)
@@ -315,7 +343,6 @@ variable "worker_deployments" {
       bootloader = optional(string)
     })
     strategic_patches = optional(list(string), [])
-    install_workflow  = optional(string, "staged")
     autoscaling = optional(object({
       enabled  = optional(bool, false)
       min_size = optional(number, 1)
@@ -339,11 +366,6 @@ variable "worker_deployments" {
       d.image_factory.bootloader == null || contains(["auto", "dual-boot", "grub", "sd-boot"], d.image_factory.bootloader)
     ])
     error_message = "worker_deployments[*].image_factory.bootloader must be one of auto, dual-boot, grub or sd-boot."
-  }
-
-  validation {
-    condition     = alltrue([for d in values(var.worker_deployments) : contains(["staged", "talos2disk"], d.install_workflow)])
-    error_message = "worker_deployments[*].install_workflow must be staged or talos2disk."
   }
 }
 
@@ -371,4 +393,25 @@ variable "management" {
     config_context = optional(string)
   })
   default = { config_path = "~/.kube/config" }
+}
+
+variable "operating_systems" {
+  description = "Talos images per variant (cluster-bootstrap's data-lookup): written to each Hardware's tinkerbell.org/talos-schematic, -version and -arch annotations, which the install Task reads. Keyed by operating_system_lookup_key or arch."
+  type = map(object({
+    slug    = string
+    version = string
+  }))
+  nullable = false
+}
+
+variable "rollout_strategy" {
+  description = "How CAPI brings machines to changed templates, for the control plane and every node group: RollingUpdate (CABPT's in-place update extension absorbs config changes; a change it declines re-images) or OnDelete (no running machine is touched until it is deleted)."
+  type        = string
+  default     = "RollingUpdate"
+  nullable    = false
+
+  validation {
+    condition     = contains(["RollingUpdate", "OnDelete"], var.rollout_strategy)
+    error_message = "rollout_strategy must be RollingUpdate or OnDelete."
+  }
 }

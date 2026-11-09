@@ -30,15 +30,24 @@ resource "capi_cluster" "this" {
     spec         = local.control_plane_spec
   }
 
-  # The ClusterClass (class.tf), one worker class per group.
-  class = { workers = local.worker_classes }
+  # The ClusterClass (class.tf): its variables and patches, the machine
+  # lifecycle of the control plane, one worker class per group. The values go
+  # in as topology variables.
+  class = {
+    variables     = local.class_variables
+    patches       = local.class_patches
+    control_plane = { deletion = local.machine_deletion, health_check = local.control_plane_health_check }
+    workers       = local.worker_classes
+  }
+  variables = local.topology_variables
 
   # Management objects the cluster needs before its machines: the IPAM
-  # instance and pool every machine draws an address from (ipam.tf) and, with
-  # var.cilium, the CNI's HelmChartProxy (cilium.tf). Owned for the cluster's
-  # life: an edited object is re-applied, a removed one deleted.
+  # instance and pool every machine draws an address from (ipam.tf), the
+  # install Task every machine template runs (locals.tf) and, with var.cilium,
+  # the CNI's HelmChartProxy (cilium.tf). Owned for the cluster's life: an
+  # edited object is re-applied, a removed one deleted.
   manifests = {
-    management = [for o in [local.unifi_instance, local.ip_pool, local.cilium_proxy] : yamlencode(o) if o != null]
+    management = [for o in [local.unifi_instance, local.ip_pool, local.install_task, local.cilium_proxy] : yamlencode(o) if o != null]
   }
 
   # Bare-metal provisioning: imaging and the first boot take a while.
@@ -80,7 +89,15 @@ resource "capi_machine_deployment" "worker" {
 
   cluster = capi_cluster.this.ref
   name    = replace(each.key, "_", "-")
-  class   = { name = each.key }
+
+  # The group's schematic and patches, as overrides of the class variables.
+  class = {
+    name = each.key
+    variables = {
+      imageFactory           = each.value.image_factory
+      workerStrategicPatches = each.value.strategic_patches
+    }
+  }
 
   # The autoscaler owns the count when enabled: capi_machine_deployment writes
   # the min/max annotations and leaves replicas out.
@@ -88,7 +105,7 @@ resource "capi_machine_deployment" "worker" {
   autoscaling = each.value.autoscaling
 
   # One machine at a time: no spare boards to surge onto.
-  rollout = { strategy = "RollingUpdate", max_surge = 0, max_unavailable = 1 }
+  rollout = var.rollout_strategy == "RollingUpdate" ? { strategy = "RollingUpdate", max_surge = 0, max_unavailable = 1 } : { strategy = "OnDelete", max_surge = null, max_unavailable = null }
 
   timeouts = { create = "60m", update = "60m", delete = "60m" }
 }

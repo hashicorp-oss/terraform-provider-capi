@@ -1,48 +1,93 @@
-# One Tinkerbell Hardware per node, with its rufio Machine and BMC Secret
-# when the node has BMC credentials (modules/node in cluster-bootstrap).
+# One Tinkerbell v1alpha2 Hardware per node, with its BMC connection embedded
+# and the credentials in a <node>-auth Secret, as cluster-bootstrap's
+# modules/node renders them.
 #
-# Built from the cluster like every other resource: talos's boards exist
-# already. A cluster created from nothing needs its control-plane boards
-# before its first machine, so they belong in capi_cluster's inventory (or
-# manifests); capi_hardware is for the boards added afterwards.
+# The Hardware is a capi_object: capi_hardware renders the older v1alpha1
+# Hardware with a separate rufio Machine. Only the fields set here are
+# compared on read: CAPT's owner labels, the agent attributes and the instance
+# user data stay the controllers'. The network seed (networkInterfaces, written once at
+# create by cluster-bootstrap) is not rendered; a board new to this module
+# needs it from whoever enrols it.
 #
-# capi_hardware applies with server-side apply under its own field manager,
-# so the labels CAPT stamps on a claimed Hardware (ownerName, ownerNamespace)
-# are never fought over and a changed variant label is applied in place: no
-# separate kubernetes_labels resource is needed. Deleting claimed Hardware is
-# refused (set force to power the board off and delete anyway).
-resource "capi_hardware" "node" {
+# spec.arch is left out: Tinkerbell's controller drops it on its next write
+# (seen on talos 2026-11-09, gone 25 seconds after an apply set it), so it
+# would plan a change on every run. The install Task reads the architecture
+# from the tinkerbell.org/talos-arch annotation.
+locals {
+  # Redfish over gofish with basic auth by default (KVM-class BMCs degrade
+  # under bmclib's full provider gauntlet); a node's provider_options override
+  # these key by key.
+  hardware_bmc = {
+    for name, node in local.nodes : name => node.bmc == null ? null : merge(
+      {
+        host        = node.bmc.host
+        insecureTLS = node.bmc.insecure_tls
+        providerOptions = merge({
+          preferredOrder = ["gofish"]
+          redfish        = merge({ useBasicAuth = true }, node.bmc.port == null ? {} : { port = node.bmc.port })
+        }, try({ for k, v in node.bmc.provider_options : k => v if v != null }, {}))
+      },
+      node.bmc.port == null ? {} : { port = node.bmc.port },
+      node.bmc.auth == null ? {} : { credentialsRef = { name = "${name}-auth", namespace = var.namespace } },
+    )
+  }
+}
+
+resource "kubernetes_secret_v1" "bmc_auth" {
+  for_each = { for name, node in local.nodes : name => node.bmc.auth if node.bmc != null && node.bmc.auth != null }
+
+  metadata {
+    name      = "${each.key}-auth"
+    namespace = var.namespace
+  }
+
+  data = {
+    username = each.value.username
+    password = each.value.password
+  }
+  type = "kubernetes.io/basic-auth"
+}
+
+resource "capi_object" "hardware" {
   for_each = local.nodes
 
-  name      = each.key
-  namespace = var.namespace
-  cluster   = capi_cluster.this.ref
+  cluster     = capi_cluster.this.ref
+  api_version = "tinkerbell.org/v1alpha2"
+  kind        = "Hardware"
+  name        = each.key
+  namespace   = var.namespace
 
   labels = {
     "tinkerbell.org/role"    = each.value.machine_type
     "tinkerbell.org/variant" = local.node_variants[each.key]
   }
 
-  # The node already running the cluster: marked provisioned and kept off
-  # PXE, so CAPT adopts it instead of re-imaging it.
-  adopted = each.key == local.bootstrap_node
+  # The install Task reads the talos-* annotations. The node already running
+  # the cluster is marked provisioned, so CAPT adopts it instead of imaging it.
+  annotations = merge(
+    {
+      "cluster.x-k8s.io/cluster-name"  = var.cluster_name
+      "tinkerbell.org/talos-schematic" = local.node_operating_systems[each.key].slug
+      "tinkerbell.org/talos-version"   = local.node_operating_systems[each.key].version
+      "tinkerbell.org/talos-arch"      = each.value.arch
+    },
+    each.key == local.bootstrap_node ? { "v1alpha1.tinkerbell.org/provisioned" = "true" } : {},
+  )
 
-  network = {
-    mac_address = each.value.interfaces[0].mac
-    # Only a pinned address is seeded; without one CAPT writes the
-    # reservation from the IPAM claim once a machine binds the Hardware.
-    ip_address  = each.value.interfaces[0].ip
-    gateway     = var.gateway_ip
-    netmask     = var.netmask
-    nameservers = [var.gateway_ip, "1.1.1.1"]
-  }
+  spec = merge(
+    local.hardware_bmc[each.key] == null ? {} : {
+      bmc = {
+        connection = local.hardware_bmc[each.key]
+        bootMode   = each.value.bmc.boot_mode
+      }
+    },
+    {
+      agentID        = each.value.interfaces[0].mac
+      auto           = { enrollmentEnabled = true }
+      instance       = { lookupID = each.value.interfaces[0].mac }
+      storageDevices = [for d in each.value.disks : { name = d.device }]
+    },
+  )
 
-  disk = { device = each.value.disks[0].device }
-
-  # Redfish with basic auth, or Intel AMT on ports 16992/16993.
-  bmc = each.value.bmc.auth == null ? null : {
-    address  = format("%s:%d", each.value.bmc.host, each.value.bmc.port)
-    username = each.value.bmc.auth.username
-    password = each.value.bmc.auth.password
-  }
+  depends_on = [kubernetes_secret_v1.bmc_auth]
 }

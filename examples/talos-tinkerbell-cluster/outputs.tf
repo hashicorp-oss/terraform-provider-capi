@@ -4,7 +4,7 @@ output "node_variants" {
 }
 
 output "worker_deployments" {
-  description = "Derived worker groups: variant, replicas or autoscaling bounds, schematic and install workflow."
+  description = "Derived worker groups: variant, replicas or autoscaling bounds, schematic and patches."
   value       = local.worker_deployments
 }
 

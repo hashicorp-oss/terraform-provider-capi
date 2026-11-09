@@ -9,6 +9,13 @@ locals {
   # which the worker classes' hardwareAffinity selects on.
   node_variants = { for name, node in local.nodes : name => coalesce(node.operating_system_lookup_key, node.arch) }
 
+  # The Talos image of each node's variant, for the Hardware's talos-*
+  # annotations; a variant without its own image takes the first.
+  node_operating_systems = {
+    for name, node in local.nodes :
+    name => lookup(var.operating_systems, coalesce(node.operating_system_lookup_key, node.arch), values(var.operating_systems)[0])
+  }
+
   # Nodes with an address on their primary interface; the rest draw one from
   # the pool when claimed.
   pinned_nodes = { for name, node in local.nodes : name => node if node.interfaces[0].ip != null }
@@ -41,22 +48,29 @@ locals {
   }
 }
 
-# Install workflows (the tink Template both machine templates inline). Only the
-# deploy-level values are rendered here; the {{ .Hardware.* }} directives are
-# the workflow controller's.
+# The Tinkerbell v1alpha2 install Task every machine class runs by reference
+# (templates/task-talos-install.yaml). Only the deploy-level values are
+# rendered here; the {{ }} directives inside are Tinkerbell's, rendered per
+# Workflow with the machine's Hardware. Tootles serves the Hardware's user
+# data at talos_config_url, identifying the instance by the requesting IP.
 locals {
   talos_config_url = "http://${var.tinkerbell_ip}:7080/2009-04-04/user-data"
 
-  install_templates = {
-    staged = templatefile("${path.module}/templates/template-data.yaml", {
-      actions_repository = var.actions.repository
-      actions_tag        = var.actions.tag
-      talos_config_url   = local.talos_config_url
-    })
-    talos2disk = templatefile("${path.module}/templates/template-data-talos2disk.yaml", {
-      talos_config_url = local.talos_config_url
-    })
-  }
+  install_task_name = "${var.cluster_name}-install"
+  install_task = yamldecode(templatefile("${path.module}/templates/task-talos-install.yaml", {
+    name               = local.install_task_name
+    namespace          = var.namespace
+    talos_config_url   = local.talos_config_url
+    actions_repository = var.actions.repository
+    actions_tag        = var.actions.tag
+  }))
+
+  # Every machine template runs that one Task by reference, so the Task's
+  # content can change without rotating a TinkerbellMachineTemplate.
+  install_tasks = [{
+    name    = "install"
+    taskRef = { name = local.install_task_name, namespace = var.namespace }
+  }]
 }
 
 # IPAM
@@ -83,7 +97,6 @@ locals {
     for name, d in var.worker_deployments : name => {
       variant          = coalesce(d.variant, name)
       allow_discovered = d.allow_discovered
-      install_workflow = d.install_workflow
       image_factory    = local.image_factory_specs[name]
       # yamlencode quotes every key; the Talos config bundle wants bare ones.
       strategic_patches = [for patch in d.strategic_patches : replace(replace(patch, "/\"([a-zA-Z0-9_-]+)\":/", "$1:"), "<<~EOT\n", "")]
