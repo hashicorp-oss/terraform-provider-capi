@@ -375,3 +375,54 @@ func TestCollectRetiredTemplates(t *testing.T) {
 		t.Errorf("deleted = %v, want worker-older", deleted)
 	}
 }
+
+func TestDeleteGeneratedClass(t *testing.T) {
+	ctx := context.Background()
+	cc := testObject(
+		schema.GroupVersionKind{
+			Group:   "cluster.x-k8s.io",
+			Version: "v1beta2",
+			Kind:    "ClusterClass",
+		},
+		"talos",
+		map[string]any{},
+	)
+	tmpl := testObject(
+		schema.GroupVersionKind{
+			Group:   "infrastructure.cluster.x-k8s.io",
+			Version: "v1beta2",
+			Kind:    "TinkerbellMachineTemplate",
+		},
+		"talos-general-live",
+		map[string]any{},
+	)
+	client, fake := newFakeObjectClient(t, cc, tmpl)
+	catalog := NewKindCatalog(
+		loadTestCRDs(t, "core.yaml", "capt.yaml", "cacppt.yaml", "cabpt.yaml"),
+	)
+	err := DeleteGeneratedClass(ctx, client, catalog, "capi", "talos", []RecordedTemplate{
+		{
+			Name:       "talos-general-live",
+			APIVersion: "infrastructure.cluster.x-k8s.io/v1beta2",
+			Kind:       "TinkerbellMachineTemplate",
+		},
+		{
+			Name:       "already-gone",
+			APIVersion: "infrastructure.cluster.x-k8s.io/v1beta2",
+			Kind:       "TinkerbellMachineTemplate",
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var deleted []string
+	for _, a := range fake.Actions() {
+		if d, ok := a.(k8stesting.DeleteAction); ok {
+			deleted = append(deleted, d.GetResource().Resource+"/"+d.GetName())
+		}
+	}
+	if len(deleted) != 3 || deleted[0] != "clusterclasses/talos" ||
+		deleted[1] != "tinkerbellmachinetemplates/talos-general-live" {
+		t.Errorf("deleted = %v, want the class, then its templates", deleted)
+	}
+}

@@ -1892,6 +1892,57 @@ func (r *clusterResource) Delete(
 			"Cluster Deletion Error",
 			fmt.Sprintf("Failed to delete cluster: %s", err),
 		)
+		return
+	}
+	if !selfManaged {
+		// The generated ClusterClass and templates belong to the cluster
+		// alone; on a management cluster that stays they go with it.
+		r.deleteGeneratedClass(ctx, &data, req.Private, &resp.Diagnostics)
+	}
+}
+
+// deleteGeneratedClass deletes, from an existing management cluster, the
+// ClusterClass the cluster generated (class mode) and every template it
+// recorded. A failure is a warning: the cluster itself is gone.
+func (r *clusterResource) deleteGeneratedClass(
+	ctx context.Context,
+	data *clusterResourceModel,
+	private privateReader,
+	diags *diag.Diagnostics,
+) {
+	rec, d := loadTemplateRecord(ctx, private)
+	diags.Append(d...)
+	name := ""
+	if !data.Class.IsNull() {
+		name = className(ctx, data)
+	}
+	templates := append(recordedTemplates(rec.Current), rec.Retired...)
+	if name == "" && len(templates) == 0 {
+		return
+	}
+	conn, cleanup, err := r.externalConnection(ctx, data)
+	defer cleanup()
+	var client *capi.ObjectClient
+	var catalog *capi.KindCatalog
+	if err == nil {
+		client, err = capi.NewObjectClient(conn.Cluster, capi.DefaultFieldManager)
+	}
+	if err == nil {
+		catalog, err = client.Catalog(ctx)
+	}
+	if err == nil {
+		err = capi.DeleteGeneratedClass(
+			ctx,
+			client,
+			catalog,
+			data.Namespace.ValueString(),
+			name,
+			templates,
+		)
+	}
+	if err != nil {
+		diags.AddWarning("Generated class left in place", fmt.Sprintf(
+			"Deleting ClusterClass %q and the cluster's templates: %s.", name, err))
 	}
 }
 

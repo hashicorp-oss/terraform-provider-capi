@@ -220,3 +220,32 @@ func CollectRetiredTemplates(
 	}
 	return kept, nil
 }
+
+// DeleteGeneratedClass deletes a cluster's generated ClusterClass and the
+// templates it rendered (gone ones ignored), once the Cluster using them is
+// gone: nothing else owns them.
+func DeleteGeneratedClass(
+	ctx context.Context,
+	c *ObjectClient,
+	catalog *KindCatalog,
+	namespace, className string,
+	templates []RecordedTemplate,
+) error {
+	if className != "" {
+		core, err := catalog.CoreVersion()
+		if err != nil {
+			return err
+		}
+		gvk := schema.GroupVersionKind{Group: clusterAPIGroup, Version: core, Kind: "ClusterClass"}
+		if err := c.Delete(ctx, gvk, namespace, className); err != nil {
+			return err
+		}
+	}
+	for _, t := range templates {
+		gvk := schema.FromAPIVersionAndKind(t.APIVersion, t.Kind)
+		if err := c.Delete(ctx, gvk, namespace, t.Name); err != nil {
+			return err
+		}
+	}
+	return nil
+}
