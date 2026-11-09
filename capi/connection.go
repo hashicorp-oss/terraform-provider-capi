@@ -74,28 +74,59 @@ func (p *providerData) managementOrDiag(
 	return conn, diags
 }
 
+// errNoKubernetesConnection is returned by connectKubernetes when neither
+// kubeconfig content nor a kubernetes block names a cluster.
+var errNoKubernetesConnection = errors.New("no kubeconfig content or kubernetes connection given")
+
 // connect materialises the provider block's management cluster as a
 // kubeconfig file. Precedence: `kubeconfig` content, then the `kubernetes`
 // block (a config path with optional context overrides, or a host with
 // credentials), then the KUBE_CONFIG_PATH environment.
 func (m capiProviderModel) connect(ctx context.Context) (*managementConnection, error) {
-	if !m.Kubeconfig.IsNull() && !m.Kubeconfig.IsUnknown() &&
-		strings.TrimSpace(m.Kubeconfig.ValueString()) != "" {
-		cfg, err := clientcmd.Load([]byte(m.Kubeconfig.ValueString()))
+	conn, err := connectKubernetesWith(ctx, m.Kubeconfig, m.Kubernetes, true)
+	if errors.Is(err, errNoKubernetesConnection) {
+		return nil, errNoManagementConnection
+	}
+	return conn, err
+}
+
+// connectKubernetes materialises a connection as a private kubeconfig file:
+// `kubeconfig` content, else the `kubernetes` block (a host with
+// credentials, or kubeconfig files with optional context overrides). It
+// returns errNoKubernetesConnection when neither names a cluster.
+func connectKubernetes(
+	ctx context.Context,
+	kubeconfig types.String,
+	kubernetes types.Object,
+) (*managementConnection, error) {
+	return connectKubernetesWith(ctx, kubeconfig, kubernetes, false)
+}
+
+// connectKubernetesWith is connectKubernetes, reading KUBE_CONFIG_PATH(S)
+// when environment is set and the block names no file.
+func connectKubernetesWith(
+	ctx context.Context,
+	kubeconfig types.String,
+	kubernetes types.Object,
+	environment bool,
+) (*managementConnection, error) {
+	if !kubeconfig.IsNull() && !kubeconfig.IsUnknown() &&
+		strings.TrimSpace(kubeconfig.ValueString()) != "" {
+		cfg, err := clientcmd.Load([]byte(kubeconfig.ValueString()))
 		if err != nil {
-			return nil, fmt.Errorf("provider kubeconfig: %w", err)
+			return nil, fmt.Errorf("kubeconfig: %w", err)
 		}
 		return writeConnection(cfg)
 	}
 
 	var k kubernetesConfigModel
-	if !m.Kubernetes.IsNull() && !m.Kubernetes.IsUnknown() {
-		if d := m.Kubernetes.As(
+	if !kubernetes.IsNull() && !kubernetes.IsUnknown() {
+		if d := kubernetes.As(
 			ctx,
 			&k,
 			basetypes.ObjectAsOptions{UnhandledNullAsEmpty: true, UnhandledUnknownAsEmpty: true},
 		); d.HasError() {
-			return nil, fmt.Errorf("provider kubernetes block: %v", d)
+			return nil, fmt.Errorf("kubernetes block: %v", d)
 		}
 	}
 	str := func(s basetypes.StringValue) string {
@@ -141,28 +172,37 @@ func (m capiProviderModel) connect(ctx context.Context) (*managementConnection, 
 	// current user's default kubeconfig: a management cluster is chosen, not
 	// stumbled into.
 	rules := &clientcmd.ClientConfigLoadingRules{}
-	rules.ExplicitPath = str(k.ConfigPath)
-	if rules.ExplicitPath == "" {
+	explicit, err := expandHome(str(k.ConfigPath))
+	if err != nil {
+		return nil, err
+	}
+	rules.ExplicitPath = explicit
+	if rules.ExplicitPath == "" && environment {
 		rules.ExplicitPath = os.Getenv("KUBE_CONFIG_PATH")
 	}
 	if !k.ConfigPaths.IsNull() && !k.ConfigPaths.IsUnknown() && len(k.ConfigPaths.Elements()) > 0 {
 		var paths []string
 		if d := k.ConfigPaths.ElementsAs(ctx, &paths, false); d.HasError() {
-			return nil, fmt.Errorf("provider kubernetes.config_paths: %v", d)
+			return nil, fmt.Errorf("kubernetes.config_paths: %v", d)
+		}
+		for i, p := range paths {
+			if paths[i], err = expandHome(p); err != nil {
+				return nil, err
+			}
 		}
 		rules.Precedence = paths
-	} else if env := os.Getenv("KUBE_CONFIG_PATHS"); env != "" && rules.ExplicitPath == "" {
+	} else if env := os.Getenv("KUBE_CONFIG_PATHS"); environment && env != "" && rules.ExplicitPath == "" {
 		rules.Precedence = filepath.SplitList(env)
 	}
 	if rules.ExplicitPath == "" && len(rules.Precedence) == 0 {
-		return nil, errNoManagementConnection
+		return nil, errNoKubernetesConnection
 	}
 	overrides := &clientcmd.ConfigOverrides{CurrentContext: str(k.ConfigContext)}
 	overrides.Context.AuthInfo = str(k.ConfigContextAuthInfo)
 	overrides.Context.Cluster = str(k.ConfigContextCluster)
 	raw, err := clientcmd.NewNonInteractiveDeferredLoadingClientConfig(rules, overrides).RawConfig()
 	if err != nil {
-		return nil, fmt.Errorf("provider kubernetes config: %w", err)
+		return nil, fmt.Errorf("kubernetes config: %w", err)
 	}
 	if overrides.CurrentContext != "" {
 		raw.CurrentContext = overrides.CurrentContext
@@ -176,10 +216,10 @@ func (m capiProviderModel) connect(ctx context.Context) (*managementConnection, 
 		}
 	}
 	if err := clientcmdapi.MinifyConfig(&raw); err != nil {
-		return nil, fmt.Errorf("provider kubernetes config: %w", err)
+		return nil, fmt.Errorf("kubernetes config: %w", err)
 	}
 	if err := clientcmdapi.FlattenConfig(&raw); err != nil {
-		return nil, fmt.Errorf("provider kubernetes config: %w", err)
+		return nil, fmt.Errorf("kubernetes config: %w", err)
 	}
 	return writeConnection(&raw)
 }
