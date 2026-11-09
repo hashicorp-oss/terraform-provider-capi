@@ -1145,14 +1145,25 @@ func (r *machineDeploymentResource) Delete(
 	if resp.Diagnostics.HasError() {
 		return
 	}
-	// The group's own templates go with it.
+	// The group's own templates go with it, unless something else still
+	// references one (an imported group may share live templates).
 	rec, d := loadTemplateRecord(ctx, req.Private)
 	resp.Diagnostics.Append(d...)
-	for _, t := range append(recordedTemplates(rec.Current), rec.Retired...) {
-		gvk := k8sschema.FromAPIVersionAndKind(t.APIVersion, t.Kind)
-		if err := client.Delete(ctx, gvk, in.Namespace, t.Name); err != nil {
-			resp.Diagnostics.AddWarning("Template left in place", err.Error())
+	templates := append(recordedTemplates(rec.Current), rec.Retired...)
+	if len(templates) == 0 {
+		return
+	}
+	catalog, err := client.Catalog(ctx)
+	if err == nil {
+		var kept []capi.RecordedTemplate
+		kept, err = capi.CollectRetiredTemplates(ctx, client, catalog, in.Namespace, templates)
+		for _, t := range kept {
+			resp.Diagnostics.AddWarning("Template left in place", fmt.Sprintf(
+				"%s %s is still referenced by another object.", t.Kind, t.Name))
 		}
+	}
+	if err != nil {
+		resp.Diagnostics.AddWarning("Templates left in place", err.Error())
 	}
 }
 
