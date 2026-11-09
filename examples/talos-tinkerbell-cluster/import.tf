@@ -20,6 +20,8 @@ variable "import_existing" {
 }
 
 locals {
+  # Nothing to import in pivot mode: the pivot creates the cluster.
+  import         = var.import_existing && !local.pivot
   import_context = var.management.config_context != null ? "@${var.management.config_context}" : ""
 }
 
@@ -29,7 +31,7 @@ locals {
 # nothing is renamed or rolled. It fails, naming the template and keys, if
 # re-rendering a template from the imported values would change its spec.
 import {
-  for_each = var.import_existing ? toset(["this"]) : toset([])
+  for_each = local.import ? toset(["this"]) : toset([])
   to       = capi_cluster.this
   id       = "${var.namespace}/${var.cluster_name}${local.import_context}"
 }
@@ -37,7 +39,7 @@ import {
 # One topology worker entry per group: namespace/cluster/entry. Entries are
 # named with hyphens; the worker classes keep the underscores.
 import {
-  for_each = { for k, v in local.worker_deployments : k => v if var.import_existing }
+  for_each = { for k, v in local.worker_deployments : k => v if local.import }
   to       = capi_machine_deployment.worker[each.key]
   id       = "${var.namespace}/${var.cluster_name}/${replace(each.key, "_", "-")}${local.import_context}"
 }
@@ -46,20 +48,20 @@ import {
 # import binds the object without copying its spec into state: the user data
 # holds the node's Talos secrets.
 import {
-  for_each = { for k, v in local.nodes : k => v if var.import_existing }
+  for_each = { for k, v in local.hardware_nodes : k => v if local.import }
   to       = capi_object.hardware[each.key]
   id       = "Hardware.tinkerbell.org:${var.namespace}/${each.key}${local.import_context}"
 }
 
 # The kubernetes provider's Secrets: namespace/name.
 import {
-  for_each = { for name, node in local.nodes : name => node if var.import_existing && node.bmc != null && node.bmc.auth != null }
+  for_each = { for name, node in local.hardware_nodes : name => node if local.import && node.bmc != null && node.bmc.auth != null }
   to       = kubernetes_secret_v1.bmc_auth[each.key]
   id       = "${var.namespace}/${each.key}-auth"
 }
 
 import {
-  for_each = var.import_existing ? toset(["unifi-credentials"]) : toset([])
-  to       = kubernetes_secret_v1.unifi_credentials
+  for_each = local.import ? toset(["unifi-credentials"]) : toset([])
+  to       = kubernetes_secret_v1.unifi_credentials[0]
   id       = "${var.namespace}/${each.key}"
 }

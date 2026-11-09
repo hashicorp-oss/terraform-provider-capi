@@ -261,6 +261,98 @@ These are not covered yet:
   rendered manifests, so the multi-document YAML used as input to
   `clusterctl alpha topology plan` is not produced.
 
+## Pivot mode: standing the cluster up through Kairos
+
+Set `bootstrap` and the module stands the cluster up itself instead of
+managing it on the existing management cluster `management` names. A spare
+node boots a Kairos live ISO from its BMC's virtual media, the node runs k3s
+from RAM as the first management cluster, and CAPI pivots into the new
+cluster. Then the node is powered off and becomes an ordinary node. With
+`bootstrap` set, `import.tf` turns itself off.
+
+```hcl
+cilium = { version = "1.20.2" } # a new cluster needs its CNI before any node is Ready
+
+bootstrap = {
+  machine = "talos-b8-ae-ed-76-79-61" # boots the ISO; not the first control plane
+  iso     = "http://files.lab.internal/kairos-bootstrap.iso"
+  address = "10.1.40.50" # reserve it for the machine's MAC in DHCP
+  ssh = {
+    private_key    = file("~/.ssh/kairos-bootstrap")
+    authorized_key = file("~/.ssh/kairos-bootstrap.pub")
+  }
+  # boot = { method = "virtual_media", device = "cdrom", timeout = "15m", attempts = 3 }
+}
+```
+
+The sequence:
+
+1. **The node.** Its cloud-config (the `bootstrap_cloud_config` output) starts
+   k3s with Traefik and k3s's service load balancer off. It writes three k3s
+   auto-deploy manifests:
+   - MetalLB, as a `HelmChart`;
+   - an L2 pool holding `tinkerbell_ip` alone;
+   - Tinkerbell on host networking, as a `HelmChart`, from the chart and
+     values talos runs.
+
+   MetalLB announces `tinkerbell_ip` from the node. The install Task's
+   `talos.config` URL, the iPXE script and smee's TFTP host all name that
+   address, so a machine reaches the same address before and after the pivot.
+2. **Providers.** `clusterctl init` installs the releases talos runs: CAPI
+   v1.14.4, CAPT v0.10.1, CABPT v0.10.3, CACPPT v0.11.1, UniFi IPAM v0.5.2 and
+   CAAPH v0.6.4. The provider then waits for the node's MetalLB and Tinkerbell
+   (`management.bootstrap.kairos.workloads`).
+3. **One machine.** The management manifests go on next:
+   - the IPAM instance and pool, the install Task and Cilium;
+   - the first control plane's Hardware (`control_plane_nodes[0]`, matching
+     the control-plane `hardwareAffinity`);
+   - the cluster's own Tinkerbell, a CAAPH `HelmChartProxy`;
+   - the UniFi and seed BMC credentials, as sensitive `manifests.secrets`.
+
+   Then the cluster objects. The node's Tinkerbell knows only that one
+   Hardware, so it installs only the first control plane. The other control
+   planes wait.
+4. **Handover.** Once that control plane is initialized, the Cluster is paused
+   and in-flight workflows finish. The node's MetalLB and Tinkerbell are then
+   scaled to zero: Deployments to no replicas, MetalLB's speaker DaemonSet
+   onto no node. Nothing on the node answers DHCP or claims `tinkerbell_ip`
+   any more. CAAPH brings up Cilium and the cluster's Tinkerbell, which takes
+   `tinkerbell_ip` through Cilium's LB-IPAM, and the provider waits for both.
+5. **Pivot.** `clusterctl init` on the cluster, `clusterctl move`, the
+   management manifests applied again on the cluster.
+6. **Teardown.** The node's media is ejected and the node powered off.
+
+The create waits for `ControlPlaneInitialized` only. Every other Hardware,
+the Kairos machine's among them, builds from `capi_cluster.this.ref` once the
+create returns, so the cluster's own Tinkerbell provisions the remaining
+control planes and the workers. A failed run keeps what exists
+(`on_failure = "resume"`), and the next apply continues from
+`status.phase`.
+
+**Building the ISO.** The ISO must exist before the apply that boots it.
+1. Render the cloud-config without touching anything:
+
+   ```sh
+   terraform apply -refresh-only            # records the output
+   terraform output -raw bootstrap_cloud_config > kairos-cloud-config.yaml
+   ```
+
+2. Build the ISO with AuroraBoot from a `standard` (k3s) Kairos image, with
+   `kairos.ram` on the live command line. The provider's
+   `examples/resources/capi_cluster/kairos-cloud-config.yaml` has the
+   command, and the GRUB fix for images whose default entry is the
+   installer's.
+3. Serve the ISO over HTTP for the BMC, and set `bootstrap.iso` to its URL.
+
+**Applying.** The `kubernetes` provider is configured from the cluster's
+kubeconfig, which exists only once the pivot has finished. Apply the cluster
+first, then everything else:
+
+```sh
+terraform apply -target=capi_cluster.this
+terraform apply
+```
+
 ## Moving a live cluster to this module
 
 Import the live objects instead of creating them. Import blocks live in the

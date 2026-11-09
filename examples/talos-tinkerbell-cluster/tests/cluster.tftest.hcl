@@ -636,3 +636,125 @@ run "rejects_shared_asns" {
 
   expect_failures = [var.bgp]
 }
+
+# Pivot mode: the cluster is stood up through a Kairos node booted from
+# virtual media, whose cloud-config runs MetalLB and Tinkerbell as k3s
+# HelmCharts. The node's Tinkerbell installs only the first control plane.
+run "pivot_stands_up_through_a_kairos_node" {
+  command = plan
+
+  variables {
+    cilium = { version = "1.20.2" }
+    bootstrap = {
+      machine = "talos-b8-ae-ed-76-79-61"
+      iso     = "http://files.lab.internal/kairos-bootstrap.iso"
+      address = "10.1.40.50"
+      ssh = {
+        private_key    = "-----BEGIN OPENSSH PRIVATE KEY-----\nx\n-----END OPENSSH PRIVATE KEY-----\n"
+        authorized_key = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAItest kairos-bootstrap"
+      }
+    }
+  }
+
+  assert {
+    condition     = capi_cluster.this.management.self_managed == true && capi_cluster.this.management.kubernetes == null && capi_cluster.this.management.bootstrap.type == "kairos"
+    error_message = "a pivot makes the cluster self-managed through a Kairos node, with no existing management cluster"
+  }
+
+  assert {
+    condition     = capi_cluster.this.management.bootstrap.boot.method == "virtual_media" && capi_cluster.this.management.bootstrap.kairos.iso == "http://files.lab.internal/kairos-bootstrap.iso"
+    error_message = "the BMC boots the ISO from virtual media by default"
+  }
+
+  assert {
+    condition     = [for w in capi_cluster.this.management.bootstrap.kairos.workloads : "${w.namespace}/${w.selector}"] == ["metallb-system/app.kubernetes.io/instance=metallb", "tinkerbell/app.kubernetes.io/instance=tinkerbell"]
+    error_message = "the node's MetalLB and Tinkerbell are the workloads waited for and scaled to zero in the handover"
+  }
+
+  assert {
+    condition     = capi_cluster.this.management.providers.infrastructure["tinkerbell"].version == "v0.10.1" && capi_cluster.this.management.providers.control_plane["talos"].version == "v0.11.1" && capi_cluster.this.management.providers.ipam["unifi"].version == "v0.5.2"
+    error_message = "clusterctl installs the providers talos runs"
+  }
+
+  assert {
+    condition     = capi_cluster.this.inventory.manage == false && capi_cluster.this.inventory.machine[0].hostname == "talos-b8-ae-ed-76-79-61" && capi_cluster.this.inventory.machine[0].bmc.address == "10.0.197.82:443" && capi_cluster.this.inventory.machine[0].network.ip_address == "10.1.40.50"
+    error_message = "the inventory only supplies the Kairos machine's BMC and address; it renders no Hardware"
+  }
+
+  assert {
+    condition     = length(capi_object.hardware) == 4 && !contains(keys(capi_object.hardware), "talos-10-1-40-32") && length(kubernetes_secret_v1.bmc_auth) == 3 && length(kubernetes_secret_v1.unifi_credentials) == 0
+    error_message = "every node but the seed control plane gets its Hardware from the cluster after the pivot; the seed's and the UniFi credentials are the cluster's manifests"
+  }
+
+  assert {
+    condition     = yamldecode(capi_cluster.this.manifests.management[4]).kind == "Hardware" && yamldecode(capi_cluster.this.manifests.management[4]).metadata.name == "talos-10-1-40-32" && yamldecode(capi_cluster.this.manifests.management[4]).metadata.labels["tinkerbell.org/role"] == "controlplane" && !contains(keys(yamldecode(capi_cluster.this.manifests.management[4]).metadata.annotations), "v1alpha1.tinkerbell.org/provisioned")
+    error_message = "the seed is the first control plane's Hardware, matching the control-plane affinity, and not marked provisioned: the node images it"
+  }
+
+  assert {
+    condition     = yamldecode(capi_cluster.this.manifests.management[5]).kind == "HelmChartProxy" && yamldecode(capi_cluster.this.manifests.management[5]).spec.chartName == "tinkerbell"
+    error_message = "the cluster's own Tinkerbell comes up through CAAPH before the move"
+  }
+
+  assert {
+    condition     = [for s in nonsensitive(capi_cluster.this.manifests.secrets) : yamldecode(s).metadata.name] == ["unifi-credentials", "talos-10-1-40-32-auth"]
+    error_message = "the UniFi credentials and the seed's BMC credentials reach the node as sensitive manifests"
+  }
+
+  assert {
+    condition     = capi_cluster.this.wait.conditions == tolist(["ControlPlaneInitialized"])
+    error_message = "the create waits for the first control plane only: the rest of the Hardware builds from the cluster afterwards"
+  }
+
+  assert {
+    condition     = contains(yamldecode(trimprefix(output.bootstrap_cloud_config, "#cloud-config\n")).k3s.args, "--disable=servicelb")
+    error_message = "MetalLB replaces k3s's service load balancer on the node"
+  }
+
+  assert {
+    condition = alltrue([
+      for f in yamldecode(trimprefix(output.bootstrap_cloud_config, "#cloud-config\n")).stages.boot[0].files :
+      startswith(f.path, "/var/lib/rancher/k3s/server/manifests/")
+    ])
+    error_message = "the stack is k3s auto-deployed manifests"
+  }
+
+  assert {
+    condition = yamldecode(yamldecode([
+      for f in yamldecode(trimprefix(output.bootstrap_cloud_config, "#cloud-config\n")).stages.boot[0].files : f.content
+      if endswith(f.path, "/tinkerbell.yaml")
+    ][0]).spec.valuesContent).deployment.hostNetwork == true
+    error_message = "the node's Tinkerbell runs on host networking"
+  }
+}
+
+run "pivot_rejects_the_seed_as_the_kairos_machine" {
+  command = plan
+
+  variables {
+    cilium = { version = "1.20.2" }
+    bootstrap = {
+      machine = "talos-10-1-40-32"
+      iso     = "http://files.lab.internal/kairos-bootstrap.iso"
+      address = "10.1.40.50"
+      ssh     = { private_key = "k", authorized_key = "ssh-ed25519 AAAA" }
+    }
+  }
+
+  expect_failures = [capi_cluster.this]
+}
+
+run "pivot_needs_a_cni" {
+  command = plan
+
+  variables {
+    bootstrap = {
+      machine = "talos-b8-ae-ed-76-79-61"
+      iso     = "http://files.lab.internal/kairos-bootstrap.iso"
+      address = "10.1.40.50"
+      ssh     = { private_key = "k", authorized_key = "ssh-ed25519 AAAA" }
+    }
+  }
+
+  expect_failures = [capi_cluster.this]
+}

@@ -21,8 +21,9 @@ locals {
   pinned_nodes = { for name, node in local.nodes : name => node if node.interfaces[0].ip != null }
 
   # The first control-plane node already runs the cluster: its Hardware is
-  # adopted (provisioned, off PXE) instead of imaged.
-  bootstrap_node = try(var.control_plane_nodes[0].name, null)
+  # adopted (provisioned, off PXE) instead of imaged. Not in pivot mode, where
+  # the Kairos node's Tinkerbell images it (bootstrap.tf).
+  bootstrap_node = local.pivot ? null : try(var.control_plane_nodes[0].name, null)
 }
 
 # Versions and Talos configuration

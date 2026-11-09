@@ -8,6 +8,10 @@
 # provider reads the credentials Secret from the pool's.
 
 resource "kubernetes_secret_v1" "unifi_credentials" {
+  # On the existing management cluster only: in pivot mode the Secret is a
+  # sensitive manifest of capi_cluster.this (bootstrap.tf).
+  count = local.pivot ? 0 : 1
+
   # Before the cluster: its IPAM Instance reads this Secret (providers.tf).
   provider = kubernetes.management
 
@@ -32,7 +36,7 @@ locals {
     metadata   = { name = "unifi", namespace = var.namespace }
     spec = {
       host           = var.unifi.api_url
-      credentialsRef = { name = kubernetes_secret_v1.unifi_credentials.metadata[0].name }
+      credentialsRef = { name = "unifi-credentials" }
       site           = var.unifi.site
       insecure       = var.unifi.allow_insecure
     }
@@ -62,4 +66,9 @@ locals {
       preAllocations = { for name, node in local.pinned_nodes : "${name}-${local.ip_pool_name}" => node.interfaces[0].ip }
     }
   }
+}
+
+moved {
+  from = kubernetes_secret_v1.unifi_credentials
+  to   = kubernetes_secret_v1.unifi_credentials[0]
 }

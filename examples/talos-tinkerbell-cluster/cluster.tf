@@ -1,16 +1,21 @@
 # The Cluster: the root every other resource builds from. talos holds its own
 # Cluster object, so its management cluster is itself, reached through the
-# kubeconfig context var.management names.
+# kubeconfig context var.management names. With var.bootstrap the cluster is
+# stood up through a disposable Kairos node instead and pivots into itself
+# (bootstrap.tf).
 resource "capi_cluster" "this" {
   name               = var.cluster_name
   namespace          = var.namespace
   kubernetes_version = local.kubernetes_version
 
   management = {
-    kubernetes = {
+    kubernetes = local.pivot ? null : {
       config_path    = pathexpand(var.management.config_path)
       config_context = var.management.config_context
     }
+    self_managed = local.pivot ? true : null
+    providers    = local.pivot ? local.capi_providers : null
+    bootstrap    = local.kairos_bootstrap
   }
 
   network = {
@@ -46,15 +51,48 @@ resource "capi_cluster" "this" {
   # install Task every machine template runs (locals.tf) and, with var.cilium,
   # the CNI's HelmChartProxy (cilium.tf). Owned for the cluster's life: an
   # edited object is re-applied, a removed one deleted.
+  # In pivot mode also the seed control plane's Hardware and the cluster's
+  # own Tinkerbell, and as sensitive manifests the UniFi and seed BMC
+  # credentials, which no other resource can write before the pivot.
   manifests = {
-    management = [for o in [local.unifi_instance, local.ip_pool, local.install_task, local.cilium_proxy] : yamlencode(o) if o != null]
+    management = [for o in concat([local.unifi_instance, local.ip_pool, local.install_task, local.cilium_proxy], local.pivot_manifests) : yamlencode(o) if o != null]
+    secrets    = local.pivot ? [for o in local.pivot_secrets : yamlencode(o)] : null
   }
 
-  # Bare-metal provisioning: imaging and the first boot take a while.
-  wait     = { conditions = ["Available"] }
-  timeouts = { create = "90m", update = "90m" }
+  # Pivot mode: the Kairos machine's BMC boots the ISO.
+  inventory = local.bootstrap_inventory
+
+  # Bare-metal provisioning: imaging and the first boot take a while. A pivot
+  # waits only for the first control plane: the other machines' Hardware
+  # builds from the cluster once the create has finished.
+  wait     = { conditions = local.pivot ? ["ControlPlaneInitialized"] : ["Available"] }
+  timeouts = { create = local.pivot ? "3h" : "90m", update = "90m" }
+
+  # On the existing management cluster the IPAM instance reads this Secret
+  # (ipam.tf); in pivot mode it is a sensitive manifest above.
+  depends_on = [kubernetes_secret_v1.unifi_credentials]
 
   lifecycle {
+    precondition {
+      condition     = !local.pivot || local.bootstrap_node_spec != null
+      error_message = "bootstrap.machine must name a node of control_plane_nodes or worker_nodes: its BMC boots the Kairos ISO."
+    }
+    precondition {
+      condition     = !local.pivot || try(var.bootstrap.machine != local.seed_node, true)
+      error_message = "bootstrap.machine cannot be the first control plane: the Kairos node provisions that machine."
+    }
+    precondition {
+      condition     = !local.pivot || try(var.bootstrap.boot.method == "manual", false) || try(local.bootstrap_node_spec.bmc.auth != null, false)
+      error_message = "bootstrap.machine needs BMC credentials (bmc.auth) to boot the ISO from virtual media, or set bootstrap.boot.method = \"manual\"."
+    }
+    precondition {
+      condition     = !local.pivot || var.cilium != null
+      error_message = "A pivot stands up a new cluster, which needs a CNI before any node is Ready: set var.cilium."
+    }
+    precondition {
+      condition     = !local.pivot || try(var.bootstrap.address != var.tinkerbell_ip, true)
+      error_message = "bootstrap.address and tinkerbell_ip must differ: MetalLB announces tinkerbell_ip from the Kairos node next to its own address."
+    }
     precondition {
       condition = alltrue([
         for node in local.pinned_nodes :
