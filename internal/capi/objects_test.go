@@ -51,7 +51,15 @@ func newFakeObjectClient(
 ) (*ObjectClient, *dynamicfake.FakeDynamicClient) {
 	t.Helper()
 	scheme := runtime.NewScheme()
-	mapper := meta.NewDefaultRESTMapper(nil)
+	var versions []schema.GroupVersion
+	seen := map[schema.GroupVersion]bool{}
+	for gvk := range testKinds {
+		if gv := gvk.GroupVersion(); !seen[gv] {
+			seen[gv] = true
+			versions = append(versions, gv)
+		}
+	}
+	mapper := meta.NewDefaultRESTMapper(versions)
 	listKinds := map[schema.GroupVersionResource]string{}
 	for gvk, resource := range testKinds {
 		gvr := gvk.GroupVersion().WithResource(resource)
@@ -424,5 +432,21 @@ func TestDeleteGeneratedClass(t *testing.T) {
 	if len(deleted) != 3 || deleted[0] != "clusterclasses/talos" ||
 		deleted[1] != "tinkerbellmachinetemplates/talos-general-live" {
 		t.Errorf("deleted = %v, want the class, then its templates", deleted)
+	}
+}
+
+func TestObjectClient_PreferredGVK(t *testing.T) {
+	client, _ := newFakeObjectClient(t)
+	gvk, err := client.PreferredGVK(schema.GroupKind{Group: "tinkerbell.org", Kind: "Hardware"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if gvk.Group != "tinkerbell.org" || gvk.Kind != "Hardware" || gvk.Version == "" {
+		t.Errorf("gvk = %v", gvk)
+	}
+	if _, err := client.PreferredGVK(
+		schema.GroupKind{Group: "nope.example", Kind: "Thing"},
+	); err == nil {
+		t.Error("an unserved kind must be an error")
 	}
 }

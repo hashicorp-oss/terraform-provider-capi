@@ -216,3 +216,15 @@ func TestImportedObjectModel_CopiesNoLiveContent(t *testing.T) {
 		t.Errorf("uid %v id %v", data.UID, data.ID)
 	}
 }
+
+func TestSplitKindGroup(t *testing.T) {
+	for in, want := range map[string][2]string{
+		"Hardware.tinkerbell.org": {"Hardware", "tinkerbell.org"},
+		"IPPool":                  {"IPPool", ""},
+	} {
+		k, g := splitKindGroup(in)
+		if k != want[0] || g != want[1] {
+			t.Errorf("splitKindGroup(%q) = %q, %q", in, k, g)
+		}
+	}
+}

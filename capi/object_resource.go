@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 
 	"github.com/hashicorp/terraform-plugin-framework-timeouts/resource/timeouts"
 	"github.com/hashicorp/terraform-plugin-framework/diag"
@@ -94,7 +95,7 @@ func (r *objectResource) Schema(
 	cluster.PlanModifiers = nil
 	resp.Schema = schema.Schema{
 		Version:             1,
-		MarkdownDescription: "One object of an installed provider on the management cluster, server-side applied under this provider's field manager: the generic form of the typed object resources, for kinds they do not cover. `api_version` and `kind` name the object (take them from `data.capi_provider_components`); or give `kind` with `provider_type` and `provider_name` and the version is resolved from the installed CRDs at apply. Read compares every field `spec` sets against the live object; fields a controller owns never show as drift. Import with `kind:namespace/name[@<context>]`: the import binds the live object without copying its content, so the first plan after it applies the configured `spec`, `labels` and `annotations` in place.",
+		MarkdownDescription: "One object of an installed provider on the management cluster, server-side applied under this provider's field manager: the generic form of the typed object resources, for kinds they do not cover. `api_version` and `kind` name the object (take them from `data.capi_provider_components`); or give `kind` with `provider_type` and `provider_name` and the version is resolved from the installed CRDs at apply. Read compares every field `spec` sets against the live object; fields a controller owns never show as drift. Import with `kind:namespace/name[@<context>]` (a kind outside the installed providers, such as Tinkerbell's Hardware, as `Hardware.tinkerbell.org`): the import binds the live object without copying its content, so the first plan after it applies the configured `spec`, `labels` and `annotations` in place.",
 		Attributes: map[string]schema.Attribute{
 			"cluster": cluster,
 			"id": schema.StringAttribute{
@@ -500,12 +501,17 @@ func (r *objectResource) ImportState(
 	if d.HasError() {
 		return
 	}
-	catalog, err := client.Catalog(ctx)
-	if err != nil {
-		resp.Diagnostics.AddError("Resolving kind", err.Error())
-		return
+	// A kind qualified with its group (kubectl's Hardware.tinkerbell.org)
+	// resolves through discovery; a bare kind through the providers' CRDs.
+	var gvk k8sschema.GroupVersionKind
+	if kindName, group := splitKindGroup(kind); group != "" {
+		gvk, err = client.PreferredGVK(k8sschema.GroupKind{Group: group, Kind: kindName})
+	} else {
+		var catalog *capi.KindCatalog
+		if catalog, err = client.Catalog(ctx); err == nil {
+			gvk, err = catalog.ByKind(kind)
+		}
 	}
-	gvk, err := catalog.ByKind(kind)
 	if err != nil {
 		resp.Diagnostics.AddError("Resolving kind", err.Error())
 		return
@@ -564,7 +570,7 @@ func importedObjectModel(
 			fmt.Sprintf("%s:%s/%s", kind, live.GetNamespace(), live.GetName()),
 		),
 		APIVersion:     types.StringValue(gvk.GroupVersion().String()),
-		Kind:           types.StringValue(kind),
+		Kind:           types.StringValue(gvk.Kind),
 		ProviderType:   types.StringNull(),
 		ProviderName:   types.StringNull(),
 		Name:           types.StringValue(live.GetName()),
@@ -578,4 +584,11 @@ func importedObjectModel(
 		UID:            types.StringValue(string(live.GetUID())),
 		Status:         types.DynamicNull(),
 	}
+}
+
+// splitKindGroup splits kubectl's Kind.group form; the group is empty for a
+// bare kind.
+func splitKindGroup(kind string) (string, string) {
+	k, group, _ := strings.Cut(kind, ".")
+	return k, group
 }

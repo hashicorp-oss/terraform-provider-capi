@@ -206,3 +206,17 @@ func claimedHardware(ctx context.Context, c *ObjectClient, id ObjectIdentity) (b
 	owner := obj.GetLabels()[tinkerbellOwnerLabel]
 	return owner != "", owner
 }
+
+// PreferredGVK resolves a group and kind to the version the cluster prefers,
+// for kinds outside the CAPI provider catalog (Tinkerbell's Hardware, say).
+func (c *ObjectClient) PreferredGVK(gk schema.GroupKind) (schema.GroupVersionKind, error) {
+	mapping, err := c.mapper.RESTMapping(gk)
+	if err != nil && c.resetMapper != nil {
+		c.resetMapper()
+		mapping, err = c.mapper.RESTMapping(gk)
+	}
+	if err != nil {
+		return schema.GroupVersionKind{}, fmt.Errorf("resolving %s: %w", gk, err)
+	}
+	return mapping.GroupVersionKind, nil
+}
