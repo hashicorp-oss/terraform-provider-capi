@@ -633,7 +633,11 @@ func (m *Manager) reconcileProviders(
 	if err := m.installer.Init(
 		ctx,
 		mgmtCluster,
-		InitOptions{Providers: opts.Providers, Variables: variables},
+		InitOptions{
+			Providers:  opts.Providers,
+			Variables:  variables,
+			NoDefaults: opts.InitNoDefaults,
+		},
 	); err != nil {
 		return fmt.Errorf("installing CAPI providers: %w", err)
 	}
@@ -709,12 +713,16 @@ func (m *Manager) DeleteCluster(ctx context.Context, opts DeleteClusterOptions) 
 		); err != nil {
 			return err
 		}
-		if opts.UninstallProviders {
-			m.logger.Printf("Deleting every CAPI provider from %s", mgmtCluster.Name)
+		if !opts.UninstallSet.Empty() {
+			m.logger.Printf(
+				"Deleting CAPI providers %v from %s",
+				opts.UninstallSet.Keys(),
+				mgmtCluster.Name,
+			)
 			if err := m.installer.Uninstall(
 				ctx,
 				mgmtCluster,
-				UninstallOptions{All: true},
+				UninstallOptions{Providers: opts.UninstallSet},
 			); err != nil {
 				return fmt.Errorf("deleting CAPI providers: %w", err)
 			}

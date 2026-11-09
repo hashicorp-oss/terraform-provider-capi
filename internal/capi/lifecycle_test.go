@@ -197,26 +197,67 @@ func TestManager_DeleteCluster_FailsWhenTheClusterDoesNotDisappear(t *testing.T)
 	}
 }
 
-func TestManager_DeleteCluster_UninstallsProviders(t *testing.T) {
+func TestManager_DeleteUninstallsExactSet(t *testing.T) {
 	installer := &MockInstaller{}
 	mgr := NewManager(
 		WithApplier(&MockApplier{}),
 		WithWaiter(&MockWaiter{}),
 		WithInstaller(installer),
 	)
+	set := ProviderSet{ProviderTypeAddon: {{Type: ProviderTypeAddon, Name: "helm"}}}
 	err := mgr.DeleteCluster(
 		context.Background(),
 		DeleteClusterOptions{
 			Name:                 "test",
 			ManagementKubeconfig: "/tmp/mgmt",
-			UninstallProviders:   true,
+			UninstallSet:         set,
 		},
 	)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(installer.UninstallCalls) != 1 || !installer.UninstallCalls[0].Opts.All {
-		t.Errorf("uninstall calls = %+v", installer.UninstallCalls)
+	if len(installer.UninstallCalls) != 1 {
+		t.Fatalf("uninstall calls = %+v", installer.UninstallCalls)
+	}
+	got := installer.UninstallCalls[0].Opts
+	if got.All || len(got.Providers[ProviderTypeAddon]) != 1 ||
+		got.Providers[ProviderTypeAddon][0].Name != "helm" {
+		t.Errorf("uninstall = %+v, want exactly addon/helm", got)
+	}
+
+	installer.UninstallCalls = nil
+	if err := mgr.DeleteCluster(
+		context.Background(),
+		DeleteClusterOptions{Name: "test", ManagementKubeconfig: "/tmp/mgmt"},
+	); err != nil {
+		t.Fatal(err)
+	}
+	if len(installer.UninstallCalls) != 0 {
+		t.Errorf("an empty set uninstalls nothing: %+v", installer.UninstallCalls)
+	}
+}
+
+func TestManager_InitNoDefaults(t *testing.T) {
+	installer := &MockInstaller{}
+	mgr := NewManager(
+		WithApplier(&MockApplier{}),
+		WithWaiter(&MockWaiter{}),
+		WithInstaller(installer),
+		WithManifestGenerator(&MockManifestGenerator{}),
+	)
+	_, err := mgr.CreateCluster(context.Background(), CreateClusterOptions{
+		Name:                 "test",
+		ManagementKubeconfig: "/tmp/mgmt",
+		Providers:            dockerProviders(),
+		Infrastructure:       InfrastructureSpec{Provider: "docker"},
+		ControlPlane:         ControlPlaneSpec{Provider: "kubeadm"},
+		InitNoDefaults:       true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(installer.InitCalls) != 1 || !installer.InitCalls[0].Opts.NoDefaults {
+		t.Errorf("init calls = %+v, want NoDefaults", installer.InitCalls)
 	}
 }
 

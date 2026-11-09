@@ -568,13 +568,21 @@ func TestProviderMapRequiresReplace_IgnoresResourceConfig(t *testing.T) {
 	}
 }
 
+// requiresReplace runs the provider-map modifier for a self-managed
+// cluster, whose provider maps are structural.
 func requiresReplace(t *testing.T, ctx context.Context, state, plan types.Map) bool {
 	t.Helper()
-	nonNull := tftypes.NewValue(tftypes.String, "x")
+	sch := currentSchema(t, ctx)
+	data := baseModel(t, ctx)
+	data.Management = selfManaged(t, ctx)
+	st := tfsdk.State{Schema: sch, Raw: tftypes.NewValue(sch.Type().TerraformType(ctx), nil)}
+	if d := st.Set(ctx, data); d.HasError() {
+		t.Fatal(d)
+	}
 	resp := &planmodifier.MapResponse{PlanValue: plan}
 	providerMapRequiresReplace().PlanModifyMap(ctx, planmodifier.MapRequest{
 		StateValue: state, PlanValue: plan,
-		State: tfsdk.State{Raw: nonNull}, Plan: tfsdk.Plan{Raw: nonNull},
+		State: tfsdk.State{Schema: sch, Raw: st.Raw}, Plan: tfsdk.Plan{Schema: sch, Raw: st.Raw},
 	}, resp)
 	if resp.Diagnostics.HasError() {
 		t.Fatal(resp.Diagnostics)

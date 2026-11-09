@@ -218,6 +218,11 @@ type CreateClusterOptions struct {
 	// SkipInit skips running clusterctl init.
 	SkipInit bool
 
+	// InitNoDefaults asks clusterctl init for no default bootstrap or
+	// control-plane provider (the "-" provider), so a cluster on an existing
+	// management cluster installs exactly the providers it lists.
+	InitNoDefaults bool
+
 	// WaitForReady waits for the cluster to become ready.
 	WaitForReady bool
 
@@ -747,10 +752,11 @@ type DeleteClusterOptions struct {
 	// deleted. Zero uses DefaultWaitOptions.
 	Wait WaitOptions
 
-	// UninstallProviders removes every provider from the management cluster
-	// (clusterctl delete --all, keeping CRDs and namespaces) once the cluster
-	// is gone. Meant for a management cluster this resource initialised.
-	UninstallProviders bool
+	// UninstallSet lists the providers to remove from an external
+	// management cluster (clusterctl delete, keeping CRDs and namespaces)
+	// once the cluster is gone: those this cluster installed. Empty removes
+	// nothing.
+	UninstallSet ProviderSet
 
 	// Checkpoint is the progress of an earlier, failed deletion of a
 	// self-managed cluster; the deletion records the move into it so the

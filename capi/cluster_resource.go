@@ -61,6 +61,9 @@ func NewClusterResource() resource.Resource {
 type clusterResource struct {
 	pd      *providerData
 	manager *capi.Manager
+	// installer reads which providers an existing management cluster
+	// already runs, so they are adopted rather than owned.
+	installer providerInstaller
 }
 
 func (r *clusterResource) Metadata(
@@ -281,7 +284,7 @@ func (r *clusterResource) Schema(
 						},
 					},
 					"providers": schema.SingleNestedAttribute{
-						MarkdownDescription: "The CAPI providers of a self-managed cluster, installed on the bootstrap cluster and again on the cluster before the move (`clusterctl init`), keyed by provider name per type. Changes after create are applied in place (`clusterctl upgrade apply`, init, delete).",
+						MarkdownDescription: "The CAPI providers this cluster needs, keyed by provider name per type (`clusterctl init`; changed entries are `clusterctl upgrade apply`). Self-managed: installed on the bootstrap cluster and again on the cluster before the move; a removed `ipam` or `addon` entry is deleted. On an existing management cluster: leave it out to keep hands off providers someone else manages (no clusterctl call at all); providers already installed are adopted; nothing is ever deleted except, with `uninstall`, what this cluster installed when it is destroyed.",
 						Optional:            true,
 						Attributes: map[string]schema.Attribute{
 							"core": providerMapAttribute(
@@ -715,14 +718,25 @@ func addonsAttribute(desc string) schema.SingleNestedAttribute {
 func providerMapRequiresReplace() planmodifier.Map {
 	return mapplanmodifier.RequiresReplaceIf(
 		func(ctx context.Context, req planmodifier.MapRequest, resp *mapplanmodifier.RequiresReplaceIfFuncResponse) {
+			// Only a self-managed cluster's providers are its own; on an
+			// existing management cluster the listing changes in place.
+			var selfManaged types.Bool
+			resp.Diagnostics.Append(req.Plan.GetAttribute(
+				ctx,
+				path.Root("management").AtName("self_managed"),
+				&selfManaged,
+			)...)
+			if !selfManaged.IsUnknown() && !selfManaged.ValueBool() {
+				return
+			}
 			if req.PlanValue.IsUnknown() || req.StateValue.IsUnknown() {
 				resp.RequiresReplace = true
 				return
 			}
 			resp.RequiresReplace = !sameKeys(req.StateValue, req.PlanValue)
 		},
-		"Adding or removing a provider requires replacing the cluster.",
-		"Adding or removing a provider requires replacing the cluster.",
+		"Adding or removing a provider of a self-managed cluster requires replacing it.",
+		"Adding or removing a provider of a self-managed cluster requires replacing it.",
 	)
 }
 
@@ -1173,6 +1187,14 @@ func (r *clusterResource) ModifyPlan(
 	}
 	resp.Diagnostics.Append(
 		resp.Plan.SetAttribute(ctx, path.Root("ref"), plannedRef(ctx, &state, &plan))...)
+	if pm, _ := extractManagement(ctx, &plan); pm != nil && !pm.SelfManaged.IsUnknown() &&
+		!pm.SelfManaged.ValueBool() {
+		_, _, warnings, d := externalProviderPlan(ctx, &state, &plan)
+		resp.Diagnostics.Append(d...)
+		for _, w := range warnings {
+			resp.Diagnostics.AddWarning("Provider left installed", w)
+		}
+	}
 	if status != nil && !status.Phase.IsNull() &&
 		status.Phase.ValueString() != string(capi.PhaseReady) {
 		where := "This apply continues from there."
@@ -1242,6 +1264,12 @@ func (r *clusterResource) Create(
 	seedSecrets, d := providerSecretsFromDynamic(ctx, data.ProviderSecrets)
 	resp.Diagnostics.Append(d...)
 	cp := &capi.Checkpoint{}
+	if mgmt, _ := extractManagement(ctx, &data); mgmt == nil || !mgmt.SelfManaged.ValueBool() {
+		resp.Diagnostics.Append(r.adoptProviders(ctx, &data, nil, resp.Private)...)
+		if resp.Diagnostics.HasError() {
+			return
+		}
+	}
 	r.run(ctx, &data, nil, seedSecrets, cp, &resp.Diagnostics)
 	if resp.Diagnostics.HasError() {
 		return
@@ -1292,6 +1320,12 @@ func (r *clusterResource) Update(
 	// the live Cluster at other objects.
 	if imported {
 		resp.Diagnostics.Append(r.verifyAdoption(ctx, &plan, &state, cp)...)
+		if resp.Diagnostics.HasError() {
+			return
+		}
+	}
+	if mgmt, _ := extractManagement(ctx, &plan); mgmt == nil || !mgmt.SelfManaged.ValueBool() {
+		resp.Diagnostics.Append(r.adoptProviders(ctx, &plan, &state, resp.Private)...)
 		if resp.Diagnostics.HasError() {
 			return
 		}
@@ -1366,7 +1400,12 @@ func (r *clusterResource) run(
 		}
 		cleanup = done
 		opts.ManagementKubeconfig = conn.KubeconfigPath
-		opts.SkipInit = true
+		skip, upgrade, _, d := externalProviderPlan(ctx, state, data)
+		diags.Append(d...)
+		opts.SkipInit = skip
+		opts.UpgradeProviders = upgrade
+		opts.RemovedProviders = capi.ProviderSet{}
+		opts.InitNoDefaults = true
 		opts.SelfManaged = false
 	case complete:
 		// The cluster manages itself: reach it through the credential the
@@ -1669,6 +1708,13 @@ func (r *clusterResource) Delete(
 	spec.ProviderSecrets = deleteSecrets
 	deleteOpts.Spec = *spec
 	deleteOpts.Wait = spec.Wait
+	if !selfManaged {
+		adopted, d := loadAdoptedProviders(ctx, req.Private)
+		resp.Diagnostics.Append(d...)
+		set, d := uninstallSet(ctx, &data, adopted)
+		resp.Diagnostics.Append(d...)
+		deleteOpts.UninstallSet = set
+	}
 
 	// A create that never moved management: whatever exists is on the
 	// bootstrap cluster. A kind cluster is reachable and deleted through
