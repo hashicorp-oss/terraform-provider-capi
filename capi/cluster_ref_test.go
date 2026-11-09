@@ -25,10 +25,11 @@ import (
 // nullConnection is a connection with every field null.
 func nullConnection() connectionModel {
 	return connectionModel{
-		Kubeconfig: types.StringNull(),
-		Kubernetes: types.ObjectNull(kubernetesConfigAttrTypes()),
-		Endpoint:   types.StringNull(),
-		Secrets:    types.MapNull(types.StringType),
+		Kubeconfig:     types.StringNull(),
+		Kubernetes:     types.ObjectNull(kubernetesConfigAttrTypes()),
+		Endpoint:       types.StringNull(),
+		Secrets:        types.MapNull(types.StringType),
+		SecretsCluster: types.StringNull(),
 	}
 }
 

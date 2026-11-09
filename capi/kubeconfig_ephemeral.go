@@ -160,7 +160,7 @@ func (e *kubeconfigEphemeralResource) Open(
 		resp.Diagnostics.Append(conn.Secrets.ElementsAs(ctx, &secrets, false)...)
 	}
 	switch {
-	case len(secrets) > 0:
+	case conn.derivesFor(name):
 		root, err := capi.ParseRootSecrets(name, secrets)
 		if err != nil {
 			resp.Diagnostics.AddError(

@@ -43,10 +43,11 @@ func (r *clusterResource) externalConnection(
 		return conn.open(ctx, ref.Name.ValueString(), ttl)
 	}
 	conn, cleanup, err := connectionModel{
-		Kubeconfig: mgmt.Kubeconfig,
-		Kubernetes: mgmt.Kubernetes,
-		Endpoint:   types.StringNull(),
-		Secrets:    types.MapNull(types.StringType),
+		Kubeconfig:     mgmt.Kubeconfig,
+		Kubernetes:     mgmt.Kubernetes,
+		Endpoint:       types.StringNull(),
+		Secrets:        types.MapNull(types.StringType),
+		SecretsCluster: types.StringNull(),
 	}.open(ctx, data.Name.ValueString(), ttl)
 	if errors.Is(err, errNoClusterConnection) {
 		return nil, noop, fmt.Errorf(
@@ -93,10 +94,11 @@ func refValue(ctx context.Context, data *clusterResourceModel) (types.Object, di
 		m, d := types.MapValueFrom(ctx, types.StringType, secrets)
 		diags.Append(d...)
 		conn, d = types.ObjectValue(connectionAttrTypes(), map[string]attr.Value{
-			"kubeconfig": types.StringNull(),
-			"kubernetes": types.ObjectNull(kubernetesConfigAttrTypes()),
-			"endpoint":   status.Endpoint,
-			"secrets":    m,
+			"kubeconfig":      types.StringNull(),
+			"kubernetes":      types.ObjectNull(kubernetesConfigAttrTypes()),
+			"endpoint":        status.Endpoint,
+			"secrets":         m,
+			"secrets_cluster": data.Name,
 		})
 		diags.Append(d...)
 	case !mgmt.Cluster.IsNull():
@@ -106,10 +108,11 @@ func refValue(ctx context.Context, data *clusterResourceModel) (types.Object, di
 	case !mgmt.Kubeconfig.IsNull() || !mgmt.Kubernetes.IsNull():
 		var d diag.Diagnostics
 		conn, d = types.ObjectValue(connectionAttrTypes(), map[string]attr.Value{
-			"kubeconfig": mgmt.Kubeconfig,
-			"kubernetes": mgmt.Kubernetes,
-			"endpoint":   types.StringNull(),
-			"secrets":    types.MapNull(types.StringType),
+			"kubeconfig":      mgmt.Kubeconfig,
+			"kubernetes":      mgmt.Kubernetes,
+			"endpoint":        types.StringNull(),
+			"secrets":         types.MapNull(types.StringType),
+			"secrets_cluster": types.StringNull(),
 		})
 		diags.Append(d...)
 	default:

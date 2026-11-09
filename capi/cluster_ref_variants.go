@@ -83,6 +83,10 @@ func clusterRefEphemeralAttribute(desc string) eschema.SingleNestedAttribute {
 						Sensitive:           true,
 						ElementType:         types.StringType,
 					},
+					"secrets_cluster": eschema.StringAttribute{
+						MarkdownDescription: "The self-managed cluster endpoint and secrets belong to. Default the referenced cluster.",
+						Optional:            true,
+					},
 				},
 			},
 		},
@@ -146,6 +150,10 @@ func clusterRefDataSourceAttribute(desc string) dschema.SingleNestedAttribute {
 						Sensitive:           true,
 						ElementType:         types.StringType,
 					},
+					"secrets_cluster": dschema.StringAttribute{
+						MarkdownDescription: "The self-managed cluster endpoint and secrets belong to. Default the referenced cluster.",
+						Optional:            true,
+					},
 				},
 			},
 		},
@@ -206,6 +214,10 @@ func clusterRefActionAttribute(desc string) aschema.SingleNestedAttribute {
 						MarkdownDescription: "Root secrets of a cluster that manages itself.",
 						Optional:            true,
 						ElementType:         types.StringType,
+					},
+					"secrets_cluster": aschema.StringAttribute{
+						MarkdownDescription: "The self-managed cluster endpoint and secrets belong to. Default the referenced cluster.",
+						Optional:            true,
 					},
 				},
 			},

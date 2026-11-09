@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/hashicorp/terraform-plugin-framework/diag"
 	"github.com/hashicorp/terraform-plugin-framework/path"
@@ -95,10 +96,11 @@ func TestClusterResource_ValidateConfig_ManagementConnection(t *testing.T) {
 	kubeconfig := types.StringValue(twoContextKubeconfig)
 	kube := kubeContext(t, ctx, "/etc/kube/config", "admin@talos")
 	ref := clusterRefValue(t, "mgmt", "default", connectionModel{
-		Kubeconfig: kubeconfig,
-		Kubernetes: types.ObjectNull(kubernetesConfigAttrTypes()),
-		Endpoint:   types.StringNull(),
-		Secrets:    types.MapNull(types.StringType),
+		Kubeconfig:     kubeconfig,
+		Kubernetes:     types.ObjectNull(kubernetesConfigAttrTypes()),
+		Endpoint:       types.StringNull(),
+		Secrets:        types.MapNull(types.StringType),
+		SecretsCluster: types.StringNull(),
 	})
 	cases := map[string]struct {
 		mgmt types.Object
@@ -230,10 +232,11 @@ func TestRefValue(t *testing.T) {
 
 	t.Run("management.cluster", func(t *testing.T) {
 		inner := connectionModel{
-			Kubeconfig: types.StringValue(twoContextKubeconfig),
-			Kubernetes: types.ObjectNull(kubernetesConfigAttrTypes()),
-			Endpoint:   types.StringNull(),
-			Secrets:    types.MapNull(types.StringType),
+			Kubeconfig:     types.StringValue(twoContextKubeconfig),
+			Kubernetes:     types.ObjectNull(kubernetesConfigAttrTypes()),
+			Endpoint:       types.StringNull(),
+			Secrets:        types.MapNull(types.StringType),
+			SecretsCluster: types.StringNull(),
 		}
 		data := baseModel(t, ctx)
 		data.Management = managementWith(t, ctx, managementModel{
@@ -381,5 +384,62 @@ func TestPreviousManagementManifests(t *testing.T) {
 	}
 	if len(ids) != 2 || ids[0].Name != "a" || ids[1].Name != "b" {
 		t.Errorf("previous = %+v, want a and b", ids)
+	}
+}
+
+// Review #1: a cluster managed by a self-managed capi_cluster hands its
+// dependents that cluster's connection, whose root secrets are keyed by the
+// managing cluster's name; opening it as the dependent's cluster must work,
+// and the ephemeral kubeconfig must read the dependent's Secret rather than
+// derive the managing cluster's credential.
+func TestRefValue_ManagedBySelfManagedCluster(t *testing.T) {
+	ctx := context.Background()
+	mgmt := baseModel(t, ctx)
+	mgmt.Name = types.StringValue("kairos")
+	mgmt.Management = selfManaged(t, ctx)
+	crt, key := testClusterCA(t)
+	secrets, d := providerSecretsToDynamic(ctx, map[string]string{
+		"kairos-ca/tls.crt": crt,
+		"kairos-ca/tls.key": key,
+	})
+	if d.HasError() {
+		t.Fatal(d)
+	}
+	mgmt.ProviderSecrets = secrets
+	st := nullStatusModel()
+	st.Phase = types.StringValue(string(capi.PhaseReady))
+	st.Endpoint = types.StringValue("https://10.0.0.1:6443")
+	mgmt.Status = mustObject(t, ctx, statusAttrTypes(), st)
+	mgmtRef, d := refValue(ctx, mgmt)
+	if d.HasError() {
+		t.Fatal(d)
+	}
+
+	edge := baseModel(t, ctx)
+	edge.Name = types.StringValue("edge")
+	edge.Management = managementWith(t, ctx, managementModel{Cluster: mgmtRef})
+	edgeRef, d := refValue(ctx, edge)
+	if d.HasError() {
+		t.Fatal(d)
+	}
+	ref, conn, d := readClusterRef(ctx, edgeRef)
+	if d.HasError() {
+		t.Fatal(d)
+	}
+	opened, cleanup, err := conn.open(ctx, ref.Name.ValueString(), time.Hour)
+	if err != nil {
+		t.Fatalf("a dependent of edge cannot reach kairos: %v", err)
+	}
+	defer cleanup()
+	if got := currentServer(t, opened.KubeconfigPath); got != "https://10.0.0.1:6443" {
+		t.Errorf("server = %q, want the managing cluster's endpoint", got)
+	}
+	if conn.derivesFor("edge") {
+		t.Error(
+			"edge's kubeconfig is its Secret on kairos, not a credential derived from kairos's CA",
+		)
+	}
+	if _, kconn, _ := readClusterRef(ctx, mgmtRef); !kconn.derivesFor("kairos") {
+		t.Error("a self-managed cluster's own kubeconfig is derived from its root secrets")
 	}
 }

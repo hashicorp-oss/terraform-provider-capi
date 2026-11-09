@@ -46,6 +46,10 @@ type connectionModel struct {
 	Kubernetes types.Object `tfsdk:"kubernetes"`
 	Endpoint   types.String `tfsdk:"endpoint"`
 	Secrets    types.Map    `tfsdk:"secrets"`
+	// SecretsCluster names the cluster whose root secrets these are (they
+	// are keyed by its name), when not the referenced cluster: a cluster
+	// managed by a self-managed one carries its manager's connection.
+	SecretsCluster types.String `tfsdk:"secrets_cluster"`
 }
 
 // errNoClusterConnection is returned by connectionModel.open when the
@@ -64,10 +68,11 @@ func clusterRefAttrTypes() map[string]attr.Type {
 
 func connectionAttrTypes() map[string]attr.Type {
 	return map[string]attr.Type{
-		"kubeconfig": types.StringType,
-		"kubernetes": types.ObjectType{AttrTypes: kubernetesConfigAttrTypes()},
-		"endpoint":   types.StringType,
-		"secrets":    types.MapType{ElemType: types.StringType},
+		"kubeconfig":      types.StringType,
+		"kubernetes":      types.ObjectType{AttrTypes: kubernetesConfigAttrTypes()},
+		"endpoint":        types.StringType,
+		"secrets":         types.MapType{ElemType: types.StringType},
+		"secrets_cluster": types.StringType,
 	}
 }
 
@@ -176,6 +181,11 @@ func connectionResourceAttributes(computed bool) map[string]schema.Attribute {
 			Computed:            computed,
 			Sensitive:           true,
 		},
+		"secrets_cluster": schema.StringAttribute{
+			MarkdownDescription: "The self-managed cluster `endpoint` and `secrets` belong to. Default the referenced cluster.",
+			Optional:            !computed,
+			Computed:            computed,
+		},
 	}
 }
 
@@ -279,10 +289,11 @@ func readClusterRef(
 		diags diag.Diagnostics
 		ref   clusterRefModel
 		conn  = connectionModel{
-			Kubeconfig: types.StringNull(),
-			Kubernetes: types.ObjectNull(kubernetesConfigAttrTypes()),
-			Endpoint:   types.StringNull(),
-			Secrets:    types.MapNull(types.StringType),
+			Kubeconfig:     types.StringNull(),
+			Kubernetes:     types.ObjectNull(kubernetesConfigAttrTypes()),
+			Endpoint:       types.StringNull(),
+			Secrets:        types.MapNull(types.StringType),
+			SecretsCluster: types.StringNull(),
 		}
 	)
 	switch {
@@ -346,11 +357,12 @@ func (c connectionModel) open(
 	if endpoint == "" {
 		return nil, noop, errors.New("cluster.connection: secrets need the cluster's endpoint")
 	}
-	root, err := capi.ParseRootSecrets(clusterName, secrets)
+	owner := c.secretsOwner(clusterName)
+	root, err := capi.ParseRootSecrets(owner, secrets)
 	if err != nil {
 		return nil, noop, fmt.Errorf("cluster.connection.secrets: %w", err)
 	}
-	raw, err := capi.DeriveKubeconfig(root, endpoint, clusterName, ttl, time.Now())
+	raw, err := capi.DeriveKubeconfig(root, endpoint, owner, ttl, time.Now())
 	if err != nil {
 		return nil, noop, err
 	}
@@ -439,10 +451,11 @@ func splitImportConnection(id string) (string, connectionModel, error) {
 		return "", connectionModel{}, fmt.Errorf("building the import connection: %v", d)
 	}
 	return rest, connectionModel{
-		Kubeconfig: types.StringNull(),
-		Kubernetes: kube,
-		Endpoint:   types.StringNull(),
-		Secrets:    types.MapNull(types.StringType),
+		Kubeconfig:     types.StringNull(),
+		Kubernetes:     kube,
+		Endpoint:       types.StringNull(),
+		Secrets:        types.MapNull(types.StringType),
+		SecretsCluster: types.StringNull(),
 	}, nil
 }
 
@@ -468,4 +481,24 @@ func managementClusterAttribute() schema.SingleNestedAttribute {
 	a.Optional = true
 	a.PlanModifiers = nil
 	return a
+}
+
+// secretsOwner is the cluster the connection's root secrets belong to.
+func (c connectionModel) secretsOwner(clusterName string) string {
+	if !c.SecretsCluster.IsNull() && !c.SecretsCluster.IsUnknown() &&
+		c.SecretsCluster.ValueString() != "" {
+		return c.SecretsCluster.ValueString()
+	}
+	return clusterName
+}
+
+// derivesFor reports whether the referenced cluster's own kubeconfig is
+// derived from the connection's root secrets: only when it is the cluster
+// that manages itself. Any other cluster's kubeconfig is its Secret on the
+// cluster the connection reaches.
+func (c connectionModel) derivesFor(clusterName string) bool {
+	if c.Secrets.IsNull() || c.Secrets.IsUnknown() || len(c.Secrets.Elements()) == 0 {
+		return false
+	}
+	return c.secretsOwner(clusterName) == clusterName
 }
