@@ -152,6 +152,12 @@ func (b *manifestBuilder) clusterClass() ([]unstructured.Unstructured, error) {
 		if md := metadataOf(spec.Labels, spec.Annotations); md != nil {
 			entry["metadata"] = md
 		}
+		if spec.Deletion != nil {
+			entry["deletion"] = spec.Deletion
+		}
+		if spec.HealthCheck != nil {
+			entry["healthCheck"] = spec.HealthCheck
+		}
 		workers = append(workers, entry)
 	}
 
@@ -161,6 +167,13 @@ func (b *manifestBuilder) clusterClass() ([]unstructured.Unstructured, error) {
 			"templateRef":           templateRefOf(cpT),
 			"machineInfrastructure": map[string]any{"templateRef": templateRefOf(cpMT)},
 		},
+	}
+	controlPlane, _ := classSpec["controlPlane"].(map[string]any)
+	if class.ControlPlaneDeletion != nil {
+		controlPlane["deletion"] = class.ControlPlaneDeletion
+	}
+	if class.ControlPlaneHealthCheck != nil {
+		controlPlane["healthCheck"] = class.ControlPlaneHealthCheck
 	}
 	if len(workers) > 0 {
 		classSpec["workers"] = map[string]any{"machineDeployments": workers}

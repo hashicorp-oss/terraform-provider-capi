@@ -9,7 +9,9 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/hashicorp/terraform-plugin-framework/attr"
 	"github.com/hashicorp/terraform-plugin-framework/types"
+	"github.com/hashicorp/terraform-plugin-framework/types/basetypes"
 	"github.com/tinkerbell-community/terraform-provider-capi/internal/capi"
 )
 
@@ -31,11 +33,12 @@ func classModelValue(
 ) types.Object {
 	t.Helper()
 	m := classModel{
-		Name:      types.StringNull(),
-		Variables: types.DynamicNull(),
-		Patches:   types.DynamicNull(),
-		Workers:   types.DynamicNull(),
-		Bootstrap: types.ObjectNull(classBootstrapAttrTypes()),
+		Name:         types.StringNull(),
+		Variables:    types.DynamicNull(),
+		Patches:      types.DynamicNull(),
+		Workers:      types.DynamicNull(),
+		Bootstrap:    types.ObjectNull(classBootstrapAttrTypes()),
+		ControlPlane: types.ObjectNull(classControlPlaneAttrTypes()),
 	}
 	if name != "" {
 		m.Name = types.StringValue(name)
@@ -208,5 +211,61 @@ func TestUpgradeState_V5ClassRefRefused(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "state rm") ||
 		!strings.Contains(err.Error(), "@<context>") {
 		t.Fatalf("err = %v", err)
+	}
+}
+
+func TestBuildCreateOptions_ClassDeletionAndHealthCheck(t *testing.T) {
+	ctx := context.Background()
+	data := talosClassModel(t, ctx)
+	cp, d := types.ObjectValue(classControlPlaneAttrTypes(), map[string]attr.Value{
+		"deletion": mustDynamic(t, map[string]any{"nodeDrainTimeoutSeconds": 600}),
+		"health_check": mustDynamic(
+			t,
+			map[string]any{"checks": map[string]any{"nodeStartupTimeoutSeconds": 1800}},
+		),
+	})
+	if d.HasError() {
+		t.Fatal(d)
+	}
+	var m classModel
+	data.Class.As(ctx, &m, basetypes.ObjectAsOptions{})
+	m.ControlPlane = cp
+	m.Workers = mustDynamic(t, map[string]any{"general": map[string]any{
+		"machine_spec":   map[string]any{},
+		"bootstrap_spec": map[string]any{},
+		"deletion":       map[string]any{"nodeVolumeDetachTimeoutSeconds": 300},
+		"health_check":   map[string]any{"remediation": map[string]any{"maxInFlight": 1}},
+	}})
+	data.Class = mustObject(t, ctx, classAttrTypes(), m)
+
+	if diags := validateConfig(t, ctx, data); diags.HasError() {
+		t.Fatalf("deletion and health_check are valid worker keys: %v", diags)
+	}
+	opts, diags := buildCreateOptions(ctx, data)
+	if diags.HasError() {
+		t.Fatal(diags)
+	}
+	if opts.Class.ControlPlaneDeletion["nodeDrainTimeoutSeconds"] != int64(600) ||
+		opts.Class.ControlPlaneHealthCheck["checks"] == nil {
+		t.Errorf(
+			"control plane = %+v / %+v",
+			opts.Class.ControlPlaneDeletion,
+			opts.Class.ControlPlaneHealthCheck,
+		)
+	}
+	w := opts.Class.Workers["general"]
+	if w.Deletion["nodeVolumeDetachTimeoutSeconds"] != int64(300) ||
+		w.HealthCheck["remediation"] == nil {
+		t.Errorf("worker = %+v", w)
+	}
+
+	obj, d2 := importedClass(ctx, opts.Class)
+	if d2.HasError() {
+		t.Fatal(d2)
+	}
+	var back classModel
+	obj.As(ctx, &back, basetypes.ObjectAsOptions{})
+	if back.ControlPlane.IsNull() {
+		t.Error("import must write class.control_plane")
 	}
 }

@@ -832,6 +832,10 @@ type ClassSpec struct {
 	Variables []any
 	Patches   []any
 	Workers   map[string]WorkerClassSpec
+	// ControlPlaneDeletion and ControlPlaneHealthCheck are the class's
+	// spec.controlPlane.deletion and .healthCheck, passed through.
+	ControlPlaneDeletion    map[string]any
+	ControlPlaneHealthCheck map[string]any
 }
 
 // WorkerClassSpec is one worker class: its machine template spec and its
@@ -842,6 +846,10 @@ type WorkerClassSpec struct {
 	FailureDomain string
 	Labels        map[string]string
 	Annotations   map[string]string
+	// Deletion and HealthCheck are the worker class's deletion and
+	// healthCheck, passed through.
+	Deletion    map[string]any
+	HealthCheck map[string]any
 }
 
 // Template roles: the keys of RecordedTemplate maps.

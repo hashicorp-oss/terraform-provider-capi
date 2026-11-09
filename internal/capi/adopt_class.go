@@ -152,11 +152,8 @@ func (l *LiveCluster) classInputs(in *ClusterInputs) error {
 			cluster.GetName(),
 		)
 	}
-	if _, ok, _ := unstructured.NestedMap(cc.Object, "spec", "controlPlane", "metadata"); ok {
-		return fmt.Errorf(
-			"%s sets spec.controlPlane.metadata, which capi_cluster's class block cannot express",
-			what,
-		)
+	if err := unexpressibleClassFields(cc); err != nil {
+		return fmt.Errorf("%s: %w", what, err)
 	}
 	providerOf := func(role string, want ProviderType) (string, error) {
 		t := l.Templates[role]
@@ -208,6 +205,18 @@ func (l *LiveCluster) classInputs(in *ClusterInputs) error {
 	if cc.GetName() != cluster.GetName() {
 		spec.Name = cc.GetName()
 	}
+	spec.ControlPlaneDeletion, _, _ = unstructured.NestedMap(
+		cc.Object,
+		"spec",
+		"controlPlane",
+		"deletion",
+	)
+	spec.ControlPlaneHealthCheck, _, _ = unstructured.NestedMap(
+		cc.Object,
+		"spec",
+		"controlPlane",
+		"healthCheck",
+	)
 	spec.Variables, _, _ = unstructured.NestedSlice(cc.Object, "spec", "variables")
 	spec.Patches, _, _ = unstructured.NestedSlice(cc.Object, "spec", "patches")
 	bootstrap := ""
@@ -241,6 +250,8 @@ func (l *LiveCluster) classInputs(in *ClusterInputs) error {
 			MachineSpec:   templateSpecOf(l.Templates[RoleWorkerMachine(name)]),
 			BootstrapSpec: templateSpecOf(l.Templates[RoleWorkerBootstrap(name)]),
 		}
+		worker.Deletion, _, _ = unstructured.NestedMap(w, "deletion")
+		worker.HealthCheck, _, _ = unstructured.NestedMap(w, "healthCheck")
 		worker.FailureDomain, _, _ = unstructured.NestedString(w, "failureDomain")
 		worker.Labels, _, _ = unstructured.NestedStringMap(w, "metadata", "labels")
 		worker.Annotations, _, _ = unstructured.NestedStringMap(w, "metadata", "annotations")
@@ -383,4 +394,55 @@ type staticKinds struct{ catalog *KindCatalog }
 
 func (s staticKinds) Kinds(context.Context, *Cluster) (*KindCatalog, error) {
 	return s.catalog, nil
+}
+
+// The ClusterClass fields capi_cluster's class block expresses; any other is
+// refused at import rather than silently dropped.
+var (
+	classSpecFields = map[string]bool{
+		"infrastructure": true,
+		"controlPlane":   true,
+		"workers":        true,
+		"variables":      true,
+		"patches":        true,
+	}
+	classControlPlaneFields = map[string]bool{
+		"templateRef": true, "machineInfrastructure": true, "deletion": true, "healthCheck": true,
+	}
+	classWorkersFields = map[string]bool{"machineDeployments": true}
+	classWorkerFields  = map[string]bool{
+		"class": true, "infrastructure": true, "bootstrap": true, "failureDomain": true,
+		"metadata": true, "deletion": true, "healthCheck": true,
+	}
+)
+
+// unexpressibleClassFields names the ClusterClass fields the class block
+// cannot express.
+func unexpressibleClassFields(cc *unstructured.Unstructured) error {
+	var found []string
+	check := func(m map[string]any, allowed map[string]bool, prefix string) {
+		for k := range m {
+			if !allowed[k] {
+				found = append(found, prefix+k)
+			}
+		}
+	}
+	spec, _, _ := unstructured.NestedMap(cc.Object, "spec")
+	check(spec, classSpecFields, "spec.")
+	cp, _, _ := unstructured.NestedMap(cc.Object, "spec", "controlPlane")
+	check(cp, classControlPlaneFields, "spec.controlPlane.")
+	workers, _, _ := unstructured.NestedMap(cc.Object, "spec", "workers")
+	check(workers, classWorkersFields, "spec.workers.")
+	for _, w := range workerEntries(cc) {
+		name, _, _ := unstructured.NestedString(w, "class")
+		check(w, classWorkerFields, "spec.workers.machineDeployments["+name+"].")
+	}
+	if len(found) == 0 {
+		return nil
+	}
+	sort.Strings(found)
+	return fmt.Errorf(
+		"sets %s, which capi_cluster's class block cannot express",
+		strings.Join(found, ", "),
+	)
 }

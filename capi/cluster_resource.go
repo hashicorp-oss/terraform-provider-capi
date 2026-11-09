@@ -234,8 +234,22 @@ func (r *clusterResource) Schema(
 						Optional:            true,
 					},
 					"workers": schema.DynamicAttribute{
-						MarkdownDescription: "Worker classes, an object keyed by class name: `{ <class> = { machine_spec = {...}, bootstrap_spec = {...}, failure_domain, labels, annotations } }`. `machine_spec` is the infrastructure MachineTemplate spec, `bootstrap_spec` the bootstrap ConfigTemplate spec. Node groups are `capi_machine_deployment` with `class = { name = \"<class>\" }`.",
+						MarkdownDescription: "Worker classes, an object keyed by class name: `{ <class> = { machine_spec = {...}, bootstrap_spec = {...}, failure_domain, labels, annotations, deletion, health_check } }` (`deletion` and `health_check` as CAPI defines the worker class's). `machine_spec` is the infrastructure MachineTemplate spec, `bootstrap_spec` the bootstrap ConfigTemplate spec. Node groups are `capi_machine_deployment` with `class = { name = \"<class>\" }`.",
 						Optional:            true,
+					},
+					"control_plane": schema.SingleNestedAttribute{
+						MarkdownDescription: "The class's control-plane machine lifecycle.",
+						Optional:            true,
+						Attributes: map[string]schema.Attribute{
+							"deletion": schema.DynamicAttribute{
+								MarkdownDescription: "`ClusterClass.spec.controlPlane.deletion` (`nodeDrainTimeoutSeconds`, `nodeVolumeDetachTimeoutSeconds`, `nodeDeletionTimeoutSeconds`), as CAPI defines it.",
+								Optional:            true,
+							},
+							"health_check": schema.DynamicAttribute{
+								MarkdownDescription: "`ClusterClass.spec.controlPlane.healthCheck` (`checks`, `remediation`), as CAPI defines it.",
+								Optional:            true,
+							},
+						},
 					},
 					"bootstrap": schema.SingleNestedAttribute{
 						MarkdownDescription: "The worker classes' bootstrap provider.",

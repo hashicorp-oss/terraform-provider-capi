@@ -101,6 +101,12 @@ func TestReadLiveCluster_TopologyReadsClassAndTemplates(t *testing.T) {
 	if got := in.ClassSpec.Workers["md-0"].BootstrapSpec["talosVersion"]; got != want {
 		t.Errorf("md-0 bootstrap talosVersion = %v, want %v", got, want)
 	}
+	if in.ClassSpec.ControlPlaneDeletion["nodeDrainTimeoutSeconds"] != int64(600) ||
+		in.ClassSpec.ControlPlaneHealthCheck["checks"] == nil ||
+		in.ClassSpec.Workers["gpu"].Deletion["nodeVolumeDetachTimeoutSeconds"] != int64(300) ||
+		in.ClassSpec.Workers["gpu"].HealthCheck["remediation"] == nil {
+		t.Errorf("deletion/healthCheck not read: %+v", in.ClassSpec)
+	}
 	if in.ClassSpec.Workers["gpu"].FailureDomain != "rack-a" ||
 		in.ClassSpec.Workers["gpu"].Labels["gpu"] != "true" {
 		t.Errorf("gpu worker = %+v", in.ClassSpec.Workers["gpu"])
@@ -216,5 +222,28 @@ func TestCheckAdoption_TopologyTemplateRefs(t *testing.T) {
 	err = CheckAdoption(render(opts), live)
 	if err == nil || !strings.Contains(err.Error(), liveNames[RoleControlPlaneTemplate]) {
 		t.Fatalf("err = %v, want one naming the live control-plane template", err)
+	}
+}
+
+// A class field capi_cluster cannot express fails the import instead of
+// being silently dropped.
+func TestLiveCluster_InputsRefusesUnknownClassField(t *testing.T) {
+	live, _ := liveTalosClass(t, func(objs []*unstructured.Unstructured) {
+		for _, o := range objs {
+			if o.GetKind() == "ClusterClass" {
+				_ = unstructured.SetNestedField(
+					o.Object,
+					"Random",
+					"spec",
+					"controlPlane",
+					"namingStrategy",
+					"template",
+				)
+			}
+		}
+	})
+	if _, err := live.Inputs(); err == nil ||
+		!strings.Contains(err.Error(), "spec.controlPlane.namingStrategy") {
+		t.Fatalf("err = %v, want one naming spec.controlPlane.namingStrategy", err)
 	}
 }

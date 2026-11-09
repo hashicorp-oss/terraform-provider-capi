@@ -846,6 +846,19 @@ type classModel struct {
 	Patches   types.Dynamic `tfsdk:"patches"`
 	Workers   types.Dynamic `tfsdk:"workers"`
 	Bootstrap types.Object  `tfsdk:"bootstrap"` // classBootstrapModel
+	// ControlPlane carries the class's spec.controlPlane.deletion and
+	// .healthCheck.
+	ControlPlane types.Object `tfsdk:"control_plane"` // classControlPlaneModel
+}
+
+// classControlPlaneModel is class.control_plane.
+type classControlPlaneModel struct {
+	Deletion    types.Dynamic `tfsdk:"deletion"`
+	HealthCheck types.Dynamic `tfsdk:"health_check"`
+}
+
+func classControlPlaneAttrTypes() map[string]attr.Type {
+	return map[string]attr.Type{"deletion": types.DynamicType, "health_check": types.DynamicType}
 }
 
 // classBootstrapModel names the worker classes' bootstrap provider.
@@ -860,6 +873,9 @@ func classAttrTypes() map[string]attr.Type {
 		"patches":   types.DynamicType,
 		"workers":   types.DynamicType,
 		"bootstrap": types.ObjectType{AttrTypes: classBootstrapAttrTypes()},
+		"control_plane": types.ObjectType{
+			AttrTypes: classControlPlaneAttrTypes(),
+		},
 	}
 }
 
@@ -874,6 +890,8 @@ var classWorkerKeys = map[string]bool{
 	"failure_domain": true,
 	"labels":         true,
 	"annotations":    true,
+	"deletion":       true,
+	"health_check":   true,
 }
 
 // extractClassSpec reads the class block as the engine's ClassSpec; nil
@@ -912,6 +930,15 @@ func extractClassSpec(
 			continue
 		}
 		*f.into = list
+	}
+	if !m.ControlPlane.IsNull() && !m.ControlPlane.IsUnknown() {
+		var cp classControlPlaneModel
+		diags.Append(m.ControlPlane.As(ctx, &cp, basetypes.ObjectAsOptions{})...)
+		del, d := dynamicToMap(cp.Deletion)
+		diags.Append(d...)
+		hc, d := dynamicToMap(cp.HealthCheck)
+		diags.Append(d...)
+		spec.ControlPlaneDeletion, spec.ControlPlaneHealthCheck = del, hc
 	}
 	workers, d := classWorkers(m.Workers)
 	diags.Append(d...)
@@ -966,6 +993,8 @@ func classWorkers(d types.Dynamic) (map[string]capi.WorkerClassSpec, diag.Diagno
 		w.FailureDomain, _ = entry["failure_domain"].(string)
 		w.Labels = stringsOf(entry["labels"])
 		w.Annotations = stringsOf(entry["annotations"])
+		w.Deletion, _ = entry["deletion"].(map[string]any)
+		w.HealthCheck, _ = entry["health_check"].(map[string]any)
 		out[name] = w
 	}
 	return out, diags

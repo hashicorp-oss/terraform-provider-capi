@@ -26,6 +26,13 @@ func classOptions() GenerateOptions {
 		},
 	}
 	opts.Class = &ClassSpec{
+		ControlPlaneDeletion: map[string]any{"nodeDrainTimeoutSeconds": int64(600)},
+		ControlPlaneHealthCheck: map[string]any{
+			"checks": map[string]any{"nodeStartupTimeoutSeconds": int64(1800)},
+			"remediation": map[string]any{
+				"triggerIf": map[string]any{"unhealthyLessThanOrEqualTo": int64(1)},
+			},
+		},
 		Variables: []any{map[string]any{
 			"name":     "talosVersion",
 			"required": true,
@@ -64,6 +71,8 @@ func classOptions() GenerateOptions {
 				BootstrapSpec: map[string]any{"talosVersion": "v1.13"},
 			},
 			"gpu": {
+				Deletion:    map[string]any{"nodeVolumeDetachTimeoutSeconds": int64(300)},
+				HealthCheck: map[string]any{"remediation": map[string]any{"maxInFlight": int64(1)}},
 				MachineSpec: map[string]any{
 					"hardwareAffinity": map[string]any{
 						"required": []any{
@@ -214,5 +223,51 @@ func TestGenerate_ClusterClass_LegacyCoreFails(t *testing.T) {
 	if _, err := gen.Render(context.Background(), &Cluster{}, classOptions()); err == nil ||
 		!strings.Contains(err.Error(), "v1beta2") {
 		t.Fatalf("err = %v, want the v1beta2 contract requirement", err)
+	}
+}
+
+func TestGenerate_ClusterClass_DeletionAndHealthCheck(t *testing.T) {
+	got := renderClass(t, classOptions())
+	cc := findObject(t, got.Manifest, "ClusterClass", "acc")
+	if v, _, _ := unstructured.NestedInt64(
+		cc.Object,
+		"spec",
+		"controlPlane",
+		"deletion",
+		"nodeDrainTimeoutSeconds",
+	); v != 600 {
+		t.Errorf("controlPlane.deletion = %v", v)
+	}
+	if v, _, _ := unstructured.NestedInt64(
+		cc.Object,
+		"spec",
+		"controlPlane",
+		"healthCheck",
+		"checks",
+		"nodeStartupTimeoutSeconds",
+	); v != 1800 {
+		t.Errorf("controlPlane.healthCheck = %v", v)
+	}
+	mds, _, _ := unstructured.NestedSlice(cc.Object, "spec", "workers", "machineDeployments")
+	for _, item := range mds {
+		md, _ := item.(map[string]any)
+		if md["class"] != "gpu" {
+			continue
+		}
+		if v, _, _ := unstructured.NestedInt64(
+			md,
+			"deletion",
+			"nodeVolumeDetachTimeoutSeconds",
+		); v != 300 {
+			t.Errorf("gpu deletion = %v", v)
+		}
+		if v, _, _ := unstructured.NestedInt64(
+			md,
+			"healthCheck",
+			"remediation",
+			"maxInFlight",
+		); v != 1 {
+			t.Errorf("gpu healthCheck = %v", v)
+		}
 	}
 }

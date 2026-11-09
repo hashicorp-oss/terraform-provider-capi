@@ -220,11 +220,12 @@ func importedModel(
 	case in.Class != nil:
 		// A class that was not read: its name only.
 		data.Class, d = types.ObjectValueFrom(ctx, classAttrTypes(), classModel{
-			Name:      stringOrNull(in.Class.Name),
-			Variables: types.DynamicNull(),
-			Patches:   types.DynamicNull(),
-			Workers:   types.DynamicNull(),
-			Bootstrap: types.ObjectNull(classBootstrapAttrTypes()),
+			Name:         stringOrNull(in.Class.Name),
+			Variables:    types.DynamicNull(),
+			Patches:      types.DynamicNull(),
+			Workers:      types.DynamicNull(),
+			Bootstrap:    types.ObjectNull(classBootstrapAttrTypes()),
+			ControlPlane: types.ObjectNull(classControlPlaneAttrTypes()),
 		})
 		diags.Append(d...)
 	}
@@ -458,11 +459,24 @@ func importedClass(ctx context.Context, spec *capi.ClassSpec) (types.Object, dia
 		return v
 	}
 	m := classModel{
-		Name:      stringOrNull(spec.Name),
-		Variables: list(spec.Variables),
-		Patches:   list(spec.Patches),
-		Workers:   types.DynamicNull(),
-		Bootstrap: types.ObjectNull(classBootstrapAttrTypes()),
+		Name:         stringOrNull(spec.Name),
+		Variables:    list(spec.Variables),
+		Patches:      list(spec.Patches),
+		Workers:      types.DynamicNull(),
+		Bootstrap:    types.ObjectNull(classBootstrapAttrTypes()),
+		ControlPlane: types.ObjectNull(classControlPlaneAttrTypes()),
+	}
+	if spec.ControlPlaneDeletion != nil || spec.ControlPlaneHealthCheck != nil {
+		del, d := dynamicFromGo(mapOrNil(spec.ControlPlaneDeletion))
+		diags.Append(d...)
+		hc, d := dynamicFromGo(mapOrNil(spec.ControlPlaneHealthCheck))
+		diags.Append(d...)
+		cp, d := types.ObjectValue(classControlPlaneAttrTypes(), map[string]attr.Value{
+			"deletion":     del,
+			"health_check": hc,
+		})
+		diags.Append(d...)
+		m.ControlPlane = cp
 	}
 	if len(spec.Workers) > 0 {
 		workers := map[string]any{}
@@ -479,6 +493,12 @@ func importedClass(ctx context.Context, spec *capi.ClassSpec) (types.Object, dia
 			}
 			if len(w.Annotations) > 0 {
 				entry["annotations"] = toAnyMap(w.Annotations)
+			}
+			if len(w.Deletion) > 0 {
+				entry["deletion"] = w.Deletion
+			}
+			if len(w.HealthCheck) > 0 {
+				entry["health_check"] = w.HealthCheck
 			}
 			workers[name] = entry
 		}
