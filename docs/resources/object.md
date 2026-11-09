@@ -2,12 +2,12 @@
 page_title: Object (Resource)
 subcategory: ""
 description: |-
-  One object of an installed provider on the management cluster, server-side applied under this provider's field manager: the generic form of the typed object resources, for kinds they do not cover. api_version and kind name the object (take them from data.capi_provider_components); or give kind with provider_type and provider_name and the version is resolved from the installed CRDs at apply. Read compares every field spec sets against the live object; fields a controller owns never show as drift. Import with kind:namespace/name[@<context>].
+  One object of an installed provider on the management cluster, server-side applied under this provider's field manager: the generic form of the typed object resources, for kinds they do not cover. api_version and kind name the object (take them from data.capi_provider_components); or give kind with provider_type and provider_name and the version is resolved from the installed CRDs at apply. Read compares every field spec sets against the live object; fields a controller owns never show as drift. Import with kind:namespace/name[@<context>] (a kind outside the installed providers, such as Tinkerbell's Hardware, as Hardware.tinkerbell.org): the import binds the live object without copying its content, so the first plan after it applies the configured spec, labels and annotations in place.
 ---
 
 # Object (Resource)
 
-One object of an installed provider on the management cluster, server-side applied under this provider's field manager: the generic form of the typed object resources, for kinds they do not cover. `api_version` and `kind` name the object (take them from `data.capi_provider_components`); or give `kind` with `provider_type` and `provider_name` and the version is resolved from the installed CRDs at apply. Read compares every field `spec` sets against the live object; fields a controller owns never show as drift. Import with `kind:namespace/name[@<context>]`.
+One object of an installed provider on the management cluster, server-side applied under this provider's field manager: the generic form of the typed object resources, for kinds they do not cover. `api_version` and `kind` name the object (take them from `data.capi_provider_components`); or give `kind` with `provider_type` and `provider_name` and the version is resolved from the installed CRDs at apply. Read compares every field `spec` sets against the live object; fields a controller owns never show as drift. Import with `kind:namespace/name[@<context>]` (a kind outside the installed providers, such as Tinkerbell's Hardware, as `Hardware.tinkerbell.org`): the import binds the live object without copying its content, so the first plan after it applies the configured `spec`, `labels` and `annotations` in place.
 
 ## Example Usage
 
@@ -172,4 +172,7 @@ The [`terraform import` command](https://developer.hashicorp.com/terraform/cli/c
 # context (KUBE_CONFIG_PATH, else ~/.kube/config); without it, the current one.
 # kind:namespace/name
 terraform import capi_object.pool UnifiIPPool:capi/workers@admin@mgmt
+
+# A kind no CAPI provider serves is named with its group: Kind.group
+terraform import 'capi_object.hardware["node-1"]' Hardware.tinkerbell.org:tinkerbell/node-1@admin@mgmt
 ```

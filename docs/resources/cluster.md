@@ -133,10 +133,11 @@ resource "capi_cluster" "edge" {
 Optional:
 
 - `bootstrap` (Attributes) The worker classes' bootstrap provider. (see [below for nested schema](#nestedatt--class--bootstrap))
+- `control_plane` (Attributes) The class's control-plane machine lifecycle. (see [below for nested schema](#nestedatt--class--control_plane))
 - `name` (String) ClusterClass name. Default the cluster's name; set it to adopt a live class of another name.
 - `patches` (Dynamic) `ClusterClass.spec.patches`, a list as CAPI defines it.
 - `variables` (Dynamic) `ClusterClass.spec.variables`, a list as CAPI defines it.
-- `workers` (Dynamic) Worker classes, an object keyed by class name: `{ <class> = { machine_spec = {...}, bootstrap_spec = {...}, failure_domain, labels, annotations } }`. `machine_spec` is the infrastructure MachineTemplate spec, `bootstrap_spec` the bootstrap ConfigTemplate spec. Node groups are `capi_machine_deployment` with `class = { name = "<class>" }`.
+- `workers` (Dynamic) Worker classes, an object keyed by class name: `{ <class> = { machine_spec = {...}, bootstrap_spec = {...}, failure_domain, labels, annotations, deletion, health_check } }` (`deletion` and `health_check` as CAPI defines the worker class's). `machine_spec` is the infrastructure MachineTemplate spec, `bootstrap_spec` the bootstrap ConfigTemplate spec. Node groups are `capi_machine_deployment` with `class = { name = "<class>" }`.
 
 <a id="nestedatt--class--bootstrap"></a>
 ### Nested Schema for `class.bootstrap`
@@ -144,6 +145,15 @@ Optional:
 Optional:
 
 - `provider` (String) Bootstrap provider name. Default `control_plane.provider` (talos, kubeadm).
+
+
+<a id="nestedatt--class--control_plane"></a>
+### Nested Schema for `class.control_plane`
+
+Optional:
+
+- `deletion` (Dynamic) `ClusterClass.spec.controlPlane.deletion` (`nodeDrainTimeoutSeconds`, `nodeVolumeDetachTimeoutSeconds`, `nodeDeletionTimeoutSeconds`), as CAPI defines it.
+- `health_check` (Dynamic) `ClusterClass.spec.controlPlane.healthCheck` (`checks`, `remediation`), as CAPI defines it.
 
 
 

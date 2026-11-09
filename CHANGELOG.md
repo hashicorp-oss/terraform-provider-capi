@@ -11,6 +11,8 @@ All notable changes to this project will be documented in this file.
 - **`capi_cluster.management.providers` on any management cluster**: init for new entries, upgrade apply for changed ones; providers already installed are adopted; nothing is ever removed from an existing management cluster except, with `management.uninstall`, what this cluster installed. Leave it out to keep hands off providers someone else manages (no clusterctl call at all).
 - **`manifests.management` and `inventory` are owned for the cluster's life**: applied before the cluster objects, carried through the pivot, re-applied when edited, deleted when removed, and on an existing management cluster deleted after the cluster on destroy.
 - **Import adopts a live ClusterClass**: `capi_cluster` import reads the class and every template it references into `class`, `control_plane` and `infrastructure` under their live names, and refuses a template that would re-render differently (adopting it would roll machines). Import IDs take an optional `@<context>` suffix naming the kubeconfig context.
+- **`capi_cluster.class.control_plane { deletion, health_check }`** and per-worker `deletion` and `health_check` render the ClusterClass's machine deletion timeouts and MachineHealthChecks. Import reads them, and refuses a ClusterClass that sets a field `class` cannot express instead of dropping it.
+- **`capi_object` imports objects no CAPI provider serves** by a group-qualified kind (`Hardware.tinkerbell.org:<namespace>/<name>`), resolved through the API server's preferred version.
 - **Direct-mode `capi_machine_deployment` renders its own templates** from `infrastructure = { provider, spec }` and `bootstrap = { provider, spec }`.
 - **`ephemeral.capi_kubeconfig`**: a cluster's kubeconfig from its Secret, or derived from a self-managed cluster's root credential, never written to state.
 - **Data sources** `capi_cluster` and `capi_provider_components`.
@@ -49,4 +51,6 @@ All notable changes to this project will be documented in this file.
 - **A failure after the pivot keeps the captured root credential**, and phase `pivoted` resumes on the cluster itself rather than through a new bootstrap.
 - **A refresh after the move reads the cluster itself** instead of dropping the resource because the bootstrap no longer holds it.
 - **A destroy whose objects were moved to a lost bootstrap cluster fails** instead of reporting success while machines may still run.
+- **Importing a topology `capi_machine_deployment` plans no change**: the import and Read take the entry's variable overrides (`class.variables`), the autoscaler bounds from its annotations, its rollout strategy, and its labels and annotations.
+- **`capi_object` import no longer copies the live object into state.** The spec and manifest stay null until the configuration sets them, so an object's secrets (a Hardware's user data) never reach state or the plan.
 - **The provider example** uses `kubernetes = { ... }` (a nested attribute), and the Kairos example names the template kinds next to their API versions.
