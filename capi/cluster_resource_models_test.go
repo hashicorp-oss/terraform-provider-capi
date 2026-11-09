@@ -821,10 +821,15 @@ func TestBuildCreateOptions_ClassAndNoWait(t *testing.T) {
 	if diags.HasError() {
 		t.Fatal(diags)
 	}
-	if opts.Class == nil || opts.Class.Name != "main" || opts.Infrastructure.Provider != "" ||
+	if opts.ClassRef == nil || opts.ClassRef.Name != "main" || opts.Infrastructure.Provider != "" ||
 		opts.ControlPlane.Template != nil ||
 		*opts.ControlPlane.Replicas != 3 {
-		t.Errorf("class options = %+v %+v %+v", opts.Class, opts.Infrastructure, opts.ControlPlane)
+		t.Errorf(
+			"class options = %+v %+v %+v",
+			opts.ClassRef,
+			opts.Infrastructure,
+			opts.ControlPlane,
+		)
 	}
 	if opts.WaitForReady {
 		t.Error("an empty condition list waits for nothing")

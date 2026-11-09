@@ -648,7 +648,7 @@ func TestManager_CreateCluster_ClusterClassEnablesTopologyGate(t *testing.T) {
 
 	_, err := mgr.CreateCluster(context.Background(), CreateClusterOptions{
 		Name: "cc", Namespace: "default", Providers: dockerProviders(),
-		Variables: map[string]string{"OTHER": "x"}, Class: &ClassRef{Name: "cc"},
+		Variables: map[string]string{"OTHER": "x"}, ClassRef: &ClassRef{Name: "cc"},
 	})
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
@@ -660,8 +660,8 @@ func TestManager_CreateCluster_ClusterClassEnablesTopologyGate(t *testing.T) {
 	if vars["CLUSTER_TOPOLOGY"] != "true" || vars["OTHER"] != "x" {
 		t.Errorf("init variables = %v, want CLUSTER_TOPOLOGY=true added to the caller's", vars)
 	}
-	if len(generator.GenerateCalls) != 1 || generator.GenerateCalls[0].Opts.Class == nil ||
-		generator.GenerateCalls[0].Opts.Class.Name != "cc" {
+	if len(generator.GenerateCalls) != 1 || generator.GenerateCalls[0].Opts.ClassRef == nil ||
+		generator.GenerateCalls[0].Opts.ClassRef.Name != "cc" {
 		t.Error("generator must be asked for a topology on the class")
 	}
 }

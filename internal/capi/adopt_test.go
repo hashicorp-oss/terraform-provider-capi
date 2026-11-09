@@ -223,7 +223,7 @@ func TestCheckAdoption_Mismatches(t *testing.T) {
 	// The configuration sets class; the live Cluster is direct.
 	topology := render(t, GenerateOptions{
 		ClusterName: "dev", Namespace: "capi", KubernetesVersion: "v1.31.0",
-		Class: &ClassRef{Name: "main"},
+		ClassRef: &ClassRef{Name: "main"},
 	})
 	if err := CheckAdoption(
 		topology,
@@ -241,7 +241,7 @@ func TestLiveCluster_TopologyInputs(t *testing.T) {
 	replicas := int64(3)
 	objs := render(t, GenerateOptions{
 		ClusterName: "talos", Namespace: "tinkerbell", KubernetesVersion: "v1.37.0",
-		Class:        &ClassRef{Name: "talos", Namespace: "tinkerbell"},
+		ClassRef:     &ClassRef{Name: "talos", Namespace: "tinkerbell"},
 		ControlPlane: ControlPlaneSpec{Replicas: &replicas},
 		Network: NetworkConfig{
 			ControlPlaneEndpoint: &APIEndpoint{Host: "10.1.40.100", Port: 6443},
@@ -281,7 +281,7 @@ func TestLiveCluster_TopologyInputs(t *testing.T) {
 
 	other := render(t, GenerateOptions{
 		ClusterName: "talos", Namespace: "tinkerbell", KubernetesVersion: "v1.37.0",
-		Class: &ClassRef{Name: "talos-v2"},
+		ClassRef: &ClassRef{Name: "talos-v2"},
 	})
 	if err := CheckAdoption(
 		other,

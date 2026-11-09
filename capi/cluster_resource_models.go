@@ -1230,7 +1230,7 @@ func buildCreateOptions(
 	}
 	class, d := extractClass(ctx, data)
 	diags.Append(d...)
-	opts.Class = class
+	opts.ClassRef = class
 
 	// Wait
 	wait, d := extractWait(ctx, data)

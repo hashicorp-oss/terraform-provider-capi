@@ -33,12 +33,25 @@ func NewManifestGenerator(resolver KindResolver) *CatalogManifestGenerator {
 	return &CatalogManifestGenerator{resolver: resolver}
 }
 
-// Generate implements ManifestGenerator.
+// Generate renders the manifest alone.
 func (g *CatalogManifestGenerator) Generate(
 	ctx context.Context,
 	mgmt *Cluster,
 	opts GenerateOptions,
 ) ([]byte, error) {
+	out, err := g.Render(ctx, mgmt, opts)
+	if err != nil {
+		return nil, err
+	}
+	return out.Manifest, nil
+}
+
+// Render implements ManifestGenerator.
+func (g *CatalogManifestGenerator) Render(
+	ctx context.Context,
+	mgmt *Cluster,
+	opts GenerateOptions,
+) (*Generated, error) {
 	catalog, err := g.resolver.Kinds(ctx, mgmt)
 	if err != nil {
 		return nil, fmt.Errorf("discovering provider kinds: %w", err)
@@ -48,15 +61,22 @@ func (g *CatalogManifestGenerator) Generate(
 		return nil, err
 	}
 	var objs []unstructured.Unstructured
-	if opts.Class != nil {
-		objs, err = b.topology()
-	} else {
+	switch {
+	case opts.Class != nil:
+		objs, err = b.clusterClass()
+	case opts.ClassRef != nil:
+		objs, err = b.topologyOnClassRef()
+	default:
 		objs, err = b.direct()
 	}
 	if err != nil {
 		return nil, err
 	}
-	return renderManifest(objs)
+	manifest, err := renderManifest(objs)
+	if err != nil {
+		return nil, err
+	}
+	return &Generated{Manifest: manifest, Templates: b.used}, nil
 }
 
 // manifestBuilder holds the resolved providers shared by both generation modes.
@@ -66,6 +86,9 @@ type manifestBuilder struct {
 	coreVersion string
 	infra       ProviderConfig
 	cp          ProviderConfig
+	bootstrap   ProviderConfig
+	// used records every generated template's name and hash, by role.
+	used map[string]RecordedTemplate
 }
 
 // defaultProviderName is what clusterctl init installs when a control-plane
@@ -77,8 +100,13 @@ func newManifestBuilder(catalog *KindCatalog, opts GenerateOptions) (*manifestBu
 	if err != nil {
 		return nil, err
 	}
-	b := &manifestBuilder{catalog: catalog, opts: opts, coreVersion: core}
-	if opts.Class != nil {
+	b := &manifestBuilder{
+		catalog:     catalog,
+		opts:        opts,
+		coreVersion: core,
+		used:        map[string]RecordedTemplate{},
+	}
+	if opts.ClassRef != nil {
 		return b, nil
 	}
 	b.infra = providerNamed(
@@ -95,6 +123,13 @@ func newManifestBuilder(catalog *KindCatalog, opts GenerateOptions) (*manifestBu
 	b.cp = providerNamed(opts.Providers, ProviderTypeControlPlane, opts.ControlPlane.Provider)
 	if b.cp.Name == "" {
 		b.cp = ProviderConfig{Type: ProviderTypeControlPlane, Name: defaultProviderName}
+	}
+	if opts.Class != nil {
+		name := opts.Class.BootstrapProvider
+		if name == "" {
+			name = b.cp.Name
+		}
+		b.bootstrap = providerNamed(opts.Providers, ProviderTypeBootstrap, name)
 	}
 	return b, nil
 }
@@ -185,7 +220,12 @@ func (b *manifestBuilder) direct() ([]unstructured.Unstructured, error) {
 		if err != nil {
 			return nil, err
 		}
-		cpMT, err := b.templateObject(infraMTGVK, cpName, b.opts.ControlPlane.TemplateSpec)
+		cpMT, err := b.templateObject(
+			infraMTGVK,
+			cpName,
+			b.opts.ControlPlane.TemplateSpec,
+			RoleControlPlaneMachine,
+		)
 		if err != nil {
 			return nil, err
 		}
@@ -203,33 +243,73 @@ func (b *manifestBuilder) direct() ([]unstructured.Unstructured, error) {
 	return append(objs, controlPlane), nil
 }
 
-// templateObject renders an immutable template named <base>-<hash of spec>.
+// templateObject renders the cluster's template of a role and records the
+// name it got.
 func (b *manifestBuilder) templateObject(
 	gvk schema.GroupVersionKind,
 	base string,
 	spec map[string]any,
+	role string,
 ) (unstructured.Unstructured, error) {
+	obj, rec, err := TemplateObject(
+		gvk,
+		b.opts.Namespace,
+		base,
+		b.opts.ClusterName,
+		spec,
+		b.opts.Recorded[role],
+	)
+	if err != nil {
+		return obj, err
+	}
+	b.used[role] = rec
+	return obj, nil
+}
+
+// TemplateObject renders an immutable template: spec wrapped as
+// {"template": {"spec": spec}} (nil is {}), named <base>-<8 hex sha256 of
+// the wrapped spec>, unless recorded names a template whose spec hashed the
+// same: then that name, so templates adopted under other names keep them.
+// It returns the object and the name and hash it was rendered with.
+func TemplateObject(
+	gvk schema.GroupVersionKind,
+	namespace, base, cluster string,
+	spec map[string]any,
+	recorded RecordedTemplate,
+) (unstructured.Unstructured, RecordedTemplate, error) {
 	if spec == nil {
 		spec = map[string]any{}
 	}
 	full := map[string]any{"template": map[string]any{"spec": spec}}
 	h, err := specHash(full)
 	if err != nil {
-		return unstructured.Unstructured{}, fmt.Errorf(
+		return unstructured.Unstructured{}, RecordedTemplate{}, fmt.Errorf(
 			"hashing %s %s spec: %w",
 			gvk.Kind,
 			base,
 			err,
 		)
 	}
-	obj := b.newObject(gvk, base+"-"+h)
+	name := base + "-" + h
+	if recorded.Name != "" && recorded.Hash == h {
+		name = recorded.Name
+	}
+	obj := unstructured.Unstructured{Object: map[string]any{}}
+	obj.SetAPIVersion(gvk.GroupVersion().String())
+	obj.SetKind(gvk.Kind)
+	obj.SetName(name)
+	obj.SetNamespace(namespace)
+	if cluster != "" {
+		obj.SetLabels(map[string]string{clusterNameLabel: cluster})
+	}
 	obj.Object["spec"] = full
-	return obj, nil
+	return obj, RecordedTemplate{Name: name, Hash: h}, nil
 }
 
-// topology generates a Cluster whose spec.topology refers to an existing
-// ClusterClass: v1beta2 classRef, or the legacy class and classNamespace.
-func (b *manifestBuilder) topology() ([]unstructured.Unstructured, error) {
+// topologyOnClassRef generates a Cluster whose spec.topology refers to an
+// existing ClusterClass: v1beta2 classRef, or the legacy class and
+// classNamespace.
+func (b *manifestBuilder) topologyOnClassRef() ([]unstructured.Unstructured, error) {
 	name := b.opts.ClusterName
 	if b.opts.KubernetesVersion == "" {
 		return nil, fmt.Errorf(
@@ -241,7 +321,7 @@ func (b *manifestBuilder) topology() ([]unstructured.Unstructured, error) {
 	if err != nil {
 		return nil, err
 	}
-	class := b.opts.Class
+	class := b.opts.ClassRef
 	topology := map[string]any{"version": b.opts.KubernetesVersion}
 	if b.coreRefShape() == RefShapeContract {
 		ref := map[string]any{"name": class.Name}

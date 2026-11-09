@@ -169,7 +169,7 @@ func (m *Manager) CreateCluster(
 ) (*ClusterResult, error) {
 	m.logger.Printf("Starting cluster creation: %s", opts.Name)
 
-	if opts.Class == nil && opts.Infrastructure.Provider == "" {
+	if opts.Class == nil && opts.ClassRef == nil && opts.Infrastructure.Provider == "" {
 		if _, ok := opts.Providers.Infrastructure(); !ok {
 			return nil, fmt.Errorf(
 				"creating cluster %s: no infrastructure provider configured",
@@ -282,7 +282,7 @@ func (m *Manager) CreateCluster(
 	// Step 3: Generate the cluster manifest from the installed provider CRDs
 	m.logger.Printf("Generating cluster manifest for %s", opts.Name)
 
-	manifest, err := m.generator.Generate(ctx, mgmtCluster, generateOptions(opts, namespace))
+	generated, err := m.generator.Render(ctx, mgmtCluster, generateOptions(opts, namespace))
 	if err != nil {
 		return fail(fmt.Errorf("generating cluster manifest: %w", err))
 	}
@@ -331,7 +331,7 @@ func (m *Manager) CreateCluster(
 
 	// Step 4: Apply the manifest to the management cluster
 	m.logger.Printf("Applying cluster manifest for %s", opts.Name)
-	if err := m.applier.Apply(ctx, mgmtCluster, manifest); err != nil {
+	if err := m.applier.Apply(ctx, mgmtCluster, generated.Manifest); err != nil {
 		return fail(fmt.Errorf("applying cluster manifest: %w", err))
 	}
 
@@ -341,6 +341,7 @@ func (m *Manager) CreateCluster(
 			Namespace: namespace,
 		},
 		BootstrapCluster: bootstrapCluster,
+		Templates:        generated.Templates,
 	}
 	// Surface any provider-specific secrets the bootstrapper generated (e.g. the
 	// Talos machine-secrets bundle) so the caller can persist them in state.
@@ -1246,7 +1247,7 @@ func (m *Manager) installAddons(ctx context.Context, cluster *Cluster, set Addon
 // CLUSTER_TOPOLOGY=true when a ClusterClass is generated, since the gate is
 // off by default in cluster-api.
 func initVariables(opts CreateClusterOptions) map[string]string {
-	if opts.Class == nil {
+	if opts.Class == nil && opts.ClassRef == nil {
 		return opts.Variables
 	}
 	vars := make(map[string]string, len(opts.Variables)+1)
@@ -1344,7 +1345,10 @@ func generateOptions(opts CreateClusterOptions, namespace string) GenerateOption
 		Network:           opts.Network,
 		Infrastructure:    opts.Infrastructure,
 		ControlPlane:      opts.ControlPlane,
+		ClassRef:          opts.ClassRef,
 		Class:             opts.Class,
+		Variables:         opts.TopologyVariables,
+		Recorded:          opts.Recorded,
 	}
 }
 
@@ -1361,9 +1365,9 @@ func (m *Manager) RenderCluster(
 		namespace = "default"
 	}
 	mgmt := &Cluster{Name: "management", KubeconfigPath: opts.ManagementKubeconfig}
-	manifest, err := m.generator.Generate(ctx, mgmt, generateOptions(opts, namespace))
+	generated, err := m.generator.Render(ctx, mgmt, generateOptions(opts, namespace))
 	if err != nil {
 		return nil, fmt.Errorf("rendering cluster %s: %w", opts.Name, err)
 	}
-	return DecodeDocuments(manifest)
+	return DecodeDocuments(generated.Manifest)
 }

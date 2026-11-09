@@ -107,21 +107,22 @@ type MockManifestGenerator struct {
 	}
 }
 
-func (m *MockManifestGenerator) Generate(
+func (m *MockManifestGenerator) Render(
 	ctx context.Context,
 	cluster *Cluster,
 	opts GenerateOptions,
-) ([]byte, error) {
+) (*Generated, error) {
 	m.GenerateCalls = append(m.GenerateCalls, struct {
 		Cluster *Cluster
 		Opts    GenerateOptions
 	}{cluster, opts})
 	if m.GenerateFunc != nil {
-		return m.GenerateFunc(ctx, cluster, opts)
+		out, err := m.GenerateFunc(ctx, cluster, opts)
+		return &Generated{Manifest: out}, err
 	}
-	return []byte(
+	return &Generated{Manifest: []byte(
 		"apiVersion: cluster.x-k8s.io/v1beta1\nkind: Cluster\nmetadata:\n  name: test\n",
-	), nil
+	)}, nil
 }
 
 // MockApplier is a test double for the Applier interface.

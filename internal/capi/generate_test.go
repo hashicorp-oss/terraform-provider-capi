@@ -477,7 +477,7 @@ func findObject(t *testing.T, manifest []byte, kind, name string) *unstructured.
 func TestGenerate_Topology_ClassRef(t *testing.T) {
 	gen := generatorFor(t, "core.yaml", "capt.yaml", "cacppt.yaml", "cabpt.yaml")
 	opts := tinkerbellTalosOptions()
-	opts.Class = &ClassRef{Name: "prod", Namespace: "capi"}
+	opts.ClassRef = &ClassRef{Name: "prod", Namespace: "capi"}
 	got, err := gen.Generate(context.Background(), &Cluster{Name: "mgmt"}, opts)
 	if err != nil {
 		t.Fatal(err)
@@ -509,7 +509,7 @@ func TestGenerate_Topology_ClassRef(t *testing.T) {
 	}
 
 	// A class in another namespace is named.
-	opts.Class = &ClassRef{Name: "prod", Namespace: "classes"}
+	opts.ClassRef = &ClassRef{Name: "prod", Namespace: "classes"}
 	got, _ = gen.Generate(context.Background(), &Cluster{}, opts)
 	cluster := findObject(t, got, "Cluster", "acc")
 	if ns, _, _ := unstructured.NestedString(
@@ -529,7 +529,7 @@ func TestGenerate_Topology_LegacyClass(t *testing.T) {
 		ClusterName:       "old",
 		Namespace:         "default",
 		KubernetesVersion: "v1.29.0",
-		Class: &ClassRef{
+		ClassRef: &ClassRef{
 			Name:      "main",
 			Namespace: "classes",
 		},
@@ -552,7 +552,7 @@ func TestGenerate_Topology_LegacyClass(t *testing.T) {
 func TestGenerate_Topology_RequiresKubernetesVersion(t *testing.T) {
 	gen := generatorFor(t, "core.yaml", "capt.yaml", "cacppt.yaml", "cabpt.yaml")
 	opts := tinkerbellTalosOptions()
-	opts.Class = &ClassRef{Name: "prod"}
+	opts.ClassRef = &ClassRef{Name: "prod"}
 	opts.KubernetesVersion = ""
 	_, err := gen.Generate(context.Background(), &Cluster{}, opts)
 	if err == nil || !strings.Contains(err.Error(), "kubernetes_version") {

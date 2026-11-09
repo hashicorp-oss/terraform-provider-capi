@@ -138,6 +138,10 @@ type ClusterResult struct {
 	// Phase is the phase the workflow finished in: PhaseReady.
 	Phase Phase
 
+	// Templates are the generated templates' names and spec hashes, by
+	// role, for the next run's GenerateOptions.Recorded.
+	Templates map[string]RecordedTemplate
+
 	// Conditions are the Cluster object's status conditions.
 	Conditions []Condition
 
@@ -191,8 +195,20 @@ type CreateClusterOptions struct {
 	// (default: the one in Providers) and spec.
 	Infrastructure InfrastructureSpec
 
-	// Class, when set, makes the Cluster a topology of this ClusterClass.
-	Class *ClassRef
+	// ClassRef, when set, makes the Cluster a topology of this existing
+	// ClusterClass.
+	ClassRef *ClassRef
+
+	// Class, when set, generates the cluster's ClusterClass and its
+	// templates, and makes the Cluster a topology of it.
+	Class *ClassSpec
+
+	// TopologyVariables are spec.topology.variables, by name (with Class).
+	TopologyVariables map[string]any
+
+	// Recorded are the template names in use, by role: a template whose
+	// spec still hashes the same keeps its recorded name.
+	Recorded map[string]RecordedTemplate
 
 	// OnPhase, when set, is called as the creation workflow advances.
 	OnPhase func(Phase)
@@ -358,9 +374,19 @@ type GenerateOptions struct {
 	// both modes; the rest is direct mode only.
 	ControlPlane ControlPlaneSpec
 
-	// Class, when set, generates a Cluster whose spec.topology refers to
-	// an existing ClusterClass instead of the direct objects.
-	Class *ClassRef
+	// ClassRef, when set, generates a Cluster whose spec.topology refers
+	// to an existing ClusterClass instead of the direct objects.
+	ClassRef *ClassRef
+
+	// Class, when set, generates the ClusterClass, its templates and a
+	// Cluster whose spec.topology refers to it.
+	Class *ClassSpec
+
+	// Variables are spec.topology.variables, by name (with Class).
+	Variables map[string]any
+
+	// Recorded are the template names in use, by role.
+	Recorded map[string]RecordedTemplate
 }
 
 // InfrastructureSpec is the cluster's infrastructure object in direct mode.
@@ -780,4 +806,57 @@ type Condition struct {
 	Status  string
 	Reason  string
 	Message string
+}
+
+// RecordedTemplate is a generated template's name and the hash of the spec
+// it was generated from.
+type RecordedTemplate struct {
+	Name string `json:"name"`
+	Hash string `json:"hash"`
+}
+
+// ClassSpec is the ClusterClass a cluster generates from its own specs:
+// the infrastructure ClusterTemplate from Infrastructure.Spec, the
+// ControlPlaneTemplate from ControlPlane.Spec, the control-plane machine
+// template from ControlPlane.TemplateSpec, and one worker class per
+// Workers entry.
+type ClassSpec struct {
+	// Name of the ClusterClass; default the cluster's name.
+	Name string
+	// BootstrapProvider of the worker classes; default the control-plane
+	// provider (talos/talos, kubeadm/kubeadm).
+	BootstrapProvider string
+	// Variables and Patches pass through as CAPI defines them.
+	Variables []any
+	Patches   []any
+	Workers   map[string]WorkerClassSpec
+}
+
+// WorkerClassSpec is one worker class: its machine template spec and its
+// bootstrap config template spec.
+type WorkerClassSpec struct {
+	MachineSpec   map[string]any
+	BootstrapSpec map[string]any
+	FailureDomain string
+	Labels        map[string]string
+	Annotations   map[string]string
+}
+
+// Template roles: the keys of RecordedTemplate maps.
+const (
+	RoleClusterTemplate      = "cluster"
+	RoleControlPlaneTemplate = "control-plane"
+	RoleControlPlaneMachine  = "control-plane-machine"
+)
+
+// RoleWorkerMachine is the role of a worker class's machine template.
+func RoleWorkerMachine(class string) string { return "worker/" + class + "/machine" }
+
+// RoleWorkerBootstrap is the role of a worker class's bootstrap template.
+func RoleWorkerBootstrap(class string) string { return "worker/" + class + "/bootstrap" }
+
+// Generated is a rendered cluster manifest and the templates it names.
+type Generated struct {
+	Manifest  []byte
+	Templates map[string]RecordedTemplate
 }

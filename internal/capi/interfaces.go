@@ -74,8 +74,7 @@ type Installer interface {
 // ManifestGenerator builds the workload cluster's CAPI objects from the
 // configured providers, using the CRDs installed on the management cluster.
 type ManifestGenerator interface {
-	// Generate returns a multi-document YAML manifest for the cluster.
-	Generate(ctx context.Context, mgmt *Cluster, opts GenerateOptions) ([]byte, error)
+	Render(ctx context.Context, mgmt *Cluster, opts GenerateOptions) (*Generated, error)
 }
 
 // ManifestApplier applies Kubernetes manifests to a cluster.
