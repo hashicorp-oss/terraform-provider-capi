@@ -29,6 +29,10 @@ type LiveCluster struct {
 	// MachineTemplate is the control plane's machine template (direct mode,
 	// when the control plane references one).
 	MachineTemplate *unstructured.Unstructured
+	// Class is the ClusterClass a topology Cluster instantiates, and
+	// Templates the templates it references, by role.
+	Class     *unstructured.Unstructured
+	Templates map[string]*unstructured.Unstructured
 
 	catalog *KindCatalog
 }
@@ -61,6 +65,16 @@ type ClusterInputs struct {
 	// Template references it.
 	MachineSpec map[string]any
 	Template    *TypedRef
+
+	// Topology mode, read from the ClusterClass: the class as capi_cluster
+	// generates it, the cluster's topology variables, the infrastructure
+	// and control-plane template specs, and every template's live name with
+	// the hash the generator gives its spec.
+	ClassSpec          *ClassSpec
+	TopologyVariables  map[string]any
+	InfrastructureSpec map[string]any
+	ControlPlaneSpec   map[string]any
+	Recorded           map[string]RecordedTemplate
 }
 
 // liveRef is a reference read from an object, in either shape: v1beta2
@@ -168,6 +182,9 @@ func readLiveCluster(
 	}
 	live := &LiveCluster{Cluster: obj, catalog: catalog}
 	if isTopology(obj) {
+		if err := live.readClass(ctx, client, core); err != nil {
+			return nil, err
+		}
 		return live, nil
 	}
 	cpRef := readRef(obj.Object, "spec", "controlPlaneRef")
@@ -206,6 +223,11 @@ func (l *LiveCluster) Inputs() (*ClusterInputs, error) {
 		in.Class = liveClass(l.Cluster)
 		if r, ok, _ := unstructured.NestedInt64(topology, "controlPlane", "replicas"); ok {
 			in.ControlPlaneReplicas = &r
+		}
+		if l.Class != nil {
+			if err := l.classInputs(in); err != nil {
+				return nil, err
+			}
 		}
 		return in, nil
 	}
@@ -349,6 +371,19 @@ func CheckAdoption(rendered []*unstructured.Unstructured, live *LiveCluster) err
 	case wantTopology:
 		if want, got := liveClass(cluster), liveClass(live.Cluster); *want != *got {
 			differ("spec.topology class", classString(*want), classString(*got))
+		}
+		if cc := byKind[schema.GroupKind{Group: clusterAPIGroup, Kind: "ClusterClass"}]; cc != nil &&
+			live.Class != nil {
+			for _, p := range classTemplatePaths(live.Class) {
+				want, got := readRef(cc.Object, p.path...), readRef(live.Class.Object, p.path...)
+				if p.worker != "" {
+					want = workerRef(cc, p.worker, p.path...)
+					got = workerRef(live.Class, p.worker, p.path...)
+				}
+				if !want.equal(got) {
+					differ("ClusterClass "+p.where, want, got)
+				}
+			}
 		}
 	default:
 		for _, field := range []string{"infrastructureRef", "controlPlaneRef"} {

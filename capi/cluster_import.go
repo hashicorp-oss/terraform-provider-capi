@@ -143,6 +143,11 @@ func (r *clusterResource) ImportState(
 	}
 	data, d := importedModel(ctx, namespace, name, in)
 	resp.Diagnostics.Append(d...)
+	if len(in.Recorded) > 0 {
+		// The class's templates keep their live names until their specs change.
+		resp.Diagnostics.Append(
+			saveTemplateRecord(ctx, resp.Private, &templateRecord{Current: in.Recorded})...)
+	}
 	mgmt := nullManagement()
 	mgmt.Kubernetes = conn.Kubernetes
 	data.Management, d = types.ObjectValueFrom(ctx, managementAttrTypes(), mgmt)
@@ -206,8 +211,14 @@ func importedModel(
 	data.Network, d = networkFromLive(ctx, in.Network)
 	diags.Append(d...)
 
-	if in.Class != nil {
-		// The class's name only, until import reads the class itself.
+	switch {
+	case in.ClassSpec != nil:
+		data.Class, d = importedClass(ctx, in.ClassSpec)
+		diags.Append(d...)
+		data.Variables, d = dynamicFromGo(mapOrNil(in.TopologyVariables))
+		diags.Append(d...)
+	case in.Class != nil:
+		// A class that was not read: its name only.
 		data.Class, d = types.ObjectValueFrom(ctx, classAttrTypes(), classModel{
 			Name:      stringOrNull(in.Class.Name),
 			Variables: types.DynamicNull(),
@@ -218,12 +229,14 @@ func importedModel(
 		diags.Append(d...)
 	}
 	if in.Infrastructure != "" {
+		infraSpec, d := dynamicFromGo(mapOrNil(in.InfrastructureSpec))
+		diags.Append(d...)
 		data.Infrastructure, d = types.ObjectValueFrom(
 			ctx,
 			infrastructureSpecAttrTypes(),
 			infrastructureSpecModel{
 				Provider: types.StringValue(in.Infrastructure),
-				Spec:     types.DynamicNull(),
+				Spec:     infraSpec,
 			},
 		)
 		diags.Append(d...)
@@ -244,6 +257,10 @@ func importedModel(
 	}
 	if in.MachineSpec != nil {
 		cp.MachineSpec, d = dynamicFromMap(in.MachineSpec)
+		diags.Append(d...)
+	}
+	if len(in.ControlPlaneSpec) > 0 {
+		cp.Spec, d = dynamicFromMap(in.ControlPlaneSpec)
 		diags.Append(d...)
 	}
 	if !cp.Provider.IsNull() || !cp.Replicas.IsNull() || !cp.Infrastructure.IsNull() ||
@@ -340,6 +357,7 @@ func (r *clusterResource) verifyAdoption(
 	ctx context.Context,
 	plan, state *clusterResourceModel,
 	cp *capi.Checkpoint,
+	recorded map[string]capi.RecordedTemplate,
 ) diag.Diagnostics {
 	var diags diag.Diagnostics
 	kubeconfig, cleanup, err := r.managementKubeconfig(ctx, state, cp)
@@ -352,6 +370,9 @@ func (r *clusterResource) verifyAdoption(
 	}
 	opts, d := buildCreateOptions(ctx, plan)
 	diags.Append(d...)
+	if opts != nil {
+		opts.Recorded = recorded
+	}
 	if diags.HasError() {
 		return diags
 	}
@@ -415,4 +436,73 @@ func boolRequiresReplaceIfRecorded() planmodifier.Bool {
 		desc,
 		desc,
 	)
+}
+
+// mapOrNil is nil for an empty map: an empty spec renders as a null one.
+func mapOrNil(m map[string]any) any {
+	if len(m) == 0 {
+		return nil
+	}
+	return m
+}
+
+// importedClass is the class block a live ClusterClass reads back as.
+func importedClass(ctx context.Context, spec *capi.ClassSpec) (types.Object, diag.Diagnostics) {
+	var diags diag.Diagnostics
+	list := func(l []any) types.Dynamic {
+		if l == nil {
+			return types.DynamicNull()
+		}
+		v, d := dynamicFromGo(l)
+		diags.Append(d...)
+		return v
+	}
+	m := classModel{
+		Name:      stringOrNull(spec.Name),
+		Variables: list(spec.Variables),
+		Patches:   list(spec.Patches),
+		Workers:   types.DynamicNull(),
+		Bootstrap: types.ObjectNull(classBootstrapAttrTypes()),
+	}
+	if len(spec.Workers) > 0 {
+		workers := map[string]any{}
+		for name, w := range spec.Workers {
+			entry := map[string]any{
+				"machine_spec":   w.MachineSpec,
+				"bootstrap_spec": w.BootstrapSpec,
+			}
+			if w.FailureDomain != "" {
+				entry["failure_domain"] = w.FailureDomain
+			}
+			if len(w.Labels) > 0 {
+				entry["labels"] = toAnyMap(w.Labels)
+			}
+			if len(w.Annotations) > 0 {
+				entry["annotations"] = toAnyMap(w.Annotations)
+			}
+			workers[name] = entry
+		}
+		v, d := dynamicFromGo(workers)
+		diags.Append(d...)
+		m.Workers = v
+	}
+	if spec.BootstrapProvider != "" {
+		b, d := types.ObjectValueFrom(ctx, classBootstrapAttrTypes(), classBootstrapModel{
+			Provider: types.StringValue(spec.BootstrapProvider),
+		})
+		diags.Append(d...)
+		m.Bootstrap = b
+	}
+	obj, d := types.ObjectValueFrom(ctx, classAttrTypes(), m)
+	diags.Append(d...)
+	return obj, diags
+}
+
+// toAnyMap widens a string map.
+func toAnyMap(in map[string]string) map[string]any {
+	out := make(map[string]any, len(in))
+	for k, v := range in {
+		out[k] = v
+	}
+	return out
 }

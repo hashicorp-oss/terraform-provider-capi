@@ -1361,7 +1361,9 @@ func (r *clusterResource) Update(
 	// The first update after an import applies nothing that would re-point
 	// the live Cluster at other objects.
 	if imported {
-		resp.Diagnostics.Append(r.verifyAdoption(ctx, &plan, &state, cp)...)
+		rec, d := loadTemplateRecord(ctx, req.Private)
+		resp.Diagnostics.Append(d...)
+		resp.Diagnostics.Append(r.verifyAdoption(ctx, &plan, &state, cp, rec.Current)...)
 		if resp.Diagnostics.HasError() {
 			return
 		}

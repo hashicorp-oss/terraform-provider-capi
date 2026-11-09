@@ -601,7 +601,7 @@ func TestClusterResource_VerifyAdoption(t *testing.T) {
 	liveClusterFor = func(context.Context, string, string, string) (*capi.LiveCluster, error) { return live, nil }
 	t.Cleanup(func() { liveClusterFor = prev })
 
-	if d := r.verifyAdoption(ctx, &plan, &state, &capi.Checkpoint{}); d.HasError() {
+	if d := r.verifyAdoption(ctx, &plan, &state, &capi.Checkpoint{}, nil); d.HasError() {
 		t.Fatalf("matching cluster refused: %v", d)
 	}
 
@@ -613,7 +613,7 @@ func TestClusterResource_VerifyAdoption(t *testing.T) {
 		"controlPlaneRef",
 		"name",
 	)
-	d = r.verifyAdoption(ctx, &plan, &state, &capi.Checkpoint{})
+	d = r.verifyAdoption(ctx, &plan, &state, &capi.Checkpoint{}, nil)
 	if !d.HasError() {
 		t.Fatal("a Cluster with another control plane was accepted")
 	}

@@ -250,16 +250,23 @@ func TestLiveCluster_TopologyInputs(t *testing.T) {
 		},
 	})
 	client, _ := newFakeObjectClient(t, runtimeObjects(objs)...)
-	live, err := readLiveCluster(
+	// A class that cannot be read fails the read: import needs it.
+	if _, err := readLiveCluster(
 		context.Background(),
 		client,
 		adoptCatalog(t),
 		"tinkerbell",
 		"talos",
-	)
-	if err != nil {
-		t.Fatal(err)
+	); err == nil || !strings.Contains(err.Error(), "ClusterClass tinkerbell/talos") {
+		t.Fatalf("err = %v, want the missing ClusterClass", err)
 	}
+	var cluster *unstructured.Unstructured
+	for _, o := range objs {
+		if o.GetKind() == "Cluster" {
+			cluster = o
+		}
+	}
+	live := &LiveCluster{Cluster: cluster, catalog: adoptCatalog(t)}
 	in, err := live.Inputs()
 	if err != nil {
 		t.Fatal(err)
