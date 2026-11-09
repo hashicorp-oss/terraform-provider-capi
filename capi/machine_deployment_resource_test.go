@@ -19,13 +19,19 @@ func dur(d time.Duration) *time.Duration { return &d }
 
 func directInputs(core string) nodeGroupInputs {
 	return nodeGroupInputs{
-		Cluster:       "prod",
-		Namespace:     "capi",
-		Name:          "workers",
-		CoreVersion:   core,
-		Replicas:      i64(3),
-		Version:       "v1.34.0",
-		FailureDomain: "rack-1",
+		Cluster:                "prod",
+		Namespace:              "capi",
+		Name:                   "workers",
+		CoreVersion:            core,
+		Replicas:               i64(3),
+		Version:                "v1.34.0",
+		FailureDomain:          "rack-1",
+		InfrastructureProvider: "tinkerbell",
+		BootstrapProvider:      "talos",
+		InfrastructureSpec: map[string]any{
+			"bootOptions": map[string]any{"bootMode": "netboot"},
+		},
+		BootstrapSpec: map[string]any{"talosVersion": "v1.13"},
 		Infrastructure: &objectRef{
 			APIGroup:   "infrastructure.cluster.x-k8s.io",
 			APIVersion: "infrastructure.cluster.x-k8s.io/v1beta1",
@@ -95,7 +101,7 @@ func TestMachineDeploymentResources_Schema(t *testing.T) {
 		typeName string
 		attrs    []string
 	}{
-		{NewMachineDeploymentResource(), "capi_machine_deployment", []string{"cluster", "replicas", "autoscaling", "template", "class", "rollout", "deletion", "timeouts", "wait", "scale_to_zero_on_delete", "object_name", "status"}},
+		{NewMachineDeploymentResource(), "capi_machine_deployment", []string{"cluster", "replicas", "autoscaling", "infrastructure", "bootstrap", "class", "rollout", "deletion", "timeouts", "wait", "scale_to_zero_on_delete", "object_name", "status"}},
 		{NewMachineHealthCheckResource(), "capi_machine_health_check", []string{"cluster", "machine_deployment", "control_plane", "selector", "unhealthy_node_conditions", "remediation", "wait", "status"}},
 	} {
 		resp := &resource.SchemaResponse{}
@@ -364,10 +370,10 @@ func TestNodeGroupInputs_Validate(t *testing.T) {
 		mutate func(*nodeGroupInputs)
 		want   string
 	}{
-		"ok":                 {func(*nodeGroupInputs) {}, ""},
-		"class and template": {func(in *nodeGroupInputs) { in.Class = "w" }, "class and template are exclusive"},
-		"missing templates":  {func(in *nodeGroupInputs) { in.Bootstrap = nil }, "template.infrastructure and template.bootstrap are required"},
-		"missing version":    {func(in *nodeGroupInputs) { in.Version = "" }, "version is required"},
+		"ok":               {func(*nodeGroupInputs) {}, ""},
+		"class and specs":  {func(in *nodeGroupInputs) { in.Class = "w" }, "class and infrastructure/bootstrap are exclusive"},
+		"missing provider": {func(in *nodeGroupInputs) { in.BootstrapProvider = "" }, "infrastructure and bootstrap are required without a class"},
+		"missing version":  {func(in *nodeGroupInputs) { in.Version = "" }, "version is required"},
 		"replicas and autoscaling": {func(in *nodeGroupInputs) {
 			in.AutoscalingMin, in.AutoscalingMax = i64(1), i64(2)
 		}, "replicas and autoscaling are exclusive"},

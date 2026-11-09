@@ -52,27 +52,28 @@ type machineDeploymentResource struct {
 
 // machineDeploymentResourceModel is the capi_machine_deployment model.
 type machineDeploymentResourceModel struct {
-	ID            types.String   `tfsdk:"id"`
-	Cluster       types.Object   `tfsdk:"cluster"` // clusterRefModel
-	Namespace     types.String   `tfsdk:"namespace"`
-	Name          types.String   `tfsdk:"name"`
-	Replicas      types.Int64    `tfsdk:"replicas"`
-	Autoscaling   types.Object   `tfsdk:"autoscaling"`
-	Version       types.String   `tfsdk:"version"`
-	Template      types.Object   `tfsdk:"template"`
-	Class         types.Object   `tfsdk:"class"`
-	FailureDomain types.String   `tfsdk:"failure_domain"`
-	Labels        types.Map      `tfsdk:"labels"`
-	Annotations   types.Map      `tfsdk:"annotations"`
-	Rollout       types.Object   `tfsdk:"rollout"`
-	Deletion      types.Object   `tfsdk:"deletion"`
-	Wait          types.Object   `tfsdk:"wait"`
-	ScaleToZero   types.Bool     `tfsdk:"scale_to_zero_on_delete"`
-	ObjectName    types.String   `tfsdk:"object_name"`
-	Manifest      types.String   `tfsdk:"manifest"`
-	Status        types.Object   `tfsdk:"status"`
-	Conditions    types.List     `tfsdk:"conditions"`
-	Timeouts      timeouts.Value `tfsdk:"timeouts"`
+	ID             types.String   `tfsdk:"id"`
+	Cluster        types.Object   `tfsdk:"cluster"` // clusterRefModel
+	Namespace      types.String   `tfsdk:"namespace"`
+	Name           types.String   `tfsdk:"name"`
+	Replicas       types.Int64    `tfsdk:"replicas"`
+	Autoscaling    types.Object   `tfsdk:"autoscaling"`
+	Version        types.String   `tfsdk:"version"`
+	Infrastructure types.Object   `tfsdk:"infrastructure"` // nodeGroupSpecModel
+	Bootstrap      types.Object   `tfsdk:"bootstrap"`      // nodeGroupSpecModel
+	Class          types.Object   `tfsdk:"class"`
+	FailureDomain  types.String   `tfsdk:"failure_domain"`
+	Labels         types.Map      `tfsdk:"labels"`
+	Annotations    types.Map      `tfsdk:"annotations"`
+	Rollout        types.Object   `tfsdk:"rollout"`
+	Deletion       types.Object   `tfsdk:"deletion"`
+	Wait           types.Object   `tfsdk:"wait"`
+	ScaleToZero    types.Bool     `tfsdk:"scale_to_zero_on_delete"`
+	ObjectName     types.String   `tfsdk:"object_name"`
+	Manifest       types.String   `tfsdk:"manifest"`
+	Status         types.Object   `tfsdk:"status"`
+	Conditions     types.List     `tfsdk:"conditions"`
+	Timeouts       timeouts.Value `tfsdk:"timeouts"`
 }
 
 // autoscalingModel is the autoscaling block.
@@ -81,10 +82,11 @@ type autoscalingModel struct {
 	Max types.Int64 `tfsdk:"max"`
 }
 
-// nodeGroupTemplateModel is the template block of direct mode.
-type nodeGroupTemplateModel struct {
-	Infrastructure types.Object `tfsdk:"infrastructure"`
-	Bootstrap      types.Object `tfsdk:"bootstrap"`
+// nodeGroupSpecModel is the infrastructure or bootstrap block of direct
+// mode: the provider and the spec of the group's own template.
+type nodeGroupSpecModel struct {
+	Provider types.String  `tfsdk:"provider"`
+	Spec     types.Dynamic `tfsdk:"spec"`
 }
 
 // templateRefModel is a reference exported by the template resources.
@@ -130,11 +132,8 @@ func autoscalingAttrTypes() map[string]attr.Type {
 	return map[string]attr.Type{"min": types.Int64Type, "max": types.Int64Type}
 }
 
-func nodeGroupTemplateAttrTypes() map[string]attr.Type {
-	return map[string]attr.Type{
-		"infrastructure": types.ObjectType{AttrTypes: templateRefAttrTypes()},
-		"bootstrap":      types.ObjectType{AttrTypes: templateRefAttrTypes()},
-	}
+func nodeGroupSpecAttrTypes() map[string]attr.Type {
+	return map[string]attr.Type{"provider": types.StringType, "spec": types.DynamicType}
 }
 
 func nodeGroupClassAttrTypes() map[string]attr.Type {
@@ -255,14 +254,16 @@ func (r *machineDeploymentResource) Schema(
 				Optional:            true,
 				Computed:            true,
 			},
-			"template": schema.SingleNestedAttribute{
-				MarkdownDescription: "Direct mode: the machine template and bootstrap config template of the group, as template refs. Changing a ref rolls the group out. Exclusive with `class`.",
-				Optional:            true,
-				Attributes: map[string]schema.Attribute{
-					"infrastructure": templateRefSchema("The `<Infra>MachineTemplate` ref."),
-					"bootstrap":      templateRefSchema("The `<Bootstrap>ConfigTemplate` ref."),
-				},
-			},
+			"infrastructure": nodeGroupSpecAttribute(
+				"Direct mode: the group's `<Infra>MachineTemplate`, rendered as `<cluster>-<name>-<8 hex of the spec>`: a spec change is a new template and rolls the group out; the old one is deleted once nothing uses it. Exclusive with `class`.",
+				"Infrastructure provider (`tinkerbell`, `docker`).",
+				"The MachineTemplate's `spec.template.spec`, with the CRD's camelCase keys.",
+			),
+			"bootstrap": nodeGroupSpecAttribute(
+				"Direct mode: the group's `<Bootstrap>ConfigTemplate`, rendered like `infrastructure` over the provider's defaults (talos: `generateType = worker`). Exclusive with `class`.",
+				"Bootstrap provider (`talos`, `kubeadm`).",
+				"The ConfigTemplate's `spec.template.spec`, with the CRD's camelCase keys.",
+			),
 			"class": schema.SingleNestedAttribute{
 				MarkdownDescription: "Topology mode: the ClusterClass worker class the group instantiates, with variable overrides. Exclusive with `template`.",
 				Optional:            true,
@@ -418,11 +419,23 @@ func (r *machineDeploymentResource) inputs(
 	if data.Version.IsUnknown() || in.Version == "" {
 		in.Version = facts.Version
 	}
-	if !data.Template.IsNull() && !data.Template.IsUnknown() {
-		var t nodeGroupTemplateModel
-		diags.Append(data.Template.As(ctx, &t, basetypes.ObjectAsOptions{})...)
-		in.Infrastructure = refFromModel(ctx, t.Infrastructure, &diags)
-		in.Bootstrap = refFromModel(ctx, t.Bootstrap, &diags)
+	for _, b := range []struct {
+		obj      types.Object
+		provider *string
+		spec     *map[string]any
+	}{
+		{data.Infrastructure, &in.InfrastructureProvider, &in.InfrastructureSpec},
+		{data.Bootstrap, &in.BootstrapProvider, &in.BootstrapSpec},
+	} {
+		if b.obj.IsNull() || b.obj.IsUnknown() {
+			continue
+		}
+		var m nodeGroupSpecModel
+		diags.Append(b.obj.As(ctx, &m, basetypes.ObjectAsOptions{})...)
+		*b.provider = m.Provider.ValueString()
+		spec, d := dynamicToMap(m.Spec)
+		diags.Append(d...)
+		*b.spec = spec
 	}
 	if !data.Class.IsNull() && !data.Class.IsUnknown() {
 		var c nodeGroupClassModel
@@ -567,7 +580,7 @@ func (r *machineDeploymentResource) Create(
 	}
 	ctx, cancel := context.WithTimeout(ctx, createTimeout)
 	defer cancel()
-	r.apply(ctx, &data, &resp.Diagnostics)
+	r.apply(ctx, &data, resp.Private, &resp.Diagnostics)
 	if resp.Diagnostics.HasError() {
 		return
 	}
@@ -602,7 +615,7 @@ func (r *machineDeploymentResource) Update(
 	}
 	ctx, cancel := context.WithTimeout(ctx, updateTimeout)
 	defer cancel()
-	r.apply(ctx, &data, &resp.Diagnostics)
+	r.apply(ctx, &data, resp.Private, &resp.Diagnostics)
 	if resp.Diagnostics.HasError() {
 		return
 	}
@@ -624,6 +637,7 @@ func (r *machineDeploymentResource) Update(
 func (r *machineDeploymentResource) apply(
 	ctx context.Context,
 	data *machineDeploymentResourceModel,
+	private privateReadWriter,
 	diags *diag.Diagnostics,
 ) {
 	client, cleanup, d := objectClientFor(ctx, data.Cluster)
@@ -676,12 +690,52 @@ func (r *machineDeploymentResource) apply(
 			return
 		}
 	} else {
+		// The group's own templates first, under their recorded names
+		// while their specs hash the same.
+		rec, d := loadTemplateRecord(ctx, private)
+		diags.Append(d...)
+		catalog, err := client.Catalog(ctx)
+		if err != nil {
+			diags.AddError("Reading management cluster", err.Error())
+			return
+		}
+		infra, boot, used, err := nodeGroupTemplates(catalog, &in, rec.Current)
+		if err != nil {
+			diags.AddError("Rendering the group's templates", err.Error())
+			return
+		}
+		for _, t := range []*unstructured.Unstructured{&infra, &boot} {
+			if _, err := client.Apply(ctx, t, false); err != nil {
+				diags.AddError("Applying "+t.GetKind(), err.Error())
+				return
+			}
+		}
+		rec.apply(used)
+		diags.Append(saveTemplateRecord(ctx, private, rec)...)
 		obj := renderMachineDeployment(in)
 		data.Manifest = types.StringValue(manifestYAML(obj))
 		if _, err := client.Apply(ctx, obj, false); err != nil {
 			diags.AddError("Applying MachineDeployment", err.Error())
 			return
 		}
+		defer func() {
+			// Replaced templates go once the rollout no longer uses them.
+			if len(rec.Retired) == 0 {
+				return
+			}
+			kept, err := capi.CollectRetiredTemplates(
+				ctx,
+				client,
+				catalog,
+				in.Namespace,
+				rec.Retired,
+			)
+			if err != nil {
+				diags.AddWarning("Old templates left in place", err.Error())
+			}
+			rec.Retired = kept
+			diags.Append(saveTemplateRecord(ctx, private, rec)...)
+		}()
 		gvk := obj.GroupVersionKind()
 		if len(conditions) > 0 {
 			if err := client.WaitForConditions(
@@ -863,15 +917,6 @@ func (r *machineDeploymentResource) drift(
 		data.Version = types.StringValue(live.Version)
 	}
 	data.FailureDomain = stringOrNull(live.FailureDomain)
-	if !data.Template.IsNull() && (live.Infrastructure != "" || live.Bootstrap != "") {
-		var t nodeGroupTemplateModel
-		diags.Append(data.Template.As(ctx, &t, basetypes.ObjectAsOptions{})...)
-		t.Infrastructure = refWithName(ctx, t.Infrastructure, live.Infrastructure, &diags)
-		t.Bootstrap = refWithName(ctx, t.Bootstrap, live.Bootstrap, &diags)
-		tv, d := types.ObjectValueFrom(ctx, nodeGroupTemplateAttrTypes(), t)
-		diags.Append(d...)
-		data.Template = tv
-	}
 	if !data.Class.IsNull() && live.Class != "" {
 		var c nodeGroupClassModel
 		diags.Append(data.Class.As(ctx, &c, basetypes.ObjectAsOptions{})...)
@@ -881,23 +926,6 @@ func (r *machineDeploymentResource) drift(
 		data.Class = cv
 	}
 	return diags
-}
-
-func refWithName(
-	ctx context.Context,
-	obj types.Object,
-	name string,
-	diags *diag.Diagnostics,
-) types.Object {
-	if obj.IsNull() || name == "" {
-		return obj
-	}
-	var m templateRefModel
-	diags.Append(obj.As(ctx, &m, basetypes.ObjectAsOptions{})...)
-	m.Name = types.StringValue(name)
-	v, d := types.ObjectValueFrom(ctx, templateRefAttrTypes(), m)
-	diags.Append(d...)
-	return v
 }
 
 func (r *machineDeploymentResource) Read(
@@ -1114,6 +1142,27 @@ func (r *machineDeploymentResource) Delete(
 		return
 	}
 	resp.Diagnostics.Append(deleteAndWait(ctx, client, mdGVK, in.Namespace, name, timeout)...)
+	if resp.Diagnostics.HasError() {
+		return
+	}
+	// The group's own templates go with it.
+	rec, d := loadTemplateRecord(ctx, req.Private)
+	resp.Diagnostics.Append(d...)
+	for _, t := range append(recordedTemplates(rec.Current), rec.Retired...) {
+		gvk := k8sschema.FromAPIVersionAndKind(t.APIVersion, t.Kind)
+		if err := client.Delete(ctx, gvk, in.Namespace, t.Name); err != nil {
+			resp.Diagnostics.AddWarning("Template left in place", err.Error())
+		}
+	}
+}
+
+// recordedTemplates lists a record's templates in role order.
+func recordedTemplates(m map[string]capi.RecordedTemplate) []capi.RecordedTemplate {
+	out := make([]capi.RecordedTemplate, 0, len(m))
+	for _, role := range sortedKeys(m) {
+		out = append(out, m[role])
+	}
+	return out
 }
 
 // waitZero waits for a MachineDeployment to report no replicas.
@@ -1185,19 +1234,18 @@ func (r *machineDeploymentResource) ImportState(
 		ID: types.StringValue(
 			strings.Join(parts, "/"),
 		),
-		Cluster:     ref,
-		Namespace:   types.StringValue(parts[0]),
-		Name:        types.StringValue(parts[2]),
-		Replicas:    types.Int64Null(),
-		Autoscaling: types.ObjectNull(autoscalingAttrTypes()),
-		Version:     types.StringNull(),
-		Template: types.ObjectNull(
-			nodeGroupTemplateAttrTypes(),
-		),
-		Class:         types.ObjectNull(nodeGroupClassAttrTypes()),
-		FailureDomain: types.StringNull(),
-		Labels:        types.MapNull(types.StringType),
-		Annotations:   types.MapNull(types.StringType),
+		Cluster:        ref,
+		Namespace:      types.StringValue(parts[0]),
+		Name:           types.StringValue(parts[2]),
+		Replicas:       types.Int64Null(),
+		Autoscaling:    types.ObjectNull(autoscalingAttrTypes()),
+		Version:        types.StringNull(),
+		Infrastructure: types.ObjectNull(nodeGroupSpecAttrTypes()),
+		Bootstrap:      types.ObjectNull(nodeGroupSpecAttrTypes()),
+		Class:          types.ObjectNull(nodeGroupClassAttrTypes()),
+		FailureDomain:  types.StringNull(),
+		Labels:         types.MapNull(types.StringType),
+		Annotations:    types.MapNull(types.StringType),
 		Rollout: types.ObjectNull(
 			rolloutAttrTypes(),
 		),
@@ -1271,38 +1319,55 @@ func (r *machineDeploymentResource) ImportState(
 		}
 		data.Version = stringOrNull(live.Version)
 		data.FailureDomain = stringOrNull(live.FailureDomain)
-		refOf := func(path ...string) types.Object {
-			ref, _, _ := unstructured.NestedMap(md.Object, path...)
-			apiVersion, _ := ref["apiVersion"].(string)
-			group, _ := ref["apiGroup"].(string)
-			if group == "" {
-				group = gvkFor(apiVersion, "").Group
+		// The group's templates become its specs, under their live names.
+		catalog, err := client.Catalog(ctx)
+		if err != nil {
+			resp.Diagnostics.AddError("Reading management cluster", err.Error())
+			return
+		}
+		rec := &templateRecord{Current: map[string]capi.RecordedTemplate{}}
+		for _, t := range []struct {
+			role string
+			path []string
+			into *types.Object
+			typ  capi.ProviderType
+		}{
+			{nodeGroupRoleMachine, []string{"spec", "template", "spec", "infrastructureRef"}, &data.Infrastructure, capi.ProviderTypeInfrastructure},
+			{nodeGroupRoleBootstrap, []string{"spec", "template", "spec", "bootstrap", "configRef"}, &data.Bootstrap, capi.ProviderTypeBootstrap},
+		} {
+			spec, recorded, provider, err := liveTemplate(
+				ctx,
+				client,
+				catalog,
+				md,
+				parts[0],
+				t.path...)
+			if err != nil {
+				resp.Diagnostics.AddError("Reading the group's templates", err.Error())
+				return
 			}
-			kind, _ := ref["kind"].(string)
-			name, _ := ref["name"].(string)
-			v, d := types.ObjectValueFrom(ctx, templateRefAttrTypes(), templateRefModel{
-				APIGroup: types.StringValue(
-					group,
-				),
-				APIVersion: stringOrNull(apiVersion),
-				Kind:       types.StringValue(kind),
-				Name:       types.StringValue(name),
-				Namespace:  types.StringValue(parts[0]),
+			if provider.Type != t.typ {
+				resp.Diagnostics.AddError("Reading the group's templates", fmt.Sprintf(
+					"%s %s belongs to the %s provider %s, not a %s provider",
+					recorded.Kind,
+					recorded.Name,
+					provider.Type,
+					provider.Name,
+					t.typ,
+				))
+				return
+			}
+			specVal, d := dynamicFromMap(spec)
+			resp.Diagnostics.Append(d...)
+			v, d := types.ObjectValueFrom(ctx, nodeGroupSpecAttrTypes(), nodeGroupSpecModel{
+				Provider: types.StringValue(provider.Name),
+				Spec:     specVal,
 			})
 			resp.Diagnostics.Append(d...)
-			return v
+			*t.into = v
+			rec.Current[t.role] = recorded
 		}
-		tv, d := types.ObjectValueFrom(ctx, nodeGroupTemplateAttrTypes(), nodeGroupTemplateModel{
-			Infrastructure: refOf(
-				"spec",
-				"template",
-				"spec",
-				"infrastructureRef",
-			),
-			Bootstrap: refOf("spec", "template", "spec", "bootstrap", "configRef"),
-		})
-		resp.Diagnostics.Append(d...)
-		data.Template = tv
+		resp.Diagnostics.Append(saveTemplateRecord(ctx, resp.Private, rec)...)
 		resp.Diagnostics.Append(r.fill(ctx, &data, md)...)
 	}
 	resp.Diagnostics.Append(resp.State.Set(ctx, &data)...)
@@ -1318,9 +1383,10 @@ func (r *machineDeploymentResource) ImportState(
 		)...)
 }
 
-// UpgradeState turns a version-0 `cluster` name into a cluster reference.
+// UpgradeState takes a node group to version 2: a cluster reference, and
+// its own template specs.
 func (r *machineDeploymentResource) UpgradeState(context.Context) map[int64]resource.StateUpgrader {
-	return clusterRefUpgraders()
+	return nodeGroupUpgraders()
 }
 
 // parseNodeGroupImportID parses `namespace/cluster/name[@<context>]`.
@@ -1339,4 +1405,17 @@ func parseNodeGroupImportID(
 		)
 	}
 	return parts[0], parts[1], parts[2], conn, nil
+}
+
+// nodeGroupSpecAttribute is the infrastructure or bootstrap block of a
+// direct-mode node group.
+func nodeGroupSpecAttribute(desc, providerDesc, specDesc string) schema.SingleNestedAttribute {
+	return schema.SingleNestedAttribute{
+		MarkdownDescription: desc,
+		Optional:            true,
+		Attributes: map[string]schema.Attribute{
+			"provider": schema.StringAttribute{MarkdownDescription: providerDesc, Required: true},
+			"spec":     schema.DynamicAttribute{MarkdownDescription: specDesc, Optional: true},
+		},
+	}
 }

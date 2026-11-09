@@ -33,7 +33,11 @@ type objectRef struct {
 // topology entry (ClusterClass mode) is rendered from, after the cluster's
 // own values filled the defaults.
 type nodeGroupInputs struct {
-	Cluster, Namespace, Name string
+	// Direct mode: the providers and specs of the group's own templates,
+	// and the refs to them once rendered (nodeGroupTemplates).
+	InfrastructureProvider, BootstrapProvider string
+	InfrastructureSpec, BootstrapSpec         map[string]any
+	Cluster, Namespace, Name                  string
 	// CoreVersion is the core API version of the Cluster object.
 	CoreVersion string
 	// Replicas is nil when the cluster autoscaler owns the count.
@@ -71,20 +75,20 @@ func (in nodeGroupInputs) contractRefs() bool {
 func (in nodeGroupInputs) validate() error {
 	var errs []error
 	if in.topologyMode() {
-		if in.Infrastructure != nil || in.Bootstrap != nil {
+		if in.InfrastructureProvider != "" || in.BootstrapProvider != "" {
 			errs = append(
 				errs,
 				errors.New(
-					"class and template are exclusive: a ClusterClass worker class brings its own templates",
+					"class and infrastructure/bootstrap are exclusive: a ClusterClass worker class brings its own templates",
 				),
 			)
 		}
 	} else {
-		if in.Infrastructure == nil || in.Bootstrap == nil {
+		if in.InfrastructureProvider == "" || in.BootstrapProvider == "" {
 			errs = append(
 				errs,
 				errors.New(
-					"template.infrastructure and template.bootstrap are required without a class",
+					"infrastructure and bootstrap are required without a class: the group renders its own templates",
 				),
 			)
 		}

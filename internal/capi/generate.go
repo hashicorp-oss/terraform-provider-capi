@@ -526,3 +526,15 @@ func providerDefaults(key ProviderKey) map[string]any {
 	}
 	return nil
 }
+
+// BuildSpec merges patch over defaults (RFC 7396): nil deletes a key, maps
+// merge, lists replace.
+func BuildSpec(defaults, patch map[string]any) map[string]any {
+	return buildSpec(defaults, patch)
+}
+
+// ProviderDefaults are the spec defaults the generator gives a provider's
+// objects (talos bootstrap: generateType worker, and so on); nil for none.
+func ProviderDefaults(key ProviderKey) map[string]any {
+	return providerDefaults(key)
+}
