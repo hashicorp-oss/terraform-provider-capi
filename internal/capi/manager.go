@@ -305,7 +305,14 @@ func (m *Manager) CreateCluster(
 			return fail(fmt.Errorf("applying pre-template manifest %d: %w", i, err))
 		}
 	}
-	// What the last run applied and this one no longer lists goes. On a
+
+	// Step 4: Apply the manifest to the management cluster
+	m.logger.Printf("Applying cluster manifest for %s", opts.Name)
+	if err := m.applier.Apply(ctx, mgmtCluster, generated.Manifest); err != nil {
+		return fail(fmt.Errorf("applying cluster manifest: %w", err))
+	}
+	// What the last run applied and this one no longer lists goes, once
+	// the cluster objects that may have referred to it are applied. On a
 	// cluster that manages itself the inventory is compared as it stands
 	// after the pivot, bootstrap machine included.
 	if len(opts.PreviousManagementManifests) > 0 {
@@ -327,12 +334,6 @@ func (m *Manager) CreateCluster(
 		); err != nil {
 			return fail(fmt.Errorf("pruning management manifests: %w", err))
 		}
-	}
-
-	// Step 4: Apply the manifest to the management cluster
-	m.logger.Printf("Applying cluster manifest for %s", opts.Name)
-	if err := m.applier.Apply(ctx, mgmtCluster, generated.Manifest); err != nil {
-		return fail(fmt.Errorf("applying cluster manifest: %w", err))
 	}
 
 	result := &ClusterResult{

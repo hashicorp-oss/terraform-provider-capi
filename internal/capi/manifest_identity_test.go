@@ -189,3 +189,37 @@ func TestManager_DeleteExternalDeletesManifests(t *testing.T) {
 }
 
 var _ = schema.GroupVersionKind{}
+
+// Review #3: Hardware a machine has claimed is not pruned (capi_hardware
+// refuses the same), and pruning waits for the new cluster objects.
+func TestManager_PruneSkipsClaimedHardware(t *testing.T) {
+	claimed := &unstructured.Unstructured{}
+	claimed.SetAPIVersion("tinkerbell.org/v1alpha1")
+	claimed.SetKind("Hardware")
+	claimed.SetNamespace("capi")
+	claimed.SetName("nuc")
+	claimed.SetLabels(map[string]string{"v1alpha1.tinkerbell.org/ownerName": "talos-cp-abcde"})
+	client, fake := newFakeObjectClient(
+		t,
+		runtime.Object(claimed),
+		runtime.Object(configMap("capi", "gone")),
+	)
+	mgr := NewManager(
+		WithObjectClients(func(*Cluster) (*ObjectClient, error) { return client, nil }),
+	)
+	hw := []byte(
+		"apiVersion: tinkerbell.org/v1alpha1\nkind: Hardware\nmetadata: {name: nuc, namespace: capi}\n",
+	)
+	err := mgr.pruneManagementObjects(
+		context.Background(),
+		&Cluster{Name: "mgmt"},
+		[][]byte{hw, configMapDoc("capi", "gone")},
+		nil,
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := deletedNames(fake.Actions()); len(got) != 1 || got[0] != "capi/gone" {
+		t.Errorf("deleted = %v, want only capi/gone (nuc is claimed)", got)
+	}
+}

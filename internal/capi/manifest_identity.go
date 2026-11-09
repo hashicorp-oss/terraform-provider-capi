@@ -123,6 +123,15 @@ func (m *Manager) pruneManagementObjects(
 		if keep[normalized(id)] {
 			continue
 		}
+		if claimed, owner := claimedHardware(ctx, client, id); claimed {
+			m.logger.Printf(
+				"Leaving Hardware %s/%s in place: it left the inventory but %s still claims it; delete it once released",
+				id.Namespace,
+				id.Name,
+				owner,
+			)
+			continue
+		}
 		m.logger.Printf(
 			"Deleting %s %s/%s, removed from the management manifests",
 			id.Kind,
@@ -178,4 +187,22 @@ func normalized(id ObjectIdentity) ObjectIdentity {
 // cluster (pruning and deleting management manifests).
 func WithObjectClients(f func(*Cluster) (*ObjectClient, error)) ManagerOption {
 	return func(m *Manager) { m.objects = f }
+}
+
+// tinkerbellOwnerLabel is the label CAPT stamps on Hardware a
+// TinkerbellMachine has claimed.
+const tinkerbellOwnerLabel = "v1alpha1.tinkerbell.org/ownerName"
+
+// claimedHardware reports whether id is Tinkerbell Hardware a machine still
+// owns, and which.
+func claimedHardware(ctx context.Context, c *ObjectClient, id ObjectIdentity) (bool, string) {
+	if id.Kind != "Hardware" || id.gvk().Group != "tinkerbell.org" {
+		return false, ""
+	}
+	obj, err := c.Get(ctx, id.gvk(), id.Namespace, id.Name)
+	if err != nil {
+		return false, ""
+	}
+	owner := obj.GetLabels()[tinkerbellOwnerLabel]
+	return owner != "", owner
 }
