@@ -186,16 +186,11 @@ func (p *capiProvider) Resources(ctx context.Context) []func() resource.Resource
 	return []func() resource.Resource{
 		NewClusterResource,
 		NewObjectResource,
-		NewMachineTemplateResource,
-		NewControlPlaneTemplateResource,
-		NewBootstrapTemplateResource,
 		NewMachineDeploymentResource,
 		NewMachineHealthCheckResource,
 		NewHelmChartProxyResource,
 		NewClusterResourceSetResource,
 		NewHardwareResource,
-		NewProviderResource,
-		NewClusterClassResource,
 	}
 }
 

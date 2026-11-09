@@ -369,7 +369,7 @@ type ControlPlaneSpec struct {
 	// Replicas is the control plane size; nil leaves the provider default.
 	Replicas *int64
 	// Template is the <Infra>MachineTemplate the control-plane machines are
-	// created from, as a capi_machine_template ref.
+	// created from, as a template ref.
 	Template *TemplateRef
 	// TemplateSpec, when Template is nil, is the spec of an
 	// <Infra>MachineTemplate the generator renders itself, named

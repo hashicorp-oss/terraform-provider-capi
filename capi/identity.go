@@ -89,35 +89,6 @@ func nodeGroupImportID(id nodeGroupIdentityModel) string {
 		"/" + id.Cluster.ValueString() + "/" + id.Name.ValueString()
 }
 
-// providerIdentityModel identifies a clusterctl provider.
-type providerIdentityModel struct {
-	Type types.String `tfsdk:"type"`
-	Name types.String `tfsdk:"name"`
-}
-
-func providerIdentitySchema() identityschema.Schema {
-	return identityschema.Schema{
-		Attributes: map[string]identityschema.Attribute{
-			"type": identityschema.StringAttribute{
-				Description:       "Provider type: core, infrastructure, bootstrap, control-plane, ipam or addon.",
-				RequiredForImport: true,
-			},
-			"name": identityschema.StringAttribute{
-				Description:       "Provider name as clusterctl knows it.",
-				RequiredForImport: true,
-			},
-		},
-	}
-}
-
-func providerIdentity(typ, name types.String) providerIdentityModel {
-	return providerIdentityModel{Type: typ, Name: name}
-}
-
-func providerImportID(id providerIdentityModel) string {
-	return id.Type.ValueString() + "/" + id.Name.ValueString()
-}
-
 // objectIdentityModel identifies any object by kind.
 type objectIdentityModel struct {
 	Kind      types.String `tfsdk:"kind"`

@@ -249,9 +249,8 @@ func TestClusterResource_ImportThenPlan_TopologyIsNoOp(t *testing.T) {
 	assertNoOp(t, prior, resp)
 }
 
-// The same for a direct cluster whose control plane runs on a
-// capi_machine_template: the ref is exactly what capi_machine_template.ref
-// exports.
+// The same for a direct cluster whose control plane runs on a template the
+// generator did not name: the import records it as a template ref.
 func TestClusterResource_ImportThenPlan_DirectIsNoOp(t *testing.T) {
 	stubImportedCluster(t, dockerDirect(), false)
 	ref := map[string]string{

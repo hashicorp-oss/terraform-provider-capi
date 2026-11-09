@@ -8,7 +8,6 @@ import (
 	"fmt"
 
 	"github.com/hashicorp/terraform-plugin-framework/action"
-	"github.com/hashicorp/terraform-plugin-framework/action/schema"
 	"github.com/hashicorp/terraform-plugin-framework/types"
 	"github.com/tinkerbell-community/terraform-provider-capi/internal/capi"
 	k8sschema "k8s.io/apimachinery/pkg/runtime/schema"
@@ -66,13 +65,6 @@ func (a *actionBase) coreGVK(
 		return k8sschema.GroupVersionKind{}, err
 	}
 	return k8sschema.GroupVersionKind{Group: "cluster.x-k8s.io", Version: core, Kind: kind}, nil
-}
-
-func namespaceAttribute() schema.StringAttribute {
-	return schema.StringAttribute{
-		MarkdownDescription: "Namespace. Default `default`.",
-		Optional:            true,
-	}
 }
 
 func namespaceOf(s types.String) string {

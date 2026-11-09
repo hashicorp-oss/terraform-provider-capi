@@ -213,8 +213,8 @@ func TestClusterResource_ModifyPlan_RefKeptAcrossInPlaceChange(t *testing.T) {
 		t.Fatalf("planned ref = %v, want name and namespace known", got)
 	}
 	attrs := got.Attributes()
-	if attrs["name"].(types.String).ValueString() != "test" ||
-		attrs["namespace"].(types.String).ValueString() != "default" {
+	if !attrs["name"].Equal(types.StringValue("test")) ||
+		!attrs["namespace"].Equal(types.StringValue("default")) {
 		t.Errorf("planned ref name/namespace = %v", attrs)
 	}
 	if !attrs["connection"].IsUnknown() {

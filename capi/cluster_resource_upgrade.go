@@ -158,7 +158,7 @@ func upgradeV3JSON(raw []byte) ([]byte, error) {
 // moves to the top level, the six provider maps under management.providers,
 // cluster_class and topology become class or control_plane (the control
 // plane's machine template ref is unknown to the old state and left null,
-// so the next plan asks for a capi_machine_template ref), the workers and
+// so the next plan asks for a control-plane template ref), the workers and
 // output go (node groups are capi_machine_deployment, the kubeconfig is
 // ephemeral.capi_kubeconfig), wait.enabled becomes wait.conditions, and the
 // status gains its phase.

@@ -77,7 +77,7 @@ func (a *pauseAction) Invoke(
 	if resp.Diagnostics.HasError() {
 		return
 	}
-	client, _, cleanup, d := objectClientFor(ctx, data.Cluster)
+	client, cleanup, d := objectClientFor(ctx, data.Cluster)
 	defer cleanup()
 	resp.Diagnostics.Append(d...)
 	if d.HasError() {

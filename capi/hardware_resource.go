@@ -546,7 +546,7 @@ func (r *hardwareResource) Update(
 	}
 	// A BMC removed from the configuration takes its objects with it.
 	if data.BMC.IsNull() && !prior.BMC.IsNull() {
-		client, _, cleanup, d := objectClientFor(ctx, data.Cluster)
+		client, cleanup, d := objectClientFor(ctx, data.Cluster)
 		defer cleanup()
 		resp.Diagnostics.Append(d...)
 		if !d.HasError() {
@@ -569,7 +569,7 @@ func (r *hardwareResource) apply(
 	data *hardwareResourceModel,
 	diags *diag.Diagnostics,
 ) {
-	client, _, cleanup, d := objectClientFor(ctx, data.Cluster)
+	client, cleanup, d := objectClientFor(ctx, data.Cluster)
 	defer cleanup()
 	diags.Append(d...)
 	if diags.HasError() {
@@ -651,7 +651,7 @@ func (r *hardwareResource) Read(
 		resp.Diagnostics.Append(resp.State.Set(ctx, &data)...)
 		return
 	}
-	client, _, cleanup, d := objectClientFor(ctx, data.Cluster)
+	client, cleanup, d := objectClientFor(ctx, data.Cluster)
 	defer cleanup()
 	resp.Diagnostics.Append(d...)
 	if d.HasError() {
@@ -710,7 +710,7 @@ func (r *hardwareResource) Delete(
 	}
 	ctx, cancel := context.WithTimeout(ctx, deleteTimeout)
 	defer cancel()
-	client, _, cleanup, d := objectClientFor(ctx, data.Cluster)
+	client, cleanup, d := objectClientFor(ctx, data.Cluster)
 	defer cleanup()
 	resp.Diagnostics.Append(d...)
 	if d.HasError() {

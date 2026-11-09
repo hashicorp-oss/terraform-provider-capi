@@ -121,7 +121,7 @@ func (b *manifestBuilder) direct() ([]unstructured.Unstructured, error) {
 	hasRef := b.opts.ControlPlane.Template != nil && b.opts.ControlPlane.Template.Name != ""
 	if !hasRef && b.opts.ControlPlane.TemplateSpec == nil {
 		return nil, fmt.Errorf(
-			"generating cluster %s: control_plane.infrastructure (a capi_machine_template ref) or control_plane.machine_spec is required without a class",
+			"generating cluster %s: control_plane.infrastructure (a template ref) or control_plane.machine_spec is required without a class",
 			name,
 		)
 	}

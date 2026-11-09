@@ -23,28 +23,6 @@ import (
 	"sigs.k8s.io/yaml"
 )
 
-// Labels and annotations the provider stamps on objects it owns.
-const (
-	// templateLabel groups the revisions of one template resource.
-	templateLabel = "capi.terraform.io/template"
-	// revisionAnnotation carries a revision's content hash.
-	revisionAnnotation = "capi.terraform.io/revision"
-)
-
-// objectClient connects to the management cluster the provider block names.
-func (p *providerData) objectClient(ctx context.Context) (*capi.ObjectClient, diag.Diagnostics) {
-	conn, diags := p.managementOrDiag(ctx)
-	if diags.HasError() {
-		return nil, diags
-	}
-	client, err := capi.NewObjectClient(conn.Cluster, capi.DefaultFieldManager)
-	if err != nil {
-		diags.AddError("Management cluster connection", err.Error())
-		return nil, diags
-	}
-	return client, diags
-}
-
 // --- shared schema pieces ---
 
 // objectWaitModel is the `wait` block of object resources.

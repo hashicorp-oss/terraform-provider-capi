@@ -33,18 +33,13 @@ func TestIdentity_EveryResourceHasOne(t *testing.T) {
 	}
 	sort.Strings(got)
 	want := []string{
-		"capi_bootstrap_template",
 		"capi_cluster",
-		"capi_cluster_class",
 		"capi_cluster_resource_set",
-		"capi_control_plane_template",
 		"capi_hardware",
 		"capi_helm_chart_proxy",
 		"capi_machine_deployment",
 		"capi_machine_health_check",
-		"capi_machine_template",
 		"capi_object",
-		"capi_provider",
 	}
 	if len(got) != len(want) {
 		t.Fatalf("identity schemas = %v, want %v", got, want)
@@ -121,11 +116,6 @@ func TestImportIDFromIdentity(t *testing.T) {
 		nodeGroupIdentityModel{Namespace: s("capi"), Cluster: s("prod"), Name: s("workers")},
 	); got != "capi/prod/workers" {
 		t.Errorf("node group = %q", got)
-	}
-	if got := providerImportID(
-		providerIdentityModel{Type: s("infrastructure"), Name: s("tinkerbell")},
-	); got != "infrastructure/tinkerbell" {
-		t.Errorf("provider = %q", got)
 	}
 	if got := objectImportID(
 		objectIdentityModel{Kind: s("IPPool"), Namespace: s("capi"), Name: s("nodes")},

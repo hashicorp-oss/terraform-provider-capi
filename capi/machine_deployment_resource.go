@@ -256,7 +256,7 @@ func (r *machineDeploymentResource) Schema(
 				Computed:            true,
 			},
 			"template": schema.SingleNestedAttribute{
-				MarkdownDescription: "Direct mode: the machine template and bootstrap config template of the group, from `capi_machine_template` and `capi_bootstrap_template` `ref`s. Changing a ref rolls the group out. Exclusive with `class`.",
+				MarkdownDescription: "Direct mode: the machine template and bootstrap config template of the group, as template refs. Changing a ref rolls the group out. Exclusive with `class`.",
 				Optional:            true,
 				Attributes: map[string]schema.Attribute{
 					"infrastructure": templateRefSchema("The `<Infra>MachineTemplate` ref."),
@@ -626,7 +626,7 @@ func (r *machineDeploymentResource) apply(
 	data *machineDeploymentResourceModel,
 	diags *diag.Diagnostics,
 ) {
-	client, _, cleanup, d := objectClientFor(ctx, data.Cluster)
+	client, cleanup, d := objectClientFor(ctx, data.Cluster)
 	defer cleanup()
 	diags.Append(d...)
 	if diags.HasError() {
@@ -930,7 +930,7 @@ func (r *machineDeploymentResource) Read(
 		resp.Diagnostics.Append(resp.State.Set(ctx, &data)...)
 		return
 	}
-	client, _, cleanup, d := objectClientFor(ctx, data.Cluster)
+	client, cleanup, d := objectClientFor(ctx, data.Cluster)
 	defer cleanup()
 	resp.Diagnostics.Append(d...)
 	if d.HasError() {
@@ -1037,7 +1037,7 @@ func (r *machineDeploymentResource) Delete(
 	}
 	ctx, cancel := context.WithTimeout(ctx, deleteTimeout)
 	defer cancel()
-	client, _, cleanup, d := objectClientFor(ctx, data.Cluster)
+	client, cleanup, d := objectClientFor(ctx, data.Cluster)
 	defer cleanup()
 	resp.Diagnostics.Append(d...)
 	if d.HasError() {

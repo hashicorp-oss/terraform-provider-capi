@@ -62,25 +62,20 @@ func TestAccClusterResource(t *testing.T) {
 }
 
 // testAccClusterResourceConfig is a direct-mode docker cluster on the
-// management cluster the provider block names, with its control-plane
-// machine template as its own resource.
+// management cluster of the current kubeconfig, rendering its own
+// control-plane machine template.
 func testAccClusterResourceConfig(name string) string {
 	return `
-resource "capi_machine_template" "cp" {
-  name           = "` + name + `-cp"
-  infrastructure = "docker"
-  spec           = {}
-}
-
 resource "capi_cluster" "test" {
   name               = "` + name + `"
   kubernetes_version = "v1.31.0"
 
+  management     = { kubernetes = { config_path = pathexpand("~/.kube/config") } }
   infrastructure = { provider = "docker" }
   control_plane = {
-    provider       = "kubeadm"
-    replicas       = 1
-    infrastructure = capi_machine_template.cp.ref
+    provider     = "kubeadm"
+    replicas     = 1
+    machine_spec = {}
   }
 
   wait = { conditions = [] }
@@ -157,12 +152,6 @@ variable "kairos_iso" {
   default = "http://files.lab.internal/kairos-bootstrap.iso"
 }
 
-resource "capi_machine_template" "cp" {
-  name           = "acc-kairos-cp"
-  infrastructure = "tinkerbell"
-  spec           = { hardwareAffinity = { required = [{ labelSelector = { matchLabels = { type = "cp" } } }] } }
-}
-
 resource "capi_cluster" "kairos" {
   name               = "acc-kairos"
   kubernetes_version = "v1.34.0"
@@ -171,9 +160,9 @@ resource "capi_cluster" "kairos" {
 
   infrastructure = { provider = "tinkerbell" }
   control_plane = {
-    provider       = "talos"
-    replicas       = 1
-    infrastructure = capi_machine_template.cp.ref
+    provider     = "talos"
+    replicas     = 1
+    machine_spec = { hardwareAffinity = { required = [{ labelSelector = { matchLabels = { type = "cp" } } }] } }
   }
 
   management = {

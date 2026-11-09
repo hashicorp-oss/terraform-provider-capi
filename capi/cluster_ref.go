@@ -372,29 +372,28 @@ func removeConnection(conn *managementConnection) func() {
 }
 
 // objectClientFor opens the connection a cluster reference carries and
-// returns an object client on it, the decoded reference, and a cleanup that
-// is never nil.
+// returns an object client on it and a cleanup that is never nil.
 func objectClientFor(
 	ctx context.Context,
 	ref types.Object,
-) (*capi.ObjectClient, clusterRefModel, func(), diag.Diagnostics) {
+) (*capi.ObjectClient, func(), diag.Diagnostics) {
 	noop := func() {}
 	model, conn, diags := readClusterRef(ctx, ref)
 	if diags.HasError() {
-		return nil, model, noop, diags
+		return nil, noop, diags
 	}
 	opened, cleanup, err := conn.open(ctx, model.Name.ValueString(), time.Hour)
 	if err != nil {
 		diags.AddAttributeError(path.Root("cluster"), "Cluster connection", err.Error())
-		return nil, model, noop, diags
+		return nil, noop, diags
 	}
 	client, err := capi.NewObjectClient(opened.Cluster, capi.DefaultFieldManager)
 	if err != nil {
 		cleanup()
 		diags.AddAttributeError(path.Root("cluster"), "Cluster connection", err.Error())
-		return nil, model, noop, diags
+		return nil, noop, diags
 	}
-	return client, model, cleanup, diags
+	return client, cleanup, diags
 }
 
 // splitImportConnection splits an import ID into the resource's own ID and

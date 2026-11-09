@@ -148,7 +148,10 @@ func TestDependents_PlanWithUnknownClusterRef(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			resp := &resource.SchemaResponse{}
 			newResource().Schema(ctx, resource.SchemaRequest{}, resp)
-			typ := resp.Schema.Type().TerraformType(ctx).(tftypes.Object)
+			typ, ok := resp.Schema.Type().TerraformType(ctx).(tftypes.Object)
+			if !ok {
+				t.Fatal("schema type is not an object")
+			}
 			vals := map[string]tftypes.Value{}
 			for k, at := range typ.AttributeTypes {
 				vals[k] = tftypes.NewValue(at, nil)

@@ -94,7 +94,7 @@ func (r *clusterResource) Schema(
 ) {
 	resp.Schema = schema.Schema{
 		Version:             6,
-		MarkdownDescription: "A Cluster API cluster, the way `aws_eks_cluster` is an EKS cluster: identity, version, network, the control plane, and, for a cluster that manages itself, the create-only bootstrap that stands it up. On the management cluster `management` names (`kubeconfig`, `kubernetes`, or another `capi_cluster`'s `ref`), create applies the `Cluster`, the `<Infra>Cluster` and the `<CP>ControlPlane` (or a `Cluster` with a topology on `class`) and waits. With `management.self_managed`, create runs the pivot: a bootstrap cluster (kind on the runner, or a disposable Kairos live node), `management.providers`, the seed `inventory` and `manifests.management`, the first control plane, the Tinkerbell handover, `clusterctl move`, and the bootstrap's teardown; progress is recorded in `status.phase` (and, in finer detail, in private state) and a failed run resumes from it, skipping what must not run twice. Node groups are `capi_machine_deployment`, templates `capi_machine_template`, addons `capi_helm_chart_proxy` and `capi_cluster_resource_set`, machines `capi_hardware`. Every other resource builds from the cluster through its `ref`. Import with `[namespace/]name[@<context>]` (kubeconfig from `KUBE_CONFIG_PATH`, else `~/.kube/config`).",
+		MarkdownDescription: "A Cluster API cluster, the way `aws_eks_cluster` is an EKS cluster: identity, version, network, the control plane, and, for a cluster that manages itself, the create-only bootstrap that stands it up. On the management cluster `management` names (`kubeconfig`, `kubernetes`, or another `capi_cluster`'s `ref`), create applies the `Cluster`, the `<Infra>Cluster` and the `<CP>ControlPlane` (or a `Cluster` with a topology on `class`) and waits. With `management.self_managed`, create runs the pivot: a bootstrap cluster (kind on the runner, or a disposable Kairos live node), `management.providers`, the seed `inventory` and `manifests.management`, the first control plane, the Tinkerbell handover, `clusterctl move`, and the bootstrap's teardown; progress is recorded in `status.phase` (and, in finer detail, in private state) and a failed run resumes from it, skipping what must not run twice. Node groups are `capi_machine_deployment`, addons `capi_helm_chart_proxy` and `capi_cluster_resource_set`, machines `capi_hardware`. Every other resource builds from the cluster through its `ref`. Import with `[namespace/]name[@<context>]` (kubeconfig from `KUBE_CONFIG_PATH`, else `~/.kube/config`).",
 
 		Attributes: map[string]schema.Attribute{
 			"name": schema.StringAttribute{
@@ -202,10 +202,10 @@ func (r *clusterResource) Schema(
 						Optional:            true,
 					},
 					"infrastructure": templateRefOptional(
-						"The control-plane machines' `<Infra>MachineTemplate`, as a `capi_machine_template` ref. A new revision rolls the control plane. Exclusive with `machine_spec`.",
+						"The control-plane machines' `<Infra>MachineTemplate`, as a template ref (an existing template, e.g. one an import found). A new revision rolls the control plane. Exclusive with `machine_spec`.",
 					),
 					"machine_spec": schema.DynamicAttribute{
-						MarkdownDescription: "The control-plane `<Infra>MachineTemplate` spec (Tinkerbell `hardwareAffinity`) as an object with the CRD's camelCase keys, for a cluster that renders its own template: a self-managed cluster, whose CRDs exist only once it is bootstrapped, so a `capi_machine_template` cannot precede it. The template is named `<name>-control-plane-<hash of the spec>`; a change is a new template and a control-plane rollout. Exclusive with `infrastructure`.",
+						MarkdownDescription: "The control-plane `<Infra>MachineTemplate` spec (Tinkerbell `hardwareAffinity`) as an object with the CRD's camelCase keys, for a cluster that renders its own template: a self-managed cluster, whose CRDs exist only once it is bootstrapped, so no template can precede it. The template is named `<name>-control-plane-<hash of the spec>`; a change is a new template and a control-plane rollout. Exclusive with `infrastructure`.",
 						Optional:            true,
 					},
 					"spec": schema.DynamicAttribute{
@@ -215,7 +215,7 @@ func (r *clusterResource) Schema(
 				},
 			},
 			"class": schema.SingleNestedAttribute{
-				MarkdownDescription: "Topology mode: the ClusterClass the cluster instantiates, as a `capi_cluster_class` ref (exclusive with `infrastructure`). `kubernetes_version` is required. Switching between a class and a direct control plane replaces the cluster.",
+				MarkdownDescription: "Topology mode: the ClusterClass the cluster instantiates, by name (exclusive with `infrastructure`). `kubernetes_version` is required. Switching between a class and a direct control plane replaces the cluster.",
 				Optional:            true,
 				Attributes: map[string]schema.Attribute{
 					"name": schema.StringAttribute{
@@ -281,7 +281,7 @@ func (r *clusterResource) Schema(
 						},
 					},
 					"providers": schema.SingleNestedAttribute{
-						MarkdownDescription: "The CAPI providers of a self-managed cluster, installed on the bootstrap cluster and again on the cluster before the move (`clusterctl init`), keyed by provider name per type. Changes after create are applied in place (`clusterctl upgrade apply`, init, delete). On an external management cluster use `capi_provider` instead.",
+						MarkdownDescription: "The CAPI providers of a self-managed cluster, installed on the bootstrap cluster and again on the cluster before the move (`clusterctl init`), keyed by provider name per type. Changes after create are applied in place (`clusterctl upgrade apply`, init, delete).",
 						Optional:            true,
 						Attributes: map[string]schema.Attribute{
 							"core": providerMapAttribute(
@@ -1026,7 +1026,7 @@ func (r *clusterResource) ValidateConfig(
 				resp.Diagnostics.AddAttributeError(
 					path.Root("control_plane").AtName("infrastructure"),
 					"Invalid cluster configuration",
-					"control_plane.infrastructure (a capi_machine_template ref) or control_plane.machine_spec is required without a class.",
+					"control_plane.infrastructure (a template ref) or control_plane.machine_spec is required without a class.",
 				)
 			}
 			if !cp.Infrastructure.IsNull() && !cp.MachineSpec.IsNull() {
