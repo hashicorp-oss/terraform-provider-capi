@@ -917,10 +917,38 @@ func (r *machineDeploymentResource) drift(
 		data.Version = types.StringValue(live.Version)
 	}
 	data.FailureDomain = stringOrNull(live.FailureDomain)
+	// Topology entries carry the autoscaler bounds and the rollout too.
+	if !data.Autoscaling.IsNull() && live.AutoscalingMin != nil && live.AutoscalingMax != nil {
+		av, d := types.ObjectValueFrom(ctx, autoscalingAttrTypes(), autoscalingModel{
+			Min: types.Int64Value(*live.AutoscalingMin),
+			Max: types.Int64Value(*live.AutoscalingMax),
+		})
+		diags.Append(d...)
+		data.Autoscaling = av
+	}
+	if !data.Rollout.IsNull() && live.Strategy != "" {
+		var r rolloutModel
+		diags.Append(data.Rollout.As(ctx, &r, basetypes.ObjectAsOptions{})...)
+		r.Strategy = types.StringValue(live.Strategy)
+		if live.MaxSurge != nil {
+			r.MaxSurge = types.Int64Value(*live.MaxSurge)
+		}
+		if live.MaxUnavailable != nil {
+			r.MaxUnavailable = types.Int64Value(*live.MaxUnavailable)
+		}
+		rv, d := types.ObjectValueFrom(ctx, rolloutAttrTypes(), r)
+		diags.Append(d...)
+		data.Rollout = rv
+	}
 	if !data.Class.IsNull() && live.Class != "" {
 		var c nodeGroupClassModel
 		diags.Append(data.Class.As(ctx, &c, basetypes.ObjectAsOptions{})...)
 		c.Name = types.StringValue(live.Class)
+		if !c.Variables.IsNull() && live.Variables != nil {
+			v, d := dynamicFromMap(live.Variables)
+			diags.Append(d...)
+			c.Variables = v
+		}
 		cv, d := types.ObjectValueFrom(ctx, nodeGroupClassAttrTypes(), c)
 		diags.Append(d...)
 		data.Class = cv
@@ -1286,20 +1314,7 @@ func (r *machineDeploymentResource) ImportState(
 			return
 		}
 		live := readLiveTopologyEntry(entry)
-		cv, d := types.ObjectValueFrom(
-			ctx,
-			nodeGroupClassAttrTypes(),
-			nodeGroupClassModel{
-				Name:      types.StringValue(live.Class),
-				Variables: types.DynamicNull(),
-			},
-		)
-		resp.Diagnostics.Append(d...)
-		data.Class = cv
-		if live.Replicas != nil {
-			data.Replicas = types.Int64Value(*live.Replicas)
-		}
-		data.FailureDomain = stringOrNull(live.FailureDomain)
+		resp.Diagnostics.Append(setTopologyImportFields(ctx, &data, live)...)
 		list, _ := client.List(
 			ctx,
 			mdGVK,
@@ -1429,4 +1444,67 @@ func nodeGroupSpecAttribute(desc, providerDesc, specDesc string) schema.SingleNe
 			"spec":     schema.DynamicAttribute{MarkdownDescription: specDesc, Optional: true},
 		},
 	}
+}
+
+// setTopologyImportFields fills what an import of a topology entry reads:
+// the class with its variable overrides, the autoscaler bounds (replicas
+// otherwise), the rollout and the entry's metadata.
+func setTopologyImportFields(
+	ctx context.Context,
+	data *machineDeploymentResourceModel,
+	live liveNodeGroup,
+) diag.Diagnostics {
+	var diags diag.Diagnostics
+	vars := types.DynamicNull()
+	if len(live.Variables) > 0 {
+		v, d := dynamicFromMap(live.Variables)
+		diags.Append(d...)
+		vars = v
+	}
+	cv, d := types.ObjectValueFrom(ctx, nodeGroupClassAttrTypes(), nodeGroupClassModel{
+		Name:      types.StringValue(live.Class),
+		Variables: vars,
+	})
+	diags.Append(d...)
+	data.Class = cv
+	switch {
+	case live.AutoscalingMin != nil && live.AutoscalingMax != nil:
+		av, d := types.ObjectValueFrom(ctx, autoscalingAttrTypes(), autoscalingModel{
+			Min: types.Int64Value(*live.AutoscalingMin),
+			Max: types.Int64Value(*live.AutoscalingMax),
+		})
+		diags.Append(d...)
+		data.Autoscaling = av
+		data.Replicas = types.Int64Null()
+	case live.Replicas != nil:
+		data.Replicas = types.Int64Value(*live.Replicas)
+	}
+	if live.Strategy != "" || live.MaxSurge != nil || live.MaxUnavailable != nil {
+		r := rolloutModel{
+			Strategy:       stringOrNull(live.Strategy),
+			MaxSurge:       types.Int64Null(),
+			MaxUnavailable: types.Int64Null(),
+		}
+		if live.MaxSurge != nil {
+			r.MaxSurge = types.Int64Value(*live.MaxSurge)
+		}
+		if live.MaxUnavailable != nil {
+			r.MaxUnavailable = types.Int64Value(*live.MaxUnavailable)
+		}
+		rv, d := types.ObjectValueFrom(ctx, rolloutAttrTypes(), r)
+		diags.Append(d...)
+		data.Rollout = rv
+	}
+	if len(live.Labels) > 0 {
+		lv, d := types.MapValueFrom(ctx, types.StringType, live.Labels)
+		diags.Append(d...)
+		data.Labels = lv
+	}
+	if len(live.Annotations) > 0 {
+		av, d := types.MapValueFrom(ctx, types.StringType, live.Annotations)
+		diags.Append(d...)
+		data.Annotations = av
+	}
+	data.FailureDomain = stringOrNull(live.FailureDomain)
+	return diags
 }

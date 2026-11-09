@@ -4,9 +4,12 @@
 package capi
 
 import (
+	"context"
 	"strings"
 	"testing"
 
+	"github.com/hashicorp/terraform-plugin-framework/types"
+	"github.com/hashicorp/terraform-plugin-framework/types/basetypes"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 )
 
@@ -113,5 +116,90 @@ func TestUpgradeMachineDeployment_V1TemplateRefused(t *testing.T) {
 	if !strings.Contains(string(out), `"infrastructure":null`) ||
 		strings.Contains(string(out), `"template"`) {
 		t.Errorf("upgraded = %s", out)
+	}
+}
+
+// P3: a topology entry reads back with its variable overrides, autoscaler
+// bounds, rollout and metadata, so an import of talos's groups plans no
+// change.
+func talosTopologyEntry() map[string]any {
+	return map[string]any{
+		"name":  "amd64-amd",
+		"class": "amd64_amd",
+		"metadata": map[string]any{"annotations": map[string]any{
+			"cluster.x-k8s.io/cluster-api-autoscaler-node-group-min-size": "1",
+			"cluster.x-k8s.io/cluster-api-autoscaler-node-group-max-size": "2",
+			"team": "infra",
+		}},
+		"rollout": map[string]any{"strategy": map[string]any{
+			"type":          "RollingUpdate",
+			"rollingUpdate": map[string]any{"maxSurge": int64(0), "maxUnavailable": int64(1)},
+		}},
+		"variables": map[string]any{"overrides": []any{
+			map[string]any{
+				"name":  "imageFactory",
+				"value": map[string]any{"extensions": []any{"siderolabs/nvme-cli"}},
+			},
+			map[string]any{"name": "workerStrategicPatches", "value": []any{}},
+		}},
+	}
+}
+
+func TestReadLiveTopologyEntry_Fidelity(t *testing.T) {
+	live := readLiveTopologyEntry(talosTopologyEntry())
+	if live.Class != "amd64_amd" || live.Replicas != nil {
+		t.Errorf("class %q replicas %v", live.Class, live.Replicas)
+	}
+	if live.AutoscalingMin == nil || *live.AutoscalingMin != 1 || live.AutoscalingMax == nil ||
+		*live.AutoscalingMax != 2 {
+		t.Errorf("autoscaling = %v..%v", live.AutoscalingMin, live.AutoscalingMax)
+	}
+	if live.Strategy != "RollingUpdate" || live.MaxSurge == nil || *live.MaxSurge != 0 ||
+		*live.MaxUnavailable != 1 {
+		t.Errorf("rollout = %q %v %v", live.Strategy, live.MaxSurge, live.MaxUnavailable)
+	}
+	if len(live.Annotations) != 1 || live.Annotations["team"] != "infra" {
+		t.Errorf("annotations = %v, want the autoscaler bounds left out", live.Annotations)
+	}
+	if _, ok := live.Variables["imageFactory"]; !ok || len(live.Variables) != 2 {
+		t.Errorf("variables = %v", live.Variables)
+	}
+}
+
+func TestMachineDeployment_TopologyImportFields(t *testing.T) {
+	ctx := context.Background()
+	data := machineDeploymentResourceModel{
+		Class:       types.ObjectNull(nodeGroupClassAttrTypes()),
+		Replicas:    types.Int64Null(),
+		Autoscaling: types.ObjectNull(autoscalingAttrTypes()),
+		Rollout:     types.ObjectNull(rolloutAttrTypes()),
+		Labels:      types.MapNull(types.StringType),
+		Annotations: types.MapNull(types.StringType),
+	}
+	if d := setTopologyImportFields(
+		ctx,
+		&data,
+		readLiveTopologyEntry(talosTopologyEntry()),
+	); d.HasError() {
+		t.Fatal(d)
+	}
+	var c nodeGroupClassModel
+	data.Class.As(ctx, &c, basetypes.ObjectAsOptions{})
+	if c.Name.ValueString() != "amd64_amd" || c.Variables.IsNull() {
+		t.Errorf("class = %+v", c)
+	}
+	var a autoscalingModel
+	data.Autoscaling.As(ctx, &a, basetypes.ObjectAsOptions{})
+	if a.Min.ValueInt64() != 1 || a.Max.ValueInt64() != 2 || !data.Replicas.IsNull() {
+		t.Errorf("autoscaling = %+v replicas %v", a, data.Replicas)
+	}
+	var r rolloutModel
+	data.Rollout.As(ctx, &r, basetypes.ObjectAsOptions{})
+	if r.Strategy.ValueString() != "RollingUpdate" || r.MaxSurge.ValueInt64() != 0 ||
+		r.MaxUnavailable.ValueInt64() != 1 {
+		t.Errorf("rollout = %+v", r)
+	}
+	if data.Annotations.IsNull() || len(data.Annotations.Elements()) != 1 {
+		t.Errorf("annotations = %v", data.Annotations)
 	}
 }

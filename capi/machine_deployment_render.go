@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -561,6 +562,14 @@ type liveNodeGroup struct {
 	Infrastructure string
 	Bootstrap      string
 	Class          string
+
+	// A topology entry's variable overrides, autoscaler bounds, rollout and
+	// metadata (the autoscaler annotations left out of Annotations).
+	Variables                      map[string]any
+	AutoscalingMin, AutoscalingMax *int64
+	Strategy                       string
+	MaxSurge, MaxUnavailable       *int64
+	Labels, Annotations            map[string]string
 }
 
 // readLiveMachineDeployment reads the configured values back from a
@@ -624,7 +633,68 @@ func readLiveTopologyEntry(entry map[string]any) liveNodeGroup {
 	}
 	out.FailureDomain, _, _ = unstructured.NestedString(entry, "failureDomain")
 	out.Class, _, _ = unstructured.NestedString(entry, "class")
+
+	overrides, _, _ := unstructured.NestedSlice(entry, "variables", "overrides")
+	for _, o := range overrides {
+		m, _ := o.(map[string]any)
+		if name, _ := m["name"].(string); name != "" {
+			if out.Variables == nil {
+				out.Variables = map[string]any{}
+			}
+			out.Variables[name] = m["value"]
+		}
+	}
+
+	out.Labels, _, _ = unstructured.NestedStringMap(entry, "metadata", "labels")
+	annotations, _, _ := unstructured.NestedStringMap(entry, "metadata", "annotations")
+	bound := func(key string) *int64 {
+		v, ok := annotations[key]
+		if !ok {
+			return nil
+		}
+		delete(annotations, key)
+		n, err := strconv.ParseInt(v, 10, 64)
+		if err != nil {
+			return nil
+		}
+		return &n
+	}
+	out.AutoscalingMin = bound(autoscalerMinSizeAnnotation)
+	out.AutoscalingMax = bound(autoscalerMaxSizeAnnotation)
+	if len(annotations) > 0 {
+		out.Annotations = annotations
+	}
+	if len(out.Labels) == 0 {
+		out.Labels = nil
+	}
+
+	strategy, ok, _ := unstructured.NestedMap(entry, "rollout", "strategy")
+	if !ok {
+		strategy, _, _ = unstructured.NestedMap(entry, "strategy") // legacy contract
+	}
+	out.Strategy, _, _ = unstructured.NestedString(strategy, "type")
+	if v, ok, _ := unstructured.NestedFieldNoCopy(strategy, "rollingUpdate", "maxSurge"); ok {
+		out.MaxSurge = int64Of(v)
+	}
+	if v, ok, _ := unstructured.NestedFieldNoCopy(strategy, "rollingUpdate", "maxUnavailable"); ok {
+		out.MaxUnavailable = int64Of(v)
+	}
 	return out
+}
+
+// int64Of reads an integer of a decoded object; nil otherwise.
+func int64Of(v any) *int64 {
+	switch n := v.(type) {
+	case int64:
+		return &n
+	case int:
+		x := int64(n)
+		return &x
+	case float64:
+		x := int64(n)
+		return &x
+	}
+	return nil
 }
 
 // machineFailure is one machine of a group that is not yet ready.
