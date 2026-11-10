@@ -94,8 +94,9 @@ resource "capi_object" "hardware" {
 ### Read-Only
 
 - `id` (String) The ID of this resource.
-- `manifest` (String) The applied object as YAML.
-- `status` (Dynamic) The object's `status`, as read.
+- `last_operation` (Attributes) What the last create or update did: the `action`, how it ended (`outcome`), when, every wait it ran, what kept it from finishing (`failures`) and what it did along the way (`events`). Unknown in a plan that creates or updates the resource, unchanged by refresh, null after an import. A failed update records it, alone, into the prior state: every other attribute keeps its value and the next plan still shows the pending change. Lists keep the latest entries: up to 20 waits, 20 failures and 25 events, the first event saying how many were dropped. (see [below for nested schema](#nestedatt--last_operation))
+- `manifest` (String) The applied object as YAML. Kept as it is by an update that changes none of `api_version`, `kind`, `name`, `namespace`, `labels`, `annotations` and `spec`.
+- `status` (Dynamic) The object's `status`, as read: refreshed by every read, carried over unchanged by a plan.
 - `uid` (String) The object's UID.
 
 <a id="nestedatt--cluster"></a>
@@ -169,6 +170,53 @@ Optional:
 Optional:
 
 - `conditions` (List of String) Status conditions that must be `True`. An empty list waits for nothing.
+
+
+<a id="nestedatt--last_operation"></a>
+### Nested Schema for `last_operation`
+
+Read-Only:
+
+- `action` (String) `create`, `update`, `adopt` (the first update after an import, which takes fields over from other field managers) or `resume` (`capi_cluster` continuing a create that stopped at a phase).
+- `duration` (String) How long the apply took, as a Go duration.
+- `events` (Attributes List) What the apply did worth knowing, in order: fields taken over from other field managers, templates retired, providers installed or upgraded, pivot phases reached, media booted or ejected. (see [below for nested schema](#nestedatt--last_operation--events))
+- `failures` (Attributes List) What kept the apply from finishing: a machine with its failing conditions, an object's condition a wait timed out on, the phase a cluster create stopped at, or the error itself. (see [below for nested schema](#nestedatt--last_operation--failures))
+- `finished` (String) When the apply finished (RFC 3339).
+- `outcome` (String) `succeeded`, `failed`, or `resumable` (`capi_cluster`: stopped at a phase, kept for the next apply).
+- `started` (String) When the apply started (RFC 3339).
+- `waits` (Attributes List) Every condition or readiness wait the apply ran, in order. (see [below for nested schema](#nestedatt--last_operation--waits))
+
+<a id="nestedatt--last_operation--events"></a>
+### Nested Schema for `last_operation.events`
+
+Read-Only:
+
+- `message` (String) What happened.
+- `reason` (String) A short CamelCase reason (`TemplatesRetired`).
+- `time` (String) When (RFC 3339).
+- `type` (String) `Normal` or `Warning`.
+
+
+<a id="nestedatt--last_operation--failures"></a>
+### Nested Schema for `last_operation.failures`
+
+Read-Only:
+
+- `message` (String) The controller's or the error's message.
+- `object` (String) The object (`Machine ns/name`).
+- `reason` (String) A short reason (`Ready=False (NodeNotFound)`).
+
+
+<a id="nestedatt--last_operation--waits"></a>
+### Nested Schema for `last_operation.waits`
+
+Read-Only:
+
+- `conditions` (List of String) What had to hold: condition types, or a short phrase (`answers`).
+- `duration` (String) How long the wait took, as a Go duration.
+- `message` (String) Why it did not succeed.
+- `outcome` (String) `succeeded`, `timed_out` or `failed`.
+- `target` (String) What was waited for (`MachineDeployment ns/name`).
 
 ## Import
 

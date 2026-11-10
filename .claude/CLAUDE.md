@@ -31,6 +31,41 @@ machine-deployment list in older schemas are therefore YAML/JSON strings
 (`yamlObject`). Run `.test` (`go install ./... && terraform validate`) after
 any schema change.
 
+**Observations carry over; Read refreshes them** (`capi/observations.go`).
+A computed attribute without a plan modifier is planned unknown on every
+update, and Terraform renders an unknown nested object or list as its whole
+prior content removed (an import planned 1,371 `- reason = ... -> null`
+lines). So `status`, `conditions` and `object_name` take
+`UseStateForUnknown`; `manifest` (and a CRS's `objects`, a Hardware's
+`status` on `adopted`) takes `useStateForUnknownUnlessChanged(paths...)` /
+`...Func`, which keeps the prior value only while every listed input is
+known and unchanged (list exactly what renders it, never `timeouts`,
+`wait`, `seed`, `force_conflicts`; an Optional+Computed input planned
+unknown makes it unknown, hence MHC's `plannedWhenUnset`). Update must then
+return exactly the planned value: each resource names its observations
+(`objectObservations`, ...) for `keepPlannedObservations` after
+`State.Set` (capi_cluster restores `status` on the model before `setRef`).
+capi_cluster's `ModifyPlan` plans `status` unknown for a resume and, when an
+update is already planned, for `statusMovesOnUpdate`; any plan that differs
+from state also plans `last_operation` unknown there.
+
+**`last_operation`** (`capi/last_operation.go`, `internal/capi/operation.go`)
+is computed with no plan modifier on all seven resources: `action`
+(`create`/`update`/`adopt`/`resume`), `outcome`
+(`succeeded`/`failed`/`resumable`), times, `waits`, `failures`, `events`
+(caps 20/20/25, latest kept, first event notes the drops, messages one line
+≤ 300 runes). Create/Update call `startOperation` (a `capi.Operation` in the
+context) and set it from `op.value` before `State.Set`; every Update defers
+`op.finishFailedUpdate`, which on an error saves the prior state with only
+`last_operation` replaced. The engine records through
+`capi.OperationFrom(ctx)` (nil-safe): `ObjectClient.WaitForConditions`
+(failing conditions on a timeout), the manager's waits, phases, providers
+and bootstrap events, `CollectRetiredTemplates`, the CoreOS/Kairos
+bootstrappers, takeover (`addTakeOverWarning`). Mark a timeout with
+`capi.MarkTimedOut` (message unchanged) so a wait records `timed_out`.
+Import sets it null (`lastOperationNull()`); a model built by hand must set
+it too, or `State.Set` fails on the zero object.
+
 **Kinds and API versions are discovered, never hardcoded**
 (`internal/capi/kinds.go`, `KindCatalog`: CRDs labelled
 `cluster.x-k8s.io/provider=<label>`, resolved by kind suffix, version by the
@@ -132,7 +167,8 @@ resource "capi_machine_deployment" "general" {       # builds from the cluster
 | `ref` | Computed `{name, namespace, connection (Sensitive)}` | what dependents take; kept across in-place updates (`plannedRef`); null until a self-managed create finishes |
 | `wait` | `{ conditions (default ["Available"]) }` | `Available` is `Ready` on the legacy contract; empty list waits for nothing |
 | `timeouts` | `{ create (2h), update (60m), delete (2h) }` | operation budgets; the waits get what is left (`remaining(ctx, …)`) |
-| `status` | Computed | `phase`, `error`, `endpoint`, `ca_certificate`, `description`, `bootstrap_cluster`, `conditions[]` |
+| `status` | Computed, `UseStateForUnknown` | `phase`, `error`, `endpoint`, `ca_certificate`, `description`, `bootstrap_cluster`, `conditions[]`; unknown for a resume or `statusMovesOnUpdate` (ModifyPlan) |
+| `last_operation` | Computed | what the last apply did (§1); `resume` for a create continued from a phase, `resumable` when one stopped again; a `PhaseError` is a failure |
 | `provider_secrets` | Computed, sensitive, `UseNonNullStateForUnknown` | root credential captured after the pivot (`<name>-talos` bundle or `<name>-ca`); until then a `coreos` bootstrap's PKI (`coreos/` keys), dropped when a self-managed create finishes (`finishedProviderSecrets`); connections read `rootSecrets(...)` only |
 
 Private state: `create`/`delete` (checkpoints), `import`, `templates` (the
