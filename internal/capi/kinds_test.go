@@ -252,15 +252,62 @@ func TestKindCatalog_Resolve_ShortestKindWins(t *testing.T) {
 	}
 }
 
+// CAPD installs DevCluster, DevClusterTemplate and DevMachineTemplate next to
+// the Docker* kinds under the same provider label; shorter, they would win
+// by length. The kinds named after the provider come first.
+func TestKindCatalog_Resolve_PrefersProviderPrefixedKind(t *testing.T) {
+	c := NewKindCatalog(loadTestCRDs(t, "core.yaml", "docker-kubeadm.yaml"))
+	docker := ProviderKey{ProviderTypeInfrastructure, "docker"}
+	for suffix, want := range map[string]string{
+		"Cluster":         "DockerCluster",
+		"ClusterTemplate": "DockerClusterTemplate",
+		"MachineTemplate": "DockerMachineTemplate",
+	} {
+		got, err := c.Resolve(docker, suffix)
+		if err != nil {
+			t.Errorf("Resolve(docker, %s): %v", suffix, err)
+			continue
+		}
+		if got.Kind != want {
+			t.Errorf("Resolve(docker, %s) = %s, want %s", suffix, got.Kind, want)
+		}
+	}
+
+	// The provider name is compared without its separators.
+	ipam := NewKindCatalog(append(loadTestCRDs(t, "core.yaml"),
+		crdYAML(t, "ipam-in-cluster", "GlobalInClusterIPPool", "v1beta2", "v1beta2*"),
+		crdYAML(t, "ipam-in-cluster", "InClusterIPPool", "v1beta2", "v1beta2*")))
+	got, err := ipam.Resolve(ProviderKey{ProviderTypeIPAM, "in-cluster"}, "IPPool")
+	if err != nil || got.Kind != "InClusterIPPool" {
+		t.Errorf("Resolve(in-cluster, IPPool) = %s, %v; want InClusterIPPool", got.Kind, err)
+	}
+
+	// Two kinds named after the provider, of the same length: still
+	// ambiguous, and the error lists only them.
+	two := NewKindCatalog(append(loadTestCRDs(t, "core.yaml"),
+		crdYAML(t, "infrastructure-foo", "FooACluster", "v1beta2", "v1beta2*"),
+		crdYAML(t, "infrastructure-foo", "FooBCluster", "v1beta2", "v1beta2*"),
+		crdYAML(t, "infrastructure-foo", "DevCluster", "v1beta2", "v1beta2*")))
+	_, err = two.Resolve(ProviderKey{ProviderTypeInfrastructure, "foo"}, "Cluster")
+	if err == nil || !strings.Contains(err.Error(), "FooACluster") ||
+		!strings.Contains(
+			err.Error(),
+			"FooBCluster",
+		) || strings.Contains(err.Error(), "DevCluster") {
+		t.Errorf("err = %v, want an ambiguity between FooACluster and FooBCluster only", err)
+	}
+}
+
 func TestKindCatalog_Resolve_AmbiguousKindsListCandidates(t *testing.T) {
+	// Neither kind carries the provider's name, and both are as short.
 	c := NewKindCatalog(append(loadTestCRDs(t, "core.yaml"),
-		crdYAML(t, "infrastructure-foo", "FooCluster", "v1beta2", "v1beta2*"),
+		crdYAML(t, "infrastructure-foo", "BazCluster", "v1beta2", "v1beta2*"),
 		crdYAML(t, "infrastructure-foo", "BarCluster", "v1beta2", "v1beta2*")))
 	_, err := c.Resolve(ProviderKey{ProviderTypeInfrastructure, "foo"}, "Cluster")
 	if err == nil {
 		t.Fatal("expected an ambiguity error")
 	}
-	for _, want := range []string{"BarCluster", "FooCluster", "ambiguous"} {
+	for _, want := range []string{"BarCluster", "BazCluster", "ambiguous"} {
 		if !strings.Contains(err.Error(), want) {
 			t.Errorf("error %q should mention %q", err, want)
 		}

@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"sort"
 	"strings"
+	"unicode"
 
 	apiextv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
 	apiextclient "k8s.io/apiextensions-apiserver/pkg/client/clientset/clientset"
@@ -35,6 +36,14 @@ const (
 
 	coreClustersCRD = "clusters.cluster.x-k8s.io"
 )
+
+// crdsGVR is the CustomResourceDefinition resource, read through the dynamic
+// client so no second client or discovery round trip is needed for it.
+var crdsGVR = schema.GroupVersionResource{
+	Group:    "apiextensions.k8s.io",
+	Version:  "v1",
+	Resource: "customresourcedefinitions",
+}
 
 // RefShape describes how a control-plane kind references its machine
 // template, which changed with the v1beta2 contract.
@@ -121,8 +130,12 @@ func (c *KindCatalog) CoreVersion() (string, error) {
 
 // Resolve returns the GVK of the provider's CRD whose kind ends in suffix
 // (Cluster, ClusterTemplate, MachineTemplate, ControlPlane, ControlPlaneTemplate,
-// ConfigTemplate). Several matches resolve to the shortest kind when it is
-// unique; otherwise the call fails naming every candidate.
+// ConfigTemplate). Among several matches the kinds named after the provider
+// win (docker: DockerCluster, not the DevCluster CAPD ships next to it);
+// then the shortest kind, when it is unique; otherwise the call fails naming
+// every candidate. The name test is a heuristic: a provider whose kinds do
+// not all carry its name (hetzner's HCloudMachineTemplate next to
+// HetznerBareMetalMachineTemplate) resolves to the one that does.
 func (c *KindCatalog) Resolve(p ProviderKey, suffix string) (schema.GroupVersionKind, error) {
 	label := p.ManifestLabel()
 	var matches []apiextv1.CustomResourceDefinition
@@ -147,6 +160,9 @@ func (c *KindCatalog) Resolve(p ProviderKey, suffix string) (schema.GroupVersion
 			label,
 			seen,
 		)
+	}
+	if named := kindsNamedAfter(p.Name, matches); len(named) > 0 {
+		matches = named
 	}
 	sort.Slice(matches, func(i, j int) bool {
 		ki, kj := matches[i].Spec.Names.Kind, matches[j].Spec.Names.Kind
@@ -177,6 +193,36 @@ func (c *KindCatalog) Resolve(p ProviderKey, suffix string) (schema.GroupVersion
 		Version: ver,
 		Kind:    crd.Spec.Names.Kind,
 	}, nil
+}
+
+// kindsNamedAfter returns the CRDs whose kind starts with the provider's
+// name, both compared lowercased and without separators (in-cluster:
+// InClusterIPPool).
+func kindsNamedAfter(
+	provider string,
+	crds []apiextv1.CustomResourceDefinition,
+) []apiextv1.CustomResourceDefinition {
+	prefix := kindKey(provider)
+	if prefix == "" {
+		return nil
+	}
+	var out []apiextv1.CustomResourceDefinition
+	for _, crd := range crds {
+		if strings.HasPrefix(kindKey(crd.Spec.Names.Kind), prefix) {
+			out = append(out, crd)
+		}
+	}
+	return out
+}
+
+// kindKey lowercases s and drops the separators a provider name may carry.
+func kindKey(s string) string {
+	return strings.Map(func(r rune) rune {
+		if r == '-' || r == '_' {
+			return -1
+		}
+		return unicode.ToLower(r)
+	}, s)
 }
 
 // versionFor picks the API version to emit for a CRD: the served version the
