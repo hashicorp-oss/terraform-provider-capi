@@ -493,7 +493,7 @@ func TestCreate_RebootsANodeOfAnotherPKI(t *testing.T) {
 	}
 	seq := strings.Join(h.bmc.sequence(), ",")
 	if !strings.HasPrefix(seq, "power-off,eject,insert:") ||
-		!strings.HasSuffix(seq, "power-cycle,eject") {
+		!strings.HasSuffix(seq, "power-on,eject") {
 		t.Errorf("a node this PKI cannot reach is booted again: %s", seq)
 	}
 }
@@ -544,7 +544,7 @@ func TestCreate_UploadRetryReusesTheStagedImage(t *testing.T) {
 	seq := strings.Join(h.bmc.sequence(), ",")
 	work := filepath.Join(h.workDir, "x.iso")
 	want := "eject,upload:" + work + ",boot-device:cdrom,power-on," +
-		"power-off,inserted?,boot-device:cdrom,power-cycle,eject"
+		"power-off,inserted?,boot-device:cdrom,power-on,eject"
 	if seq != want {
 		t.Errorf("bmc calls = %s\nwant        %s", seq, want)
 	}

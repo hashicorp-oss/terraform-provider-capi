@@ -55,6 +55,7 @@ All notable changes to this project will be documented in this file.
 
 ### 🐛 Bug Fixes
 
+- **A bootstrap node a BMC reports off after its power-off is powered on, not power-cycled.** The media boot chose between power-on and power-cycle from the power state read before it powered the node off, so it cycled a machine it had just turned off. A BMC that reports the state truthfully refuses that (the NanoKVM: "Command not supported in present state: Off"). The state is now read again just before the node is started; a cycle is left for a node still reported on.
 - **`ephemeral.capi_kubeconfig` no longer fails runs longer than about an hour.** It asked Terraform to renew it without implementing renewal; it now asks for none, and the certificate outlasts the run.
 - **A resumed self-managed create no longer reinstalls the bootstrap Tinkerbell** after the handover removed it, and **no longer re-applies the cluster to an emptied bootstrap** after `clusterctl move`.
 - **A failure after the pivot keeps the captured root credential**, and phase `pivoted` resumes on the cluster itself rather than through a new bootstrap.

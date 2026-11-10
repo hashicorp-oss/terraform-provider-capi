@@ -9,13 +9,6 @@ locals {
   # which the worker classes' hardwareAffinity selects on.
   node_variants = { for name, node in local.nodes : name => coalesce(node.operating_system_lookup_key, node.arch) }
 
-  # The Talos image of each node's variant, for the Hardware's talos-*
-  # annotations; a variant without its own image takes the first.
-  node_operating_systems = {
-    for name, node in local.nodes :
-    name => lookup(var.operating_systems, coalesce(node.operating_system_lookup_key, node.arch), values(var.operating_systems)[0])
-  }
-
   # Nodes with an address on their primary interface; the rest draw one from
   # the pool when claimed.
   pinned_nodes = { for name, node in local.nodes : name => node if node.interfaces[0].ip != null }
@@ -30,11 +23,6 @@ locals {
 locals {
   talos_version      = format("v%s", trimprefix(var.talos_version, "v"))
   kubernetes_version = format("v%s", trimprefix(var.kubernetes_version, "v"))
-
-  # yamlencode quotes every key; the Talos config bundle wants bare ones.
-  strategic_patches = [
-    for patch in var.strategic_patches : replace(replace(yamlencode(patch), "/\"([a-zA-Z0-9_-]+)\":/", "$1:"), "<<~EOT\n", "")
-  ]
 
   # imageFactory as CABPT's CRD spells it, unset parts left out so the
   # template matches the live object field for field.
@@ -52,10 +40,19 @@ locals {
 # The Tinkerbell v1alpha2 install Task every machine class runs by reference
 # (templates/task-talos-install.yaml). Only the deploy-level values are
 # rendered here; the {{ }} directives inside are Tinkerbell's, rendered per
-# Workflow with the machine's Hardware. Tootles serves the Hardware's user
-# data at talos_config_url, identifying the instance by the requesting IP.
+# Workflow with the machine's Hardware.
 locals {
-  talos_config_url = "http://${var.tinkerbell_ip}:7080/2009-04-04/user-data"
+  # Tootles' NoCloud frontend serves the Hardware's user data (the machine
+  # configuration CABPT rendered), keyed by the Hardware's lookupID (its MAC,
+  # hardware.tf), which Tinkerbell renders into the Task per Workflow. Not
+  # tootles' plain /2009-04-04/user-data, which picks the Hardware by the
+  # request's source address: behind a Service with externalTrafficPolicy
+  # Cluster that is the address of the node holding the VIP, and on talos a
+  # re-imaged worker booted with a control plane's configuration (2026-11-09).
+  # Needs tootles' instanceEndpoint; metadata_url is tinkController's
+  # metadataURL (cluster-bootstrap's core module on talos, bootstrap.tf in
+  # pivot mode).
+  talos_config_url = "{{ .metadata_url }}/nocloud/{{ .hardware.spec.instance.lookupID }}/user-data"
 
   install_task_name = "${var.cluster_name}-install"
   install_task = yamldecode(templatefile("${path.module}/templates/task-talos-install.yaml", {
@@ -99,8 +96,11 @@ locals {
       variant          = coalesce(d.variant, name)
       allow_discovered = d.allow_discovered
       image_factory    = local.image_factory_specs[name]
-      # yamlencode quotes every key; the Talos config bundle wants bare ones.
-      strategic_patches = [for patch in d.strategic_patches : replace(replace(patch, "/\"([a-zA-Z0-9_-]+)\":/", "$1:"), "<<~EOT\n", "")]
+      # The worker configuration (talos.tf), then the group's own documents,
+      # keys unquoted the same way.
+      strategic_patches = concat(local.worker_patches, [
+        for patch in d.extra_patches : replace(replace(patch, "/\"([a-zA-Z0-9_-]+)\":/", "$1:"), "<<~EOT\n", "")
+      ])
       replicas = coalesce(d.replicas, length([
         for node in var.worker_nodes : node if coalesce(node.operating_system_lookup_key, node.arch) == coalesce(d.variant, name)
       ]))

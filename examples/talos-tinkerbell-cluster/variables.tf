@@ -21,8 +21,8 @@ variable "namespace" {
 }
 
 # Same shape as modules/cluster in cluster-bootstrap, so callers pass the same
-# values. interfaces[*].ipxe_binary is accepted and unused: the network seed it
-# belongs to is not rendered (README.md, "Gaps").
+# values. interfaces[*] seeds the Hardware's networkInterfaces at create
+# (hardware.tf): `ip` pins the address, `ipxe_binary` the iPXE build smee offers.
 variable "control_plane_nodes" {
   description = "Control-plane machines. The first one already runs the cluster (it was stood up outside CAPI) and is adopted rather than imaged."
   type = list(object({
@@ -119,6 +119,12 @@ variable "netmask" {
   nullable    = false
 }
 
+variable "nameservers" {
+  description = "DNS servers seeded into each new Hardware's IPAM block, which the install Task writes into the node's network configuration. Default: gateway_ip, then 1.1.1.1."
+  type        = list(string)
+  default     = null
+}
+
 variable "node_ip_range" {
   description = "Inclusive range the IPAM pool hands to nodes; every pinned node IP must fall inside it."
   type = object({
@@ -175,7 +181,7 @@ variable "bgp" {
     re-originated but kept out of the general pool, and the public Gateway's
     own /32 pool holds it.
 
-    Do not also pass the BGP documents in strategic_patches: Talos appends
+    Do not also pass the BGP documents in extra_patches: Talos appends
     lists when it merges two patches of one document, so neighbours, addresses
     and the watcher's args would be doubled.
   EOT
@@ -239,9 +245,8 @@ variable "cilium" {
     KubePrism (localhost:7445), cgroups already mounted, and the agent's
     capabilities. It also carries a cluster-pool IPAM over pod_cidr, the prefix
     the fabric re-originates, and the BGP control plane when bgp.enabled. The
-    Talos side is the caller's to supply in strategic_patches: kube-proxy off
-    (KubeProxyConfig `enabled: false`) and the generated Flannel removed
-    (KubeFlannelCNIConfig `$patch: delete`).
+    Talos side is in the machine configuration (talos.tf): kube-proxy off and
+    the generated Flannel removed.
 
     `values` is merged over those defaults by top-level key: a key given here
     replaces the module's whole value for it (set `ipam`, and the pod pool
@@ -292,7 +297,7 @@ variable "talos_version" {
 }
 
 variable "image_factory" {
-  description = "Image Factory schematic of the control-plane machines (TalosControlPlane controlPlaneConfig.controlplane.imageFactory). CABPT registers it and renders machine.install.image from it."
+  description = "Image Factory customization of the control-plane machines (TalosControlPlane controlPlaneConfig.controlplane.imageFactory). CABPT registers it, records the schematic in each TalosConfig's status.imageFactory and renders machine.install.image from it; the install Task writes that installer's disk image."
   type = object({
     extensions        = optional(list(string), [])
     extra_kernel_args = optional(list(string), [])
@@ -310,22 +315,16 @@ variable "image_factory" {
   }
 }
 
-variable "strategic_patches" {
-  description = "Talos configuration patches for the control plane, as objects (yamlencoded here)."
-  type        = any
-  default     = []
-  nullable    = false
-  sensitive   = true
-}
-
 variable "worker_deployments" {
   description = <<-EOT
     Worker node groups, keyed by name. Each entry is a worker class of the
     ClusterClass and one capi_machine_deployment. `variant` (default: the key)
     is the tinkerbell.org/variant Hardware label its machines claim;
     `allow_discovered` also admits auto-discovered boards without a role.
-    `image_factory` and `strategic_patches` are this group's own (YAML
-    documents rendered by the caller). `replicas` defaults to the worker nodes
+    `image_factory` is the group's Image Factory customization (CABPT's
+    imageFactory). The group's machines get the worker configuration
+    (talos.tf) followed by `extra_patches`, its own YAML documents (a
+    variant's kernel modules or links, say). `replicas` defaults to the worker nodes
     of the variant; with `autoscaling.enabled` the cluster autoscaler owns the
     count. Every group installs with the same Task (templates/task-talos-install.yaml).
   EOT
@@ -342,7 +341,7 @@ variable "worker_deployments" {
       }))
       bootloader = optional(string)
     })
-    strategic_patches = optional(list(string), [])
+    extra_patches = optional(list(string), [])
     autoscaling = optional(object({
       enabled  = optional(bool, false)
       min_size = optional(number, 1)
@@ -393,15 +392,6 @@ variable "management" {
     config_context = optional(string)
   })
   default = { config_path = "~/.kube/config" }
-}
-
-variable "operating_systems" {
-  description = "Talos images per variant (cluster-bootstrap's data-lookup): written to each Hardware's tinkerbell.org/talos-schematic, -version and -arch annotations, which the install Task reads. Keyed by operating_system_lookup_key or arch."
-  type = map(object({
-    slug    = string
-    version = string
-  }))
-  nullable = false
 }
 
 variable "rollout_strategy" {

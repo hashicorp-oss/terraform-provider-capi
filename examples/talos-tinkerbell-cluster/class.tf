@@ -103,12 +103,13 @@ locals {
     }
   }
 
-  # spec.topology.variables. The control planes alone carry the BGP documents
-  # (bgp.tf): they answer for the API VIP and Cilium peers from them.
+  # spec.topology.variables. The control planes get their machine
+  # configuration (talos.tf) and alone carry the BGP documents (bgp.tf): they
+  # answer for the API VIP and Cilium peers from them.
   topology_variables = {
     talosVersion           = local.talos_version
     imageFactory           = local.image_factory_specs.controlplane
-    strategicPatches       = concat(local.strategic_patches, local.bgp_patches)
+    strategicPatches       = concat(local.control_plane_patches, local.bgp_patches)
     workerStrategicPatches = []
     ipPool                 = local.ip_pool_name
   }

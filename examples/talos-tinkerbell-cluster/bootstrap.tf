@@ -6,9 +6,9 @@
 #      media. The ISO embeds bootstrap_cloud_config (output below): k3s, and as
 #      a k3s HelmChart manifest Tinkerbell on host networking. The node also
 #      holds tinkerbell_ip as a second address, so its Tinkerbell answers on
-#      the address the install Task and the iPXE script name, with no load
-#      balancer between: tootles sees each machine's own address, which is how
-#      it finds the machine's user data.
+#      the address the iPXE script and the install Task's metadata URL name,
+#      before and after the pivot. Tootles finds a machine's user data by its
+#      Hardware's lookupID, so the address a request comes from never matters.
 #   2. The provider waits for SSH and k3s, runs clusterctl init with the
 #      providers below, and waits for the node's Tinkerbell.
 #   3. The management manifests go on: the IPAM instance and pool, the install
@@ -231,9 +231,12 @@ locals {
         autoDiscoveryEnabled               = true
         autoEnrollmentEnabled              = true
       }
-      # The install Task's talos.config URL is tootles on tinkerbell_ip.
+      # {{ .metadata_url }} in the install Task's talos.config URL: tootles on
+      # tinkerbell_ip. Without it the binary takes the pod's address.
       tinkController = { metadataURL = "http://${var.tinkerbell_ip}:7080" }
-      globals        = { enableCRDMigrations = true }
+      # Serves /nocloud/<lookupID>/, the path that URL names (locals.tf).
+      tootles = { instanceEndpoint = true }
+      globals = { enableCRDMigrations = true }
     }
     init = { enabled = false }
   }
@@ -304,7 +307,11 @@ locals {
       labels      = local.hardware[local.seed_node].labels
       annotations = local.hardware[local.seed_node].annotations
     }
-    spec = local.hardware[local.seed_node].spec
+    # The network interfaces too: smee netboots only a MAC some Hardware
+    # lists. In the form that is safe to re-apply (hardware.tf).
+    spec = merge(local.hardware[local.seed_node].spec, {
+      networkInterfaces = local.hardware_network[local.seed_node]
+    })
   } : null
 
   # Both null without a pivot; cluster.tf drops nulls.

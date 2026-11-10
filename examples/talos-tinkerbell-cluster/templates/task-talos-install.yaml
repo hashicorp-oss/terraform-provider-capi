@@ -1,7 +1,7 @@
 # The install, as a Tinkerbell v1alpha2 Task: the staged flow of
 # template-data.yaml (image2disk, taloscmdline, talosmeta, reboot), for every
 # machine class. The control plane and every MachineDeployment name it in
-# tasks[].taskRef (modules/cluster/locals.tf), so editing it never changes a
+# tasks[].taskRef (locals.tf), so editing it never changes a
 # TinkerbellMachineTemplate. That means no template rotation and nothing for
 # CAPI to roll out. A Workflow copies the Task when it starts, so an edit
 # reaches the next provisioning only.
@@ -31,10 +31,11 @@ spec:
     # The schematic and Talos version come from the installer image in the
     # machine configuration (instance.userdata), which CABPT renders from the
     # class's spec.imageFactory: a variant's schematic carries extensions (the
-    # GPU drivers) that the arch-level one does not. The Hardware's
-    # tinkerbell.org/talos-* annotations hold the arch-level schematic and are
-    # the fallback when the configuration names no Factory installer. The
-    # architecture is the talos-arch annotation, else spec.arch in Talos's
+    # GPU drivers) that the arch-level one does not. The talos-schematic and
+    # talos-version annotations are the fallback when the configuration names
+    # no Factory installer; this module does not set them (every class has an
+    # imageFactory), and cluster-bootstrap's may still be on older Hardware.
+    # The architecture is the talos-arch annotation, else spec.arch in Talos's
     # spelling.
     - name: write-talos-image
       image: quay.io/tinkerbell/actions/image2disk:latest
@@ -66,10 +67,11 @@ spec:
     # Point the node at tootles for its machine configuration by setting
     # talos.config in the kernel command line of the UKI the image ships
     # (EFI/Linux/Talos-*.efi on the EFI partition; both the default boot and
-    # the reset profile are updated). The URL is deploy-level and rendered in
-    # by terraform (templatefile, modules/cluster/locals.tf) from the
-    # Tinkerbell IP, so the Factory schematic does not have to bake it into
-    # the image. A key=value argument replaces any existing one with that key,
+    # the reset profile are updated). Tinkerbell renders the metadata URL and
+    # the machine's lookupID into it (locals.tf, talos_config_url), so tootles
+    # finds the Hardware by name, not by the request's source address. The
+    # Factory schematic does not have to bake it into the image. A key=value
+    # argument replaces any existing one with that key,
     # so an image that still carries it is simply left as is. net.ifnames=0
     # keeps kernel interface names (eth0), matching what the schematic has
     # always set and what the META action below assumes.

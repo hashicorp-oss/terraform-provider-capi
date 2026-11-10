@@ -392,7 +392,7 @@ func TestCreate_PowersARunningNodeOffFirst(t *testing.T) {
 	if _, err := h.b.Create(context.Background(), capi.BootstrapOptions{Name: "x"}); err != nil {
 		t.Fatal(err)
 	}
-	want := []string{"power-off", "eject", "insert", "boot-device:usb", "power-cycle"}
+	want := []string{"power-off", "eject", "insert", "boot-device:usb", "power-on"}
 	if got := h.bmc.sequence(); strings.Join(got, ",") != strings.Join(want, ",") {
 		t.Errorf("bmc calls = %v, want %v", got, want)
 	}

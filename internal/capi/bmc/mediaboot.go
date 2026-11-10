@@ -187,7 +187,8 @@ func (m *MediaBoot) Boot(ctx context.Context, isoRef string) error {
 
 // BootImage attaches img and starts the node from it. A node that is on is
 // powered off first so the firmware runs its one-shot boot selection, then
-// power-cycled; an off node is powered on. The BMC call sequence is the one
+// powered on; it is power-cycled instead only if it still reports on (a BMC
+// whose power sensing does not follow the machine). The BMC call sequence is the one
 // the supported BMCs are verified against. Which of img's references is used
 // is decided after the first BMC call, once the BMC's type is known. An
 // image this MediaBoot uploaded on an earlier call, unchanged since and
@@ -205,6 +206,7 @@ func (m *MediaBoot) BootImage(ctx context.Context, img Image) error {
 			return fmt.Errorf("virtual media: %w", ErrNoISOURL)
 		}
 	}
+	confirmedOff := state == PowerOff
 	if state == PowerOn {
 		if err := m.do(ctx, m.BMC.PowerOff); err != nil {
 			return err
@@ -213,6 +215,8 @@ func (m *MediaBoot) BootImage(ctx context.Context, img Image) error {
 			return m.powerState(ctx) == PowerOff, nil
 		}); err != nil && ctx.Err() == nil {
 			m.Logger.Printf("node still reports on after power off; continuing with a power cycle")
+		} else if err == nil {
+			confirmedOff = true
 		}
 	}
 
@@ -243,11 +247,20 @@ func (m *MediaBoot) BootImage(ctx context.Context, img Image) error {
 		}
 	}
 
-	// A BMC that reports "on" for an off machine is common; a cycle is
-	// correct either way.
+	// The state is read again: an upload takes minutes, and the power-off
+	// above may have been confirmed. A BMC refuses to cycle a machine that
+	// is off (the NanoKVM: "Command not supported in present state: Off"),
+	// so a cycle is only for a node still reported on: one whose BMC
+	// reports "on" for an off machine, or that ignored the power-off.
 	powerFn := m.BMC.PowerOn
-	if state == PowerOn {
+	switch m.powerState(ctx) {
+	case PowerOn:
 		powerFn = m.BMC.PowerCycle
+	case PowerOff:
+	default:
+		if !confirmedOff && state == PowerOn {
+			powerFn = m.BMC.PowerCycle
+		}
 	}
 	return m.do(ctx, powerFn)
 }

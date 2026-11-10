@@ -28,18 +28,14 @@ variables {
   node_ip_range      = { start = "10.1.40.30", end = "10.1.40.60" }
   unifi              = { api_url = "https://10.0.0.1", site = "default", allow_insecure = true }
   unifi_api_key      = "test-key"
-  strategic_patches  = [{ machine = { network = { hostname = "cp" } } }]
+  extra_patches      = [{ machine = { network = { hostname = "cp" } } }]
+  machine_config     = { domain = "example.org", extra_cert_sans = ["10.1.1.100"] }
   bgp                = { service_lb_cidrs = ["10.1.1.64/26", "104.191.234.24/29"] }
 
   image_factory = {
     extensions        = ["siderolabs/iscsi-tools"]
     extra_kernel_args = ["console=tty0", "net.ifnames=0"]
     bootloader        = "sd-boot"
-  }
-
-  operating_systems = {
-    arm64 = { slug = "e3bbf6173754bb73f9a8edcc1d589a87834e0317aede9614b52a4593b4413d06", version = "v1.13.10" }
-    amd64 = { slug = "376567988ad370138ad8b2698212367b8edcb69b5fd68c80be1f2ec7d603b4ba", version = "v1.13.10" }
   }
 
   # The cluster-bootstrap fixtures as they are.
@@ -61,7 +57,7 @@ variables {
   worker_nodes = [
     {
       name       = "talos-b8-ae-ed-76-79-61", machine_type = "worker", arch = "amd64"
-      interfaces = [{ mac = "b8:ae:ed:76:79:61" }]
+      interfaces = [{ mac = "b8:ae:ed:76:79:61", ipxe_binary = "snp-x86_64.efi" }]
       disks      = [{ device = "/dev/sda" }]
       bmc        = { host = "10.0.197.82", insecure_tls = true, port = 443, auth = { username = "admin", password = "admin" } }
     },
@@ -81,10 +77,10 @@ variables {
 
   worker_deployments = {
     amd64 = {
-      allow_discovered  = true
-      image_factory     = { extensions = ["siderolabs/nvme-cli"], extra_kernel_args = ["console=tty0", "console=ttyACM0", "net.ifnames=0"] }
-      strategic_patches = ["machine:\n  kubelet:\n    extraArgs:\n      node-labels: pool=amd64\n"]
-      autoscaling       = { enabled = true, min_size = 1, max_size = 2 }
+      allow_discovered = true
+      image_factory    = { extensions = ["siderolabs/nvme-cli"], extra_kernel_args = ["console=tty0", "console=ttyACM0", "net.ifnames=0"] }
+      extra_patches    = ["machine:\n  kubelet:\n    extraArgs:\n      node-labels: pool=amd64\n"]
+      autoscaling      = { enabled = true, min_size = 1, max_size = 2 }
     }
     arm64 = {
       image_factory = { extensions = ["siderolabs/iscsi-tools"], extra_kernel_args = ["console=tty0", "net.ifnames=0"], bootloader = "sd-boot" }
@@ -136,11 +132,32 @@ run "hardware_carries_role_variant_and_adoption" {
 
   assert {
     condition = (
-      capi_object.hardware["talos-b8-ae-ed-76-79-61"].annotations["tinkerbell.org/talos-schematic"] == "376567988ad370138ad8b2698212367b8edcb69b5fd68c80be1f2ec7d603b4ba" &&
-      capi_object.hardware["talos-b8-ae-ed-76-79-61"].annotations["tinkerbell.org/talos-version"] == "v1.13.10" &&
-      capi_object.hardware["talos-10-1-40-32"].annotations["tinkerbell.org/talos-arch"] == "arm64"
+      capi_object.hardware["talos-10-1-40-32"].annotations["tinkerbell.org/talos-arch"] == "arm64" &&
+      !contains(keys(capi_object.hardware["talos-10-1-40-32"].annotations), "tinkerbell.org/talos-schematic") &&
+      !contains(keys(capi_object.hardware["talos-10-1-40-32"].annotations), "tinkerbell.org/talos-version")
     )
-    error_message = "the install Task reads the variant's Talos image from the Hardware's annotations"
+    error_message = "the install Task reads the architecture from the Hardware; the schematic and version come from the installer CABPT renders"
+  }
+
+  assert {
+    condition = (
+      capi_object.hardware["talos-10-1-40-32"].seed.spec.networkInterfaces["88:a2:9e:87:76:6c"].ipam.ipv4.address == "10.1.40.32" &&
+      capi_object.hardware["talos-10-1-40-32"].seed.spec.networkInterfaces["88:a2:9e:87:76:6c"].ipam.ipv4.prefix == "16" &&
+      capi_object.hardware["talos-10-1-40-32"].seed.spec.networkInterfaces["88:a2:9e:87:76:6c"].ipam.ipv4.hostname == "talos-10-1-40-32" &&
+      capi_object.hardware["talos-10-1-40-32"].seed.spec.networkInterfaces["88:a2:9e:87:76:6c"].ipam.ipv4.classlessStaticRoutes[0].destinationDescriptor == "10.1.40.100/32" &&
+      capi_object.hardware["talos-10-1-40-32"].seed.spec.networkInterfaces["88:a2:9e:87:76:6c"].ipam.ipv4.nameservers[0] == "10.1.0.1" && capi_object.hardware["talos-10-1-40-32"].seed.spec.networkInterfaces["88:a2:9e:87:76:6c"].ipam.ipv4.nameservers[1] == "1.1.1.1" &&
+      capi_object.hardware["talos-10-1-40-32"].seed.spec.networkInterfaces["88:a2:9e:87:76:6c"].netboot.disabled == true
+    )
+    error_message = "a pinned node's seed carries its address, and the node already running the cluster is kept off PXE"
+  }
+
+  assert {
+    condition = (
+      try(capi_object.hardware["talos-b8-ae-ed-76-79-61"].seed.spec.networkInterfaces["b8:ae:ed:76:79:61"].ipam.ipv4.address, null) == null &&
+      try(capi_object.hardware["talos-b8-ae-ed-76-79-61"].seed.spec.networkInterfaces["b8:ae:ed:76:79:61"].netboot.disabled, null) == null &&
+      capi_object.hardware["talos-b8-ae-ed-76-79-61"].seed.spec.networkInterfaces["b8:ae:ed:76:79:61"].netboot.ipxe.binary == "snp-x86_64.efi"
+    )
+    error_message = "an unpinned node's seed leaves the address to CAPT, the netboot flag to Tinkerbell, and carries its iPXE build under its MAC"
   }
 
   assert {
@@ -247,8 +264,13 @@ run "groups_default_replicas_from_matching_nodes" {
   }
 
   assert {
-    condition     = capi_machine_deployment.worker["amd64"].class.variables.imageFactory.extraKernelArgs[1] == "console=ttyACM0" && length(capi_machine_deployment.worker["arm64"].class.variables.workerStrategicPatches) == 0
-    error_message = "each group carries its own schematic and patches as overrides of the class variables"
+    condition = (
+      capi_machine_deployment.worker["amd64"].class.variables.imageFactory.extraKernelArgs[1] == "console=ttyACM0" &&
+      length(capi_machine_deployment.worker["arm64"].class.variables.workerStrategicPatches) == 13 &&
+      length(capi_machine_deployment.worker["amd64"].class.variables.workerStrategicPatches) == 14 &&
+      strcontains(capi_machine_deployment.worker["amd64"].class.variables.workerStrategicPatches[13], "pool=amd64")
+    )
+    error_message = "each group carries its own schematic and the worker configuration followed by its own patches, as overrides of the class variables"
   }
 }
 
@@ -318,8 +340,8 @@ run "class_variables_and_patches" {
   }
 
   assert {
-    condition     = strcontains(nonsensitive(capi_cluster.this.variables.strategicPatches[0]), "hostname: \"cp\"")
-    error_message = "the cluster's strategic patches are rendered with bare keys"
+    condition     = strcontains(nonsensitive(capi_cluster.this.variables.strategicPatches[19]), "hostname: \"cp\"")
+    error_message = "the caller's patches follow the generated configuration, rendered with bare keys"
   }
 
   assert {
@@ -371,11 +393,11 @@ run "class_and_cluster" {
   }
 
   assert {
-    condition = alltrue([
-      for s in ["sidero-community/actions/taloscmdline:5d5b43055654656b0b55efa19e0df2e299bbbce9", "talos.config=http://10.1.1.111:7080/2009-04-04/user-data"] :
-      strcontains(capi_cluster.this.manifests.management[2], s)
-    ])
-    error_message = "the Task runs the pinned actions and points talos.config at Tootles"
+    condition = (
+      strcontains(capi_cluster.this.manifests.management[2], "sidero-community/actions/taloscmdline:5d5b43055654656b0b55efa19e0df2e299bbbce9") &&
+      strcontains(yamldecode(capi_cluster.this.manifests.management[2]).spec.actions[1].env.KERNEL_ARGS, "talos.config={{ .metadata_url }}/nocloud/{{ .hardware.spec.instance.lookupID }}/user-data")
+    )
+    error_message = "the Task runs the pinned actions and points talos.config at Tootles' per-Hardware NoCloud path"
   }
 }
 
@@ -383,8 +405,8 @@ run "control_planes_originate_the_endpoint" {
   command = plan
 
   assert {
-    condition     = length(nonsensitive(capi_cluster.this.variables.strategicPatches)) == 7
-    error_message = "the control plane carries the caller's patch and the six BGP documents, one patch each"
+    condition     = length(nonsensitive(capi_cluster.this.variables.strategicPatches)) == 26
+    error_message = "the control plane carries the generated configuration (19), the caller's patch and the six BGP documents, one patch each"
   }
 
   assert {
@@ -440,6 +462,41 @@ run "control_planes_originate_the_endpoint" {
   }
 }
 
+run "machine_configuration_as_config_patches_renders_it" {
+  command = plan
+
+  assert {
+    condition = (
+      strcontains(nonsensitive(capi_cluster.this.variables.strategicPatches[0]), "heartbeat-interval: \"500\"") &&
+      strcontains(nonsensitive(capi_cluster.this.variables.strategicPatches[0]), "kubernetesTalosAPIAccess") &&
+      strcontains(nonsensitive(capi_cluster.this.variables.strategicPatches[1]), "kind: \"SysctlConfig\"")
+    )
+    error_message = "the control planes get the v1alpha1 patch (etcd, the features) first, then one patch per document"
+  }
+
+  assert {
+    condition = anytrue([
+      for p in nonsensitive(capi_cluster.this.variables.strategicPatches) :
+      strcontains(p, "kind: \"KubeAPIServerConfig\"") && strcontains(p, "- \"talos.example.org\"") && strcontains(p, "- \"10.1.1.100\"") && strcontains(p, "MutatingAdmissionPolicy=true")
+    ])
+    error_message = "the API certificate names the cluster's DNS name and the extra SANs; 1.36 takes the default feature gates"
+  }
+
+  assert {
+    condition = (
+      !strcontains(capi_machine_deployment.worker["arm64"].class.variables.workerStrategicPatches[0], "kubernetesTalosAPIAccess") &&
+      !strcontains(capi_machine_deployment.worker["arm64"].class.variables.workerStrategicPatches[0], "etcd") &&
+      !anytrue([for p in capi_machine_deployment.worker["arm64"].class.variables.workerStrategicPatches : strcontains(p, "KubeAPIServerConfig")])
+    )
+    error_message = "workers get neither the control plane's etcd and Talos API access nor its static-pod documents"
+  }
+
+  assert {
+    condition     = output.local_path_volume.path == "/var/mnt/local-path" && anytrue([for p in nonsensitive(capi_cluster.this.variables.strategicPatches) : strcontains(p, "kind: \"UserVolumeConfig\"") && strcontains(p, "name: \"local-path\"")])
+    error_message = "the user volume the configuration creates is the path local-path-provisioner is pointed at"
+  }
+}
+
 run "bgp_off_renders_no_documents" {
   command = plan
 
@@ -448,13 +505,13 @@ run "bgp_off_renders_no_documents" {
   }
 
   assert {
-    condition     = length(nonsensitive(capi_cluster.this.variables.strategicPatches)) == 1
-    error_message = "without BGP the control plane carries only the caller's patches"
+    condition     = length(nonsensitive(capi_cluster.this.variables.strategicPatches)) == 20
+    error_message = "without BGP the control plane carries the generated configuration and the caller's patch"
   }
 
   assert {
-    condition     = output.bgp == null
-    error_message = "no BGP endpoints without BGP"
+    condition     = output.bgp.enabled == false && output.bgp.talos_address == "" && output.bgp.api_vip == ""
+    error_message = "no BGP endpoints without BGP, in the shape cluster-bootstrap's core takes"
   }
 }
 
@@ -690,6 +747,14 @@ run "pivot_stands_up_through_a_kairos_node" {
   assert {
     condition     = yamldecode(capi_cluster.this.manifests.management[4]).kind == "Hardware" && yamldecode(capi_cluster.this.manifests.management[4]).metadata.name == "talos-10-1-40-32" && yamldecode(capi_cluster.this.manifests.management[4]).metadata.labels["tinkerbell.org/role"] == "controlplane" && !contains(keys(yamldecode(capi_cluster.this.manifests.management[4]).metadata.annotations), "v1alpha1.tinkerbell.org/provisioned")
     error_message = "the seed is the first control plane's Hardware, matching the control-plane affinity, and not marked provisioned: the node images it"
+  }
+
+  assert {
+    condition = (
+      yamldecode(capi_cluster.this.manifests.management[4]).spec.networkInterfaces["88:a2:9e:87:76:6c"].ipam.ipv4.address == "10.1.40.32" &&
+      !contains(keys(yamldecode(capi_cluster.this.manifests.management[4]).spec.networkInterfaces["88:a2:9e:87:76:6c"].netboot), "disabled")
+    )
+    error_message = "the seed lists its interface, so the node's smee netboots it, and never owns the netboot flag Tinkerbell flips"
   }
 
   assert {

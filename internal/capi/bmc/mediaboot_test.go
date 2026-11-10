@@ -216,3 +216,45 @@ func TestUnmount_WithoutABootDoesNothing(t *testing.T) {
 		t.Errorf("unmount before a boot: %v %v", c.calls, err)
 	}
 }
+
+// sensingClient reports its power state truthfully: off once powered off.
+type sensingClient struct{ *recordingClient }
+
+func (c sensingClient) PowerOff(ctx context.Context) error {
+	c.on = false
+	return c.recordingClient.PowerOff(ctx)
+}
+
+func (c sensingClient) PowerOn(ctx context.Context) error {
+	c.on = true
+	return c.recordingClient.PowerOn(ctx)
+}
+
+// A running node whose BMC confirms the power-off is powered on, not
+// cycled: the NanoKVM refuses to cycle an off machine ("Command not
+// supported in present state: Off"). A BMC that keeps reporting on after
+// the power-off still gets the cycle.
+func TestBootImage_PowersOnANodeConfirmedOff(t *testing.T) {
+	img := Image{URL: "http://runner:8087/x.iso"}
+
+	sensing := sensingClient{&recordingClient{on: true}}
+	m := quietMediaBoot(sensing)
+	m.PowerDown, m.Poll = time.Second, time.Millisecond
+	if err := m.BootImage(context.Background(), img); err != nil {
+		t.Fatal(err)
+	}
+	want := "power-off,eject,insert:http://runner:8087/x.iso,boot-device:cdrom,power-on"
+	if got := strings.Join(sensing.calls, ","); got != want {
+		t.Errorf("confirmed off: calls = %s, want %s", got, want)
+	}
+
+	stuck := &recordingClient{on: true}
+	m = quietMediaBoot(stuck)
+	m.PowerDown, m.Poll = 20*time.Millisecond, time.Millisecond
+	if err := m.BootImage(context.Background(), img); err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.Join(stuck.calls, ","); !strings.HasSuffix(got, ",power-cycle") {
+		t.Errorf("still reported on: calls = %s, want a power cycle last", got)
+	}
+}
