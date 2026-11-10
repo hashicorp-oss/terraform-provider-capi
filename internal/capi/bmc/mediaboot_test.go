@@ -17,10 +17,16 @@ import (
 // ISORedirector.
 type recordingClient struct {
 	amt   bool
+	on    bool
 	calls []string
 }
 
-func (c *recordingClient) PowerState(context.Context) (PowerState, error) { return PowerOff, nil }
+func (c *recordingClient) PowerState(context.Context) (PowerState, error) {
+	if c.on {
+		return PowerOn, nil
+	}
+	return PowerOff, nil
+}
 
 func (c *recordingClient) PowerOn(context.Context) error {
 	c.calls = append(c.calls, "power-on")
@@ -107,15 +113,13 @@ func TestBootImage_PicksTheReferenceForTheBMC(t *testing.T) {
 }
 
 func TestBootImage_PathOnlyNeedsAMT(t *testing.T) {
-	redfish := &recordingClient{}
+	redfish := &recordingClient{on: true}
 	err := quietMediaBoot(redfish).BootImage(context.Background(), Image{Path: "/tmp/x.iso"})
 	if !errors.Is(err, ErrNoISOURL) || errors.Is(err, ErrNoBootMethod) {
 		t.Fatalf("err = %v, want ErrNoISOURL", err)
 	}
-	for _, c := range redfish.calls {
-		if strings.HasPrefix(c, "insert") || strings.HasPrefix(c, "power-on") {
-			t.Errorf("nothing is inserted or powered without a URL: %v", redfish.calls)
-		}
+	if len(redfish.calls) != 0 {
+		t.Errorf("a running node is left alone without a URL: %v", redfish.calls)
 	}
 
 	// Boot keeps its meaning: one reference, used for both.

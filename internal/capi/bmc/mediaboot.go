@@ -135,6 +135,13 @@ func (m *MediaBoot) Boot(ctx context.Context, isoRef string) error {
 // is decided after the first BMC call, once the BMC's type is known.
 func (m *MediaBoot) BootImage(ctx context.Context, img Image) error {
 	state := m.powerState(ctx)
+	// A local copy reaches the host only through storage redirection:
+	// refuse before powering anything off.
+	if img.URL == "" && img.Path != "" {
+		if rd, ok := m.BMC.(ISORedirector); !ok || !rd.RedirectSupported(ctx) {
+			return fmt.Errorf("virtual media: %w", ErrNoISOURL)
+		}
+	}
 	if state == PowerOn {
 		if err := m.do(ctx, m.BMC.PowerOff); err != nil {
 			return err
