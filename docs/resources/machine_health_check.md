@@ -51,7 +51,7 @@ resource "capi_machine_health_check" "control_plane" {
 
 - `control_plane` (Boolean) Watch the control-plane machines.
 - `machine_deployment` (String) Watch the machines of this `capi_machine_deployment` (by its `name`), in either mode.
-- `node_startup_timeout` (String) How long a machine may go without a node before it is unhealthy, as a Go duration. CAPI's default is `10m`.
+- `node_startup_timeout` (String) How long a machine may go without a node before it is unhealthy, as a Go duration (`10m` and `10m0s` are the same value). CAPI's default is `10m`.
 - `remediation` (Attributes) When and how unhealthy machines are remediated. Without it, the owner replaces each unhealthy machine while at most 100% are unhealthy. (see [below for nested schema](#nestedatt--remediation))
 - `selector` (Map of String) Watch the machines carrying these labels.
 - `timeouts` (Attributes) (see [below for nested schema](#nestedatt--timeouts))
@@ -151,7 +151,7 @@ Optional:
 Required:
 
 - `status` (String) Condition status that is unhealthy (`False`, `Unknown`).
-- `timeout` (String) How long the condition may hold before the machine is unhealthy, as a Go duration.
+- `timeout` (String) How long the condition may hold before the machine is unhealthy, as a Go duration (`5m` and `5m0s` are the same value).
 - `type` (String) Condition type (`Ready`).
 
 
@@ -161,7 +161,7 @@ Required:
 Required:
 
 - `status` (String) Condition status that is unhealthy (`False`, `Unknown`).
-- `timeout` (String) How long the condition may hold before the machine is unhealthy, as a Go duration.
+- `timeout` (String) How long the condition may hold before the machine is unhealthy, as a Go duration (`5m` and `5m0s` are the same value).
 - `type` (String) Condition type (`Ready`).
 
 

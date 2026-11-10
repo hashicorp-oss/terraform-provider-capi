@@ -188,7 +188,7 @@ Optional:
 - `install` (Attributes) (see [below for nested schema](#nestedatt--options--install))
 - `skip_crds` (Boolean) Install no CRDs.
 - `take_ownership` (Boolean) Adopt existing resources that lack Helm's annotations.
-- `timeout` (String) Time to wait for any individual Kubernetes operation, as a Go duration. Helm's default is `5m`.
+- `timeout` (String) Time to wait for any individual Kubernetes operation, as a Go duration (`5m` and `5m0s` are the same value). Helm's default is `5m`.
 - `uninstall` (Attributes) (see [below for nested schema](#nestedatt--options--uninstall))
 - `upgrade` (Attributes) (see [below for nested schema](#nestedatt--options--upgrade))
 - `wait` (Boolean) Wait for resources to be ready after install and upgrade.

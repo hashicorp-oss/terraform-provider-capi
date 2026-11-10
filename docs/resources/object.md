@@ -2,12 +2,12 @@
 page_title: Object (Resource)
 subcategory: ""
 description: |-
-  One object of an installed provider on the management cluster, server-side applied under this provider's field manager: the generic form of the typed object resources, for kinds they do not cover. api_version and kind name the object (take them from data.capi_provider_components); or give kind with provider_type and provider_name and the version is resolved from the installed CRDs at apply. Read compares every field spec sets against the live object; fields a controller owns never show as drift. Import with kind:namespace/name[@<context>] (a kind outside the installed providers, such as Tinkerbell's Hardware, as Hardware.tinkerbell.org): the import binds the live object without copying its content, so the first plan after it applies the configured spec, labels and annotations in place.
+  One object of an installed provider on the management cluster, server-side applied under this provider's field manager: the generic form of the typed object resources, for kinds they do not cover. api_version and kind name the object (take them from data.capi_provider_components); or give kind with provider_type and provider_name and the version is resolved from the installed CRDs at apply. Read compares every field spec sets, and every label and annotation the configuration names, against the live object; fields, labels and annotations a controller adds never show as drift. Import with kind:namespace/name[@<context>] (a kind outside the installed providers, such as Tinkerbell's Hardware, as Hardware.tinkerbell.org): the import binds the live object without copying its content, so the first plan after it applies the configured spec, labels and annotations in place.
 ---
 
 # Object (Resource)
 
-One object of an installed provider on the management cluster, server-side applied under this provider's field manager: the generic form of the typed object resources, for kinds they do not cover. `api_version` and `kind` name the object (take them from `data.capi_provider_components`); or give `kind` with `provider_type` and `provider_name` and the version is resolved from the installed CRDs at apply. Read compares every field `spec` sets against the live object; fields a controller owns never show as drift. Import with `kind:namespace/name[@<context>]` (a kind outside the installed providers, such as Tinkerbell's Hardware, as `Hardware.tinkerbell.org`): the import binds the live object without copying its content, so the first plan after it applies the configured `spec`, `labels` and `annotations` in place.
+One object of an installed provider on the management cluster, server-side applied under this provider's field manager: the generic form of the typed object resources, for kinds they do not cover. `api_version` and `kind` name the object (take them from `data.capi_provider_components`); or give `kind` with `provider_type` and `provider_name` and the version is resolved from the installed CRDs at apply. Read compares every field `spec` sets, and every label and annotation the configuration names, against the live object; fields, labels and annotations a controller adds never show as drift. Import with `kind:namespace/name[@<context>]` (a kind outside the installed providers, such as Tinkerbell's Hardware, as `Hardware.tinkerbell.org`): the import binds the live object without copying its content, so the first plan after it applies the configured `spec`, `labels` and `annotations` in place.
 
 ## Example Usage
 
@@ -79,15 +79,15 @@ resource "capi_object" "hardware" {
 
 ### Optional
 
-- `annotations` (Map of String) Annotations.
+- `annotations` (Map of String) Annotations. Read compares the keys the configuration names against the live object.
 - `api_version` (String) `group/version`. Resolved from the management cluster's CRDs when unset and `provider_type`/`provider_name` are given.
 - `force_conflicts` (Boolean) Take ownership of fields another field manager holds instead of failing on the conflict.
-- `labels` (Map of String) Labels.
+- `labels` (Map of String) Labels. Read compares the keys the configuration names against the live object.
 - `namespace` (String) Namespace. Default `default`; ignored for cluster-scoped kinds.
 - `provider_name` (String) Provider name as clusterctl knows it.
 - `provider_type` (String) With `provider_name`, the provider whose CRDs serve `kind`: `core`, `infrastructure`, `bootstrap`, `control_plane`, `ipam` or `addon`. Only needed when `api_version` is unset.
 - `seed` (Attributes) Fields applied once, when the object is created, under their own field manager (`terraform-provider-capi/seed`, without forcing), and never compared, re-applied or removed afterwards: for fields a controller takes over after create, such as a Tinkerbell Hardware's `networkInterfaces`. Changing `seed` later plans an update that writes nothing; an imported object never receives it. A field cannot be set in both `spec` and `seed.spec`. (see [below for nested schema](#nestedatt--seed))
-- `spec` (Dynamic) The object's `spec`, as an object with the CRD's camelCase keys.
+- `spec` (Dynamic) The object's `spec`, as an object with the CRD's camelCase keys. A `null` member is left out.
 - `timeouts` (Attributes) (see [below for nested schema](#nestedatt--timeouts))
 - `wait` (Attributes) What to wait for after the object is applied. By default nothing is waited for. (see [below for nested schema](#nestedatt--wait))
 

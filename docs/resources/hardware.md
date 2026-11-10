@@ -60,7 +60,7 @@ resource "capi_hardware" "worker_1" {
 
 ### Optional
 
-- `adopted` (Boolean) The machine already runs the cluster: mark the Hardware provisioned and keep it off PXE, so CAPT adopts the node rather than re-imaging it.
+- `adopted` (Boolean) The machine already runs the cluster: mark the Hardware provisioned and keep it off PXE, so CAPT adopts the node rather than re-imaging it. Read keeps the configured value (what CAPT did is `status`); once CAPT has provisioned the Hardware itself, an apply leaves its netboot and provisioned marker to CAPT. An import records the live value.
 - `bmc` (Attributes) Out-of-band management. Redfish with basic auth by default; Intel AMT when the port is 16992 or 16993. (see [below for nested schema](#nestedatt--bmc))
 - `disk` (Attributes) The install disk. (see [below for nested schema](#nestedatt--disk))
 - `force` (Boolean) On destroy, power the machine off through its BMC and delete the objects even while a TinkerbellMachine owns the Hardware.

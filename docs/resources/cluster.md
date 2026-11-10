@@ -86,7 +86,8 @@ resource "capi_machine_deployment" "classy_default" {
   replicas = 2
 }
 
-# A workload cluster managed by a self-managed cluster of this configuration.
+# A workload cluster managed by a self-managed cluster of this configuration
+# (capi_cluster.kairos of resource_kairos_bootstrap.tf, below).
 resource "capi_cluster" "edge" {
   name               = "edge"
   kubernetes_version = "v1.34.0"
@@ -95,6 +96,562 @@ resource "capi_cluster" "edge" {
 
   infrastructure = { provider = "tinkerbell" }
   control_plane  = { provider = "talos", replicas = 1, machine_spec = {} }
+}
+```
+
+```terraform
+# A Tinkerbell cluster bootstrapped from a disposable node booted from the
+# stock Fedora CoreOS live ISO. The provider downloads the ISO once (cached by
+# its SHA-256), embeds an Ignition config that runs k3s entirely from RAM with
+# certificate authorities it generated, and boots a spare machine from it
+# through its BMC: a Redfish BMC fetches the customized ISO from the HTTP server
+# in serve while the node boots (or, with upload = true, receives it in a
+# Redfish upload), Intel AMT streams it over storage redirection. The media is
+# ejected as soon as the node answers: the image holds the CA keys.
+# The node is reached over the Kubernetes API only (no SSH). It is the
+# management cluster until Cluster API has pivoted to the new control plane,
+# then it is powered off; nothing is written to its disk, and afterwards it
+# netboots as an ordinary inventory machine.
+#
+# The node takes its address from DHCP: reserve coreos_bootstrap_ip for its MAC
+# address (or pass ip=... in kernel_args). Its own Tinkerbell is a k3s
+# auto-deploy HelmChart from the extra Ignition config, on host networking; the
+# handover scales it to zero (workloads) before the cluster's own instance
+# takes over, so one DHCP responder answers at any step. resource_kairos_bootstrap.tf
+# has a complete Talos cluster with its workload addons.
+locals {
+  coreos_namespace    = "tinkerbell"
+  coreos_bootstrap_ip = "192.168.1.50"
+
+  # The live node's Tinkerbell, written to k3s's auto-deploy directory.
+  coreos_tinkerbell_chart = yamlencode({
+    apiVersion = "helm.cattle.io/v1"
+    kind       = "HelmChart"
+    metadata   = { name = "tinkerbell", namespace = "kube-system" }
+    spec = {
+      chart           = "oci://ghcr.io/tinkerbell-community/charts/tinkerbell"
+      version         = "0.23.4"
+      targetNamespace = local.coreos_namespace
+      createNamespace = true
+      # Use the keys of your chart version's values.yaml.
+      valuesContent = yamlencode({
+        publicIP   = local.coreos_bootstrap_ip
+        deployment = { hostNetwork = true }
+        service    = { type = "ClusterIP" }
+      })
+    }
+  })
+}
+
+resource "capi_cluster" "coreos" {
+  name               = "bm-cluster"
+  namespace          = local.coreos_namespace
+  kubernetes_version = "v1.34.0"
+
+  network = {
+    control_plane_endpoint = { host = "192.168.1.100" }
+  }
+
+  infrastructure = { provider = "tinkerbell", spec = {} }
+  control_plane = {
+    provider     = "kubeadm"
+    replicas     = 1
+    machine_spec = { hardwareAffinity = { required = [{ labelSelector = { matchLabels = { type = "cp" } } }] } }
+  }
+
+  management = {
+    self_managed = true # required: the live node is disposable, CAPI must move off it
+
+    providers = {
+      infrastructure = {
+        tinkerbell = { version = "v0.7.9", fetch_config = { owner = "tinkerbell-community" } }
+      }
+      bootstrap     = { kubeadm = {} }
+      control_plane = { kubeadm = {} }
+      addon         = { helm = {} }
+    }
+
+    bootstrap = {
+      type       = "coreos"
+      machine    = "nuc"    # inventory.machine[].hostname: its bmc boots the ISO; no disk is needed
+      on_failure = "resume" # a failed apply keeps the node (and its PKI) and continues next time
+
+      boot = {
+        method   = "virtual_media" # or "manual": boot coreos.iso.output yourself; no BMC is driven
+        timeout  = "15m"           # per attempt, until the node's Kubernetes API answers
+        attempts = 3
+      }
+
+      coreos = {
+        iso = {
+          url    = "https://builds.coreos.fedoraproject.org/prod/streams/stable/builds/44.20261023.3.1/x86_64/fedora-coreos-44.20261023.3.1-live-iso.x86_64.iso"
+          sha256 = "c08323ea851e56bb65f5700e51a07f78a049165cea32b26642a7cea5dc2a6ac8"
+          # output = "${path.module}/bootstrap.iso" # required with boot.method = "manual"
+        }
+        address = local.coreos_bootstrap_ip
+
+        # Where the BMC fetches the customized ISO while the node boots: this
+        # machine, on a network only the BMC reaches (the image holds the CA
+        # keys). Leave it out for Intel AMT.
+        serve = {
+          listen = "0.0.0.0:8087"
+          url    = "http://192.168.1.5:8087"
+        }
+        # Or push the ISO to the BMC instead (Redfish VirtualMedia.InsertMedia
+        # with TransferMethod=Upload, e.g. a NanoKVM), when the BMC cannot
+        # reach this machine; set it in place of serve, not with it.
+        # upload = true
+
+        # k3s defaults to a pinned v1.37.1+k3s1 release, fetched and verified
+        # at boot; k3s = { url, sha256, args } overrides it.
+        kernel_args = ["console=tty0", "console=ttyS0,115200n8"]
+
+        # Merged over the provider's config: here the Tinkerbell chart above.
+        # SSH keys for debugging (passwd.users), NetworkManager keyfiles and
+        # units go here too.
+        ignition = jsonencode({
+          ignition = { version = "3.4.0" }
+          storage = {
+            files = [{
+              path     = "/var/lib/rancher/k3s/server/manifests/tinkerbell.yaml"
+              mode     = 420 # 0644
+              contents = { source = "data:;base64,${base64encode(local.coreos_tinkerbell_chart)}" }
+            }]
+          }
+        })
+        workloads = [
+          { namespace = local.coreos_namespace, selector = "app.kubernetes.io/instance=tinkerbell" },
+        ]
+      }
+    }
+  }
+
+  inventory = {
+    machine = [
+      {
+        hostname = "nuc"
+        network = {
+          ip_address  = local.coreos_bootstrap_ip
+          netmask     = "255.255.255.0"
+          gateway     = "192.168.1.1"
+          mac_address = "aa:bb:cc:dd:ee:50"
+        }
+        bmc    = { address = "192.168.2.50", username = "admin", password = var.coreos_bmc_passwords["nuc"] }
+        labels = { type = "worker" }
+      },
+      {
+        hostname = "cp-1"
+        network  = { ip_address = "192.168.1.10", netmask = "255.255.255.0", gateway = "192.168.1.1", mac_address = "aa:bb:cc:dd:ee:01" }
+        disk     = { device = "/dev/nvme0n1" }
+        bmc      = { address = "192.168.2.10", username = "admin", password = var.coreos_bmc_passwords["cp-1"] }
+        labels   = { type = "cp" }
+      },
+    ]
+  }
+
+  timeouts = {
+    create = "3h"
+    delete = "2h"
+  }
+}
+
+variable "coreos_bmc_passwords" {
+  type      = map(string)
+  sensitive = true
+}
+```
+
+```terraform
+# A Tinkerbell cluster bootstrapped from a disposable node: a spare machine (a
+# NUC, say) is booted from a Kairos live ISO that runs k3s from RAM, either
+# through its BMC or by hand. The provider uses that node as the management
+# cluster only until Cluster API has pivoted to the new control plane, then
+# powers it off and ejects the media. Nothing is written to its disk, and
+# afterwards it is an ordinary netboot target like every other inventory
+# machine.
+#
+# Build the ISO once from kairos-cloud-config.yaml (its header has the AuroraBoot
+# command): management.bootstrap.kairos.iso is the ISO it produces, served over
+# HTTP for BMC virtual media (an Intel AMT machine can also take a local path,
+# streamed over storage redirection). The media stays attached until the node is
+# powered off.
+#
+# Sequence (docs/superpowers/specs/2026-11-04-provider-design.md §4.3): boot the
+# live node -> clusterctl init + bootstrap.addons there (a Tinkerbell on host
+# networking) -> inventory, manifests.management and the cluster objects -> the
+# first control-plane machine netboots from the live node -> the Cluster is
+# paused, in-flight Workflows finish, the live node's Tinkerbell is uninstalled
+# -> CAAPH brings up the HelmChartProxies below on the new cluster (Cilium, the
+# load-balancer pool, the cluster's own Tinkerbell) -> clusterctl move -> the
+# live node is powered off and netboots as a member. At most one Tinkerbell
+# answers DHCP at any step.
+locals {
+  talos_version = "v1.13"
+  cluster_name  = "bm-cluster"
+  namespace     = "tinkerbell"
+
+  # Where the Tinkerbell stack answers. On the live node it binds the node's
+  # own address (host networking); on the cluster its Service takes a Cilium
+  # L2 VIP. A machine reads talos.config once, on its first boot, from whichever
+  # stack provisions it, so the install image names the stack by a DNS name:
+  # point it at the live node while the cluster bootstraps and at the VIP after
+  # the pivot. The provider does not manage DNS.
+  bootstrap_ip    = "192.168.1.50"
+  tinkerbell_ip   = "192.168.1.111"
+  tinkerbell_host = "tinkerbell.lab.internal"
+
+  # Talos metal raw image the Tinkerbell workflow streams to disk, from an Image
+  # Factory schematic whose extraKernelArgs include
+  # talos.config=http://${local.tinkerbell_host}:7080/2009-04-04/user-data.
+  talos_image_url = "https://factory.talos.dev/image/376567988ad370138ad8b2698212367b8edcb69b5fd68c80be1f2ec7d603b4ba/v1.13.10/metal-amd64.raw.xz"
+
+  # Shared Talos machine-config patch; CAPT substitutes PROVIDER_ID.
+  talos_common_patch = yamlencode({
+    machine = {
+      install = { disk = "/dev/nvme0n1" }
+      kubelet = { extraArgs = { provider-id = "PROVIDER_ID" } }
+    }
+  })
+
+  # Talos ships flannel and kube-proxy; Cilium replaces both, so every machine
+  # config CAPI renders carries this patch (cni-none.yaml) and Cilium is
+  # installed with the Talos-required values in cilium-values.yaml.
+  talos_cni_patch = file("${path.module}/cni-none.yaml")
+
+  cluster_selector = { matchLabels = { "cluster.x-k8s.io/cluster-name" = local.cluster_name } }
+
+  # The cluster's own addons, as CAAPH objects on the management cluster. They
+  # are declared on the live node, installed on the new cluster as soon as its
+  # control plane is initialized, waited for before the move, and moved with
+  # the cluster. The helm addon provider below installs CAAPH.
+  cilium_proxy = yamlencode({
+    apiVersion = "addons.cluster.x-k8s.io/v1alpha1"
+    kind       = "HelmChartProxy"
+    metadata   = { name = "cilium", namespace = local.namespace }
+    spec = {
+      clusterSelector   = local.cluster_selector
+      repoURL           = "oci://quay.io/cilium/charts"
+      chartName         = "cilium"
+      version           = "1.20.1" # a tag that exists on the registry; quay keeps only recent patch releases
+      releaseName       = "cilium"
+      namespace         = "kube-system"
+      reconcileStrategy = "Continuous"
+      valuesTemplate    = file("${path.module}/cilium-values.yaml")
+    }
+  })
+
+  # Objects the cluster's Tinkerbell depends on that need Cilium's CRDs: its
+  # load-balancer pool and the L2 announcement of the VIP.
+  tinkerbell_network_crs = yamlencode({
+    apiVersion = "v1"
+    kind       = "ConfigMap"
+    metadata   = { name = "tinkerbell-network", namespace = local.namespace }
+    data = {
+      "pool.yaml" = yamlencode({
+        apiVersion = "cilium.io/v2"
+        kind       = "CiliumLoadBalancerIPPool"
+        metadata   = { name = "tinkerbell" }
+        spec       = { blocks = [{ cidr = "${local.tinkerbell_ip}/32" }] }
+      })
+      "l2.yaml" = yamlencode({
+        apiVersion = "cilium.io/v2alpha1"
+        kind       = "CiliumL2AnnouncementPolicy"
+        metadata   = { name = "tinkerbell" }
+        spec       = { loadBalancerIPs = true, interfaces = ["^eth[0-9]+"] }
+      })
+    }
+  })
+  tinkerbell_network_set = yamlencode({
+    apiVersion = "addons.cluster.x-k8s.io/v1beta2"
+    kind       = "ClusterResourceSet"
+    metadata   = { name = "tinkerbell-network", namespace = local.namespace }
+    spec = {
+      clusterSelector = local.cluster_selector
+      strategy        = "Reconcile"
+      resources       = [{ kind = "ConfigMap", name = "tinkerbell-network" }]
+    }
+  })
+
+  tinkerbell_proxy = yamlencode({
+    apiVersion = "addons.cluster.x-k8s.io/v1alpha1"
+    kind       = "HelmChartProxy"
+    metadata   = { name = "tinkerbell", namespace = local.namespace }
+    spec = {
+      clusterSelector   = local.cluster_selector
+      repoURL           = "oci://ghcr.io/tinkerbell-community/charts"
+      chartName         = "tinkerbell"
+      version           = "0.23.4"
+      releaseName       = "tinkerbell"
+      namespace         = local.namespace
+      reconcileStrategy = "Continuous"
+      # The cluster's instance, customized for the cluster: a LoadBalancer
+      # Service on the VIP, smee as a proxy DHCP server. Use the keys of your
+      # chart version's values.yaml.
+      valuesTemplate = yamlencode({
+        publicIP = local.tinkerbell_ip
+        service  = { type = "LoadBalancer", loadBalancerIP = local.tinkerbell_ip }
+        deployment = {
+          envs = {
+            dhcp = { mode = "auto-proxy", tftpIp = local.tinkerbell_host, syslogIp = local.tinkerbell_host, ipxeHttpBinaryHost = local.tinkerbell_host, ipxeHttpScriptHost = local.tinkerbell_host }
+            ipxe = { httpScriptOsieUrl = "http://${local.tinkerbell_host}:7080/images", scriptTinkServerAddrPort = "${local.tinkerbell_host}:42113" }
+          }
+        }
+      })
+    }
+  })
+}
+
+resource "capi_cluster" "kairos" {
+  name               = local.cluster_name
+  namespace          = local.namespace
+  kubernetes_version = "v1.34.0"
+
+  network = {
+    control_plane_endpoint = { host = "192.168.1.100" }
+    pods                   = { cidr_blocks = ["10.244.0.0/16"] }
+    services               = { cidr_blocks = ["10.96.0.0/12"] }
+  }
+
+  # TinkerbellCluster.spec: stream the Talos image to disk and reboot.
+  infrastructure = {
+    provider = "tinkerbell"
+    spec = {
+      templateInline = <<-EOT
+        version: "0.1"
+        name: talos
+        global_timeout: 6000
+        tasks:
+          - name: talos
+            worker: "{{.device_1}}"
+            volumes:
+              - /dev:/dev
+              - /dev/console:/dev/console
+              - /lib/firmware:/lib/firmware:ro
+            actions:
+              - name: stream-talos-image
+                image: quay.io/tinkerbell/actions/image2disk
+                timeout: 1200
+                environment:
+                  IMG_URL: ${local.talos_image_url}
+                  DEST_DISK: {{ index .Hardware.Disks 0 }}
+                  COMPRESSED: true
+              - name: reboot
+                image: ghcr.io/jacobweinstock/waitdaemon:latest
+                timeout: 90
+                pid: host
+                environment:
+                  IMAGE: quay.io/tinkerbell/actions/reboot
+                  WAIT_SECONDS: 5
+                volumes:
+                  - /var/run/docker.sock:/var/run/docker.sock
+      EOT
+    }
+  }
+
+  # TalosControlPlane.spec.
+  control_plane = {
+    provider = "talos"
+    replicas = 3
+    # The cluster renders its own control-plane machine template. A change
+    # is a new hash-named template and a rollout.
+    machine_spec = { hardwareAffinity = { required = [{ labelSelector = { matchLabels = { type = "cp" } } }] } }
+    spec = {
+      controlPlaneConfig = {
+        controlplane = {
+          talosVersion = local.talos_version
+          strategicPatches = [
+            local.talos_cni_patch,
+            local.talos_common_patch,
+            yamlencode({
+              machine = {
+                network = {
+                  interfaces = [{
+                    deviceSelector = { physical = true }
+                    dhcp           = true
+                    vip            = { ip = "192.168.1.100" }
+                  }]
+                }
+              }
+            }),
+          ]
+        }
+      }
+    }
+  }
+
+  management = {
+    self_managed = true # required: the live node is disposable, CAPI must move off it
+
+    # The providers of a self-managed cluster: installed on the live node and
+    # again on the cluster before the move.
+    providers = {
+      infrastructure = {
+        tinkerbell = {
+          version      = "v0.7.9"
+          fetch_config = { owner = "tinkerbell-community" }
+        }
+      }
+      bootstrap = {
+        talos = {
+          version      = "v0.8.2"
+          fetch_config = { owner = "sidero-community" }
+          # Default worker TalosConfigTemplate.spec, under every node group's
+          # own bootstrap spec.
+          resource_config = yamlencode({
+            talosVersion     = local.talos_version
+            strategicPatches = [local.talos_cni_patch, local.talos_common_patch]
+          })
+        }
+      }
+      control_plane = {
+        talos = {
+          version      = "v0.8.0"
+          fetch_config = { owner = "sidero-community" }
+        }
+      }
+      # CAAPH, which installs the HelmChartProxies in manifests.management.
+      addon = { helm = {} }
+    }
+
+    bootstrap = {
+      type       = "kairos"
+      machine    = "nuc"    # inventory.machine[].hostname: its bmc boots the ISO; no disk is needed
+      on_failure = "resume" # keep what exists on a failure and continue from status.phase next apply
+
+      boot = {
+        method   = "virtual_media" # or "manual": boot the node from a USB stick yourself; no BMC is driven
+        device   = "usb"           # BMCs that present virtual media as a USB device (NanoKVM, Intel AMT USB-R)
+        timeout  = "10m"           # per attempt, until the node answers over SSH
+        attempts = 3
+      }
+
+      kairos = {
+        iso     = "http://files.lab.internal/kairos/kairos-bootstrap.iso"
+        address = local.bootstrap_ip # the static address the cloud-config gives the node
+        ssh = {
+          user        = "kairos"
+          private_key = file("~/.ssh/kairos-bootstrap")
+          # host_key = file("${path.module}/kairos_host_key.pub") # only if the ISO embeds a host key
+        }
+      }
+
+      # The live node's own Tinkerbell, on host networking so it answers on the
+      # node's address with no load balancer. It netboots the first
+      # control-plane machine and is uninstalled before the move; from then on
+      # the cluster's own instance (tinkerbell_proxy above) is the only one.
+      addons = {
+        helm = [
+          {
+            name      = "tinkerbell"
+            namespace = local.namespace
+            chart     = "oci://ghcr.io/tinkerbell-community/charts/tinkerbell"
+            version   = "0.23.4"
+            timeout   = "15m"
+            # Use the keys of your chart version's values.yaml.
+            values = yamlencode({
+              publicIP   = local.bootstrap_ip
+              deployment = { hostNetwork = true }
+              service    = { type = "ClusterIP" }
+            })
+          },
+        ]
+      }
+    }
+  }
+
+  # Applied to the live node before the cluster objects and again to the
+  # cluster after the move: the cluster's addon declarations (CAAPH brings
+  # them up on the cluster once its control plane is initialized), IPAM pools,
+  # anything the cluster objects reference. After the pivot, more addons are
+  # capi_helm_chart_proxy and capi_cluster_resource_set resources built from
+  # cluster = capi_cluster.kairos.ref.
+  manifests = {
+    management = [
+      local.cilium_proxy,
+      local.tinkerbell_network_crs,
+      local.tinkerbell_network_set,
+      local.tinkerbell_proxy,
+    ]
+  }
+
+  # The seed inventory: every machine becomes a Tinkerbell Hardware, a rufio
+  # Machine and a BMC Secret on whichever cluster manages. The bootstrap
+  # machine is left out while it hosts the management cluster and added after
+  # the pivot. Machines added later are capi_hardware resources.
+  inventory = {
+    machine = [
+      {
+        hostname = "nuc"
+        network = {
+          ip_address  = local.bootstrap_ip
+          netmask     = "255.255.255.0"
+          gateway     = "192.168.1.1"
+          mac_address = "aa:bb:cc:dd:ee:50"
+        }
+        bmc    = { address = "192.168.2.50", username = "admin", password = var.bmc_passwords["nuc"] }
+        labels = { type = "worker" }
+      },
+      {
+        hostname = "cp-1"
+        network  = { ip_address = "192.168.1.10", netmask = "255.255.255.0", gateway = "192.168.1.1", mac_address = "aa:bb:cc:dd:ee:01" }
+        disk     = { device = "/dev/nvme0n1" }
+        bmc      = { address = "192.168.2.10", username = "admin", password = var.bmc_passwords["cp-1"] }
+        labels   = { type = "cp" }
+      },
+      {
+        hostname = "cp-2"
+        network  = { ip_address = "192.168.1.11", netmask = "255.255.255.0", gateway = "192.168.1.1", mac_address = "aa:bb:cc:dd:ee:02" }
+        disk     = { device = "/dev/nvme0n1" }
+        bmc      = { address = "192.168.2.11", username = "admin", password = var.bmc_passwords["cp-2"] }
+        labels   = { type = "cp" }
+      },
+      {
+        hostname = "cp-3"
+        network  = { ip_address = "192.168.1.12", netmask = "255.255.255.0", gateway = "192.168.1.1", mac_address = "aa:bb:cc:dd:ee:03" }
+        disk     = { device = "/dev/nvme0n1" }
+        bmc      = { address = "192.168.2.12", username = "admin", password = var.bmc_passwords["cp-3"] }
+        labels   = { type = "cp" }
+      },
+    ]
+  }
+
+  wait = {
+    conditions = ["Available"]
+  }
+
+  # The whole pivot: bootstrap node, providers, first control plane,
+  # handover, move and readiness.
+  timeouts = {
+    create = "3h"
+    delete = "2h"
+  }
+}
+
+# Workers join after the pivot as node groups built from the cluster, which
+# now manages itself: its ref carries the endpoint and root secrets every
+# operation derives a short-lived credential from.
+resource "capi_machine_deployment" "md_0" {
+  cluster  = capi_cluster.kairos.ref
+  name     = "md-0"
+  replicas = 1
+  version  = "v1.34.0"
+
+  infrastructure = {
+    provider = "tinkerbell"
+    spec     = { hardwareAffinity = { required = [{ labelSelector = { matchLabels = { type = "worker" } } }] } }
+  }
+  bootstrap = {
+    provider = "talos"
+    spec = {
+      talosVersion     = local.talos_version
+      strategicPatches = [local.talos_cni_patch, local.talos_common_patch]
+    }
+  }
+}
+
+variable "bmc_passwords" {
+  type      = map(string)
+  sensitive = true
 }
 ```
 
@@ -119,7 +676,7 @@ resource "capi_cluster" "edge" {
 - `network` (Attributes) Cluster networking, as in `Cluster.spec.clusterNetwork` and `Cluster.spec.controlPlaneEndpoint`. Omit for providers that fill the endpoint themselves (e.g. Docker). (see [below for nested schema](#nestedatt--network))
 - `timeouts` (Attributes) (see [below for nested schema](#nestedatt--timeouts))
 - `variables` (Dynamic) `Cluster.spec.topology.variables`, an object keyed by variable name. Requires `class`.
-- `wait` (Attributes) What to wait for after an apply, within the operation's `timeouts` (create `2h`, update `60m`, delete `2h` by default). (see [below for nested schema](#nestedatt--wait))
+- `wait` (Attributes) What to wait for after an apply, within the operation's `timeouts` (create `2h`, update `60m`, delete `2h` by default). Unset, `{ conditions = ["Available"] }`. (see [below for nested schema](#nestedatt--wait))
 
 ### Read-Only
 
@@ -139,7 +696,7 @@ Optional:
 - `name` (String) ClusterClass name. Default the cluster's name; set it to adopt a live class of another name.
 - `patches` (Dynamic) `ClusterClass.spec.patches`, a list as CAPI defines it.
 - `variables` (Dynamic) `ClusterClass.spec.variables`, a list as CAPI defines it.
-- `workers` (Dynamic) Worker classes, an object keyed by class name: `{ <class> = { machine_spec = {...}, bootstrap_spec = {...}, failure_domain, labels, annotations, deletion, health_check } }` (`deletion` and `health_check` as CAPI defines the worker class's). `machine_spec` is the infrastructure MachineTemplate spec, `bootstrap_spec` the bootstrap ConfigTemplate spec. Node groups are `capi_machine_deployment` with `class = { name = "<class>" }`.
+- `workers` (Dynamic) Worker classes, an object keyed by class name: `{ <class> = { machine_spec = {...}, bootstrap_spec = {...}, failure_domain, labels, annotations, deletion, health_check } }` (`deletion` and `health_check` as CAPI defines the worker class's). `machine_spec` is the infrastructure MachineTemplate spec, `bootstrap_spec` the bootstrap ConfigTemplate spec (a `null` member of either is left out). Node groups are `capi_machine_deployment` with `class = { name = "<class>" }`.
 
 <a id="nestedatt--class--bootstrap"></a>
 ### Nested Schema for `class.bootstrap`
@@ -165,10 +722,10 @@ Optional:
 Optional:
 
 - `infrastructure` (Attributes) The control-plane machines' `<Infra>MachineTemplate`, as a template ref (an existing template, e.g. one an import found). A new revision rolls the control plane. Exclusive with `machine_spec`. (see [below for nested schema](#nestedatt--control_plane--infrastructure))
-- `machine_spec` (Dynamic) The control-plane `<Infra>MachineTemplate` spec (Tinkerbell `hardwareAffinity`) as an object with the CRD's camelCase keys, for a cluster that renders its own template: a self-managed cluster, whose CRDs exist only once it is bootstrapped, so no template can precede it. The template is named `<name>-control-plane-<hash of the spec>`; a change is a new template and a control-plane rollout. Exclusive with `infrastructure`.
+- `machine_spec` (Dynamic) The control-plane `<Infra>MachineTemplate` spec (Tinkerbell `hardwareAffinity`) as an object with the CRD's camelCase keys, for a cluster that renders its own template: a self-managed cluster, whose CRDs exist only once it is bootstrapped, so no template can precede it. The template is named `<name>-control-plane-<hash of the spec>`; a change is a new template and a control-plane rollout. Nothing is merged under it, so a `null` member is left out. Exclusive with `infrastructure`.
 - `provider` (String) Control-plane provider name (`talos`, `kubeadm`). Changing it replaces the cluster.
 - `replicas` (Number) Number of control plane machines. Use an odd number for HA (1, 3, 5). Scaled in place.
-- `spec` (Dynamic) The `<CP>ControlPlane` spec as an object with the CRD's camelCase keys (Talos `controlPlaneConfig`, kubeadm `kubeadmConfigSpec`), merged over the provider's defaults and `management.providers.control_plane.<name>.resource_config`. `version`, `replicas` and the machine template ref are set by the provider. Applied in place.
+- `spec` (Dynamic) The `<CP>ControlPlane` spec as an object with the CRD's camelCase keys (Talos `controlPlaneConfig`, kubeadm `kubeadmConfigSpec`), merged over the provider's defaults and `management.providers.control_plane.<name>.resource_config` (RFC 7396: nested maps merge, lists and scalars replace, `null` deletes). `version`, `replicas` and the machine template ref are set by the provider. Applied in place.
 
 <a id="nestedatt--control_plane--infrastructure"></a>
 ### Nested Schema for `control_plane.infrastructure`
@@ -262,7 +819,7 @@ Required:
 
 Optional:
 
-- `bootstrap` (Attributes) Transient bootstrap cluster configuration, used once at create. `type = "kind"` (default) creates a kind cluster on the machine running Terraform. `type = "coreos"` boots one `inventory.machine` entry from the stock Fedora CoreOS live ISO, customized by the provider to run k3s from RAM (see `coreos`); `type = "kairos"` boots it from a user-built Kairos live ISO (see `kairos`). Nothing is written to a live node's disk, and after the self-managed pivot it is powered off and provisioned by CAPT as an ordinary cluster member. Beyond `status.bootstrap_cluster` while it is in use, only the progress record in private state remembers the bootstrap cluster (its type, name and, for kind, the machine it runs on), and for `coreos` `provider_secrets` the certificate authorities its node was started with. (see [below for nested schema](#nestedatt--management--bootstrap))
+- `bootstrap` (Attributes) Transient bootstrap cluster configuration, used once at create. `type = "kind"` (default) creates a kind cluster on the machine running Terraform. `type = "coreos"` boots one `inventory.machine` entry from the stock Fedora CoreOS live ISO, customized by the provider to run k3s from RAM (see `coreos`); `type = "kairos"` boots it from a user-built Kairos live ISO (see `kairos`). Nothing is written to a live node's disk, and after the self-managed pivot it is powered off and provisioned by CAPT as an ordinary cluster member. Beyond `status.bootstrap_cluster` while it is in use, only the progress record in private state remembers the bootstrap cluster (its type, name and, for kind, the machine it runs on), and for `coreos` `provider_secrets` the certificate authorities its node was started with. Create-only, changed in place: while a create is resuming, the resume uses the new values (a longer `boot.timeout`, another `boot.device`, a fixed `coreos.serve.url`); once the create has finished, the new values are recorded and nothing happens. Only `type` and `machine` changed while the bootstrap cluster is still in use replace the cluster: the resume finds the bootstrap by what was recorded. (see [below for nested schema](#nestedatt--management--bootstrap))
 - `cluster` (Attributes) A `capi_cluster` that manages this one: `management = { cluster = capi_cluster.<management>.ref }`. Set it to `capi_cluster.<name>.ref`, or write `{ name, namespace, connection }` for a cluster outside the configuration. A change of `name` or `namespace` replaces the resource; a change of `connection` does not. (see [below for nested schema](#nestedatt--management--cluster))
 - `kubeconfig` (String, Sensitive) Kubeconfig content of an existing management cluster.
 - `kubernetes` (Attributes) Kubernetes connection to an existing management cluster, with the attributes of the `kubernetes` provider: `config_path`/`config_paths` with `config_context*`, or `host` with a token, a client certificate or basic auth. (see [below for nested schema](#nestedatt--management--kubernetes))
@@ -280,7 +837,7 @@ Optional:
 - `coreos` (Attributes) Disposable live node for `type = "coreos"`: the stock Fedora CoreOS live ISO, customized by the provider in place (no external tools) with an Ignition config that runs k3s entirely from RAM and the kernel arguments `coreos.liveiso.fromram` (the root image is copied to RAM, so the media is not read after boot) and `enforcing=0` (SELinux permissive: k3s runs without its SELinux policy on a node that is thrown away after the pivot), booted from virtual media through the machine's BMC or by hand with `boot.method = "manual"`. Nothing is written to its disk. The provider generates the k3s certificate authorities and reaches the node over the Kubernetes API with its own admin certificate; there is no SSH. Until the pivot the authorities are kept in `provider_secrets` (keys under `coreos/`), so a resumed apply reaches the same node. The media is ejected as soon as the node answers (the customized ISO holds the authorities' keys, and nothing reads it once the root image is in RAM). The provider uses the node as the management cluster until the pivot, then powers it off. Requires `management.self_managed = true`. (see [below for nested schema](#nestedatt--management--bootstrap--coreos))
 - `kairos` (Attributes) Disposable live node for `type = "kairos"`: a user-built Kairos ISO (AuroraBoot's `kairos.iso.custom.iso` with the cloud-config embedded: `k3s.enabled`, the SSH key, the node's static address, `kairos.ram` on the live command line) booted from virtual media through the machine's BMC, or by hand with `boot.method = "manual"`. The provider reads the k3s kubeconfig over SSH, uses the node as the management cluster until the pivot, then ejects the media and powers it off. Requires `management.self_managed = true`. (see [below for nested schema](#nestedatt--management--bootstrap--kairos))
 - `machine` (String) Hostname of the `inventory.machine` entry to boot the live image on. Its `bmc` and `network.ip_address` are used; a live node writes nothing to disk and needs no `disk`. Required when `type` is `coreos` or `kairos`.
-- `on_failure` (String) What a failed create does. `resume` (default): the resource is saved with the phase reached in `status.phase` and the error in `status.error`, nothing is torn down, and the next apply continues from there; `destroy` tears everything down at any phase. `fail`: the apply fails, Terraform taints the resource, and the next apply replaces it (destroy, then create from scratch). `resume` is for an operator at the keyboard with hardware that takes long to come up; `fail` is for CI. Once CAPI management has moved to the cluster, a failure is always kept for the resume whatever this says: replacing the cluster then would provision its machines a second time. A resume or destroy that needs a kind bootstrap cluster stops at plan time when run on another machine than the one it lives on.
+- `on_failure` (String) What a failed create does. `resume` (default): the resource is saved with the phase reached in `status.phase` and the error in `status.error`, nothing is torn down, and the next apply continues from there; `destroy` tears everything down at any phase. `fail`: the apply fails and nothing is saved (no taint, no destroy): the bootstrap cluster is removed and, if the cluster objects were already applied, the Cluster is deleted from it first so Cluster API powers off what it provisioned; a bootstrap that cannot be removed is reported in a warning. The next apply creates from scratch. `resume` is for an operator at the keyboard with hardware that takes long to come up; `fail` is for CI. Once CAPI management has moved to the cluster, a failure is always kept for the resume whatever this says: replacing the cluster then would provision its machines a second time. A resume or destroy that needs a kind bootstrap cluster stops at plan time when run on another machine than the one it lives on.
 - `type` (String) Bootstrap cluster type: `kind`, `coreos` or `kairos`.
 
 <a id="nestedatt--management--bootstrap--addons"></a>
@@ -315,7 +872,7 @@ Optional:
 
 Optional:
 
-- `attempts` (Number) Boot attempts before giving up.
+- `attempts` (Number) Boot attempts before giving up, at least 1.
 - `device` (String) Firmware boot target for attached virtual media: `cdrom` (default) or `usb`. Set `usb` for BMCs that expose virtual media as a USB device (many KVM-over-IP dongles such as NanoKVM), where a CD-ROM boot override never selects the media.
 - `method` (String) `auto` or `virtual_media` attach the ISO through the BMC (Intel AMT storage redirection, or bmclib virtual media plus a one-shot boot override) and power the node on. `manual` drives no BMC: the node is booted by hand (a USB stick and a power button) and only waited for, and powered off by hand after the pivot.
 - `timeout` (String) Per-attempt wait for the node to answer after a boot (a CoreOS node's Kubernetes API, a Kairos node's SSH), as a Go duration (e.g. `15m`).
@@ -514,7 +1071,7 @@ Optional:
 - `patches` (Attributes List) Strategic merge patches or RFC 6902 JSON patches applied to rendered provider manifests. Cannot be used together with `manifest_patches`. (see [below for nested schema](#nestedatt--management--providers--addon--patches))
 - `resource_config` (String) Provider-specific settings as a YAML or JSON object (typically `yamlencode({ ... })`), deep-merged into the spec of the provider's generated cluster object (RFC 7396: nested maps merge, lists and scalars replace, `null` deletes): `infrastructure` → the `<Infra>Cluster` (or `<Infra>ClusterTemplate` with `cluster_class`), `control_plane` → the `<CP>ControlPlane` (or its template), `bootstrap` → the default worker `<Bootstrap>ConfigTemplate`. Use the CRD's camelCase field names. Not valid on `core`, `ipam` or `addon`. Changes apply in place.
 - `secret_config_variables` (Map of String, Sensitive) Sensitive template variables injected into the provider's component YAML. Same mechanism as `config_variables` but for secret values.
-- `version` (String) Release tag to install (e.g. `v0.7.9`). Omit for clusterctl's latest release.
+- `version` (String) Release tag to install (e.g. `v0.7.9`). Omit for clusterctl's latest release; a provider already installed on the management cluster is then kept at its installed version rather than re-resolved.
 
 <a id="nestedatt--management--providers--addon--deployment"></a>
 ### Nested Schema for `management.providers.addon.deployment`
@@ -602,7 +1159,7 @@ Optional:
 - `patches` (Attributes List) Strategic merge patches or RFC 6902 JSON patches applied to rendered provider manifests. Cannot be used together with `manifest_patches`. (see [below for nested schema](#nestedatt--management--providers--bootstrap--patches))
 - `resource_config` (String) Provider-specific settings as a YAML or JSON object (typically `yamlencode({ ... })`), deep-merged into the spec of the provider's generated cluster object (RFC 7396: nested maps merge, lists and scalars replace, `null` deletes): `infrastructure` → the `<Infra>Cluster` (or `<Infra>ClusterTemplate` with `cluster_class`), `control_plane` → the `<CP>ControlPlane` (or its template), `bootstrap` → the default worker `<Bootstrap>ConfigTemplate`. Use the CRD's camelCase field names. Not valid on `core`, `ipam` or `addon`. Changes apply in place.
 - `secret_config_variables` (Map of String, Sensitive) Sensitive template variables injected into the provider's component YAML. Same mechanism as `config_variables` but for secret values.
-- `version` (String) Release tag to install (e.g. `v0.7.9`). Omit for clusterctl's latest release.
+- `version` (String) Release tag to install (e.g. `v0.7.9`). Omit for clusterctl's latest release; a provider already installed on the management cluster is then kept at its installed version rather than re-resolved.
 
 <a id="nestedatt--management--providers--bootstrap--deployment"></a>
 ### Nested Schema for `management.providers.bootstrap.deployment`
@@ -690,7 +1247,7 @@ Optional:
 - `patches` (Attributes List) Strategic merge patches or RFC 6902 JSON patches applied to rendered provider manifests. Cannot be used together with `manifest_patches`. (see [below for nested schema](#nestedatt--management--providers--control_plane--patches))
 - `resource_config` (String) Provider-specific settings as a YAML or JSON object (typically `yamlencode({ ... })`), deep-merged into the spec of the provider's generated cluster object (RFC 7396: nested maps merge, lists and scalars replace, `null` deletes): `infrastructure` → the `<Infra>Cluster` (or `<Infra>ClusterTemplate` with `cluster_class`), `control_plane` → the `<CP>ControlPlane` (or its template), `bootstrap` → the default worker `<Bootstrap>ConfigTemplate`. Use the CRD's camelCase field names. Not valid on `core`, `ipam` or `addon`. Changes apply in place.
 - `secret_config_variables` (Map of String, Sensitive) Sensitive template variables injected into the provider's component YAML. Same mechanism as `config_variables` but for secret values.
-- `version` (String) Release tag to install (e.g. `v0.7.9`). Omit for clusterctl's latest release.
+- `version` (String) Release tag to install (e.g. `v0.7.9`). Omit for clusterctl's latest release; a provider already installed on the management cluster is then kept at its installed version rather than re-resolved.
 
 <a id="nestedatt--management--providers--control_plane--deployment"></a>
 ### Nested Schema for `management.providers.control_plane.deployment`
@@ -778,7 +1335,7 @@ Optional:
 - `patches` (Attributes List) Strategic merge patches or RFC 6902 JSON patches applied to rendered provider manifests. Cannot be used together with `manifest_patches`. (see [below for nested schema](#nestedatt--management--providers--core--patches))
 - `resource_config` (String) Provider-specific settings as a YAML or JSON object (typically `yamlencode({ ... })`), deep-merged into the spec of the provider's generated cluster object (RFC 7396: nested maps merge, lists and scalars replace, `null` deletes): `infrastructure` → the `<Infra>Cluster` (or `<Infra>ClusterTemplate` with `cluster_class`), `control_plane` → the `<CP>ControlPlane` (or its template), `bootstrap` → the default worker `<Bootstrap>ConfigTemplate`. Use the CRD's camelCase field names. Not valid on `core`, `ipam` or `addon`. Changes apply in place.
 - `secret_config_variables` (Map of String, Sensitive) Sensitive template variables injected into the provider's component YAML. Same mechanism as `config_variables` but for secret values.
-- `version` (String) Release tag to install (e.g. `v0.7.9`). Omit for clusterctl's latest release.
+- `version` (String) Release tag to install (e.g. `v0.7.9`). Omit for clusterctl's latest release; a provider already installed on the management cluster is then kept at its installed version rather than re-resolved.
 
 <a id="nestedatt--management--providers--core--deployment"></a>
 ### Nested Schema for `management.providers.core.deployment`
@@ -866,7 +1423,7 @@ Optional:
 - `patches` (Attributes List) Strategic merge patches or RFC 6902 JSON patches applied to rendered provider manifests. Cannot be used together with `manifest_patches`. (see [below for nested schema](#nestedatt--management--providers--infrastructure--patches))
 - `resource_config` (String) Provider-specific settings as a YAML or JSON object (typically `yamlencode({ ... })`), deep-merged into the spec of the provider's generated cluster object (RFC 7396: nested maps merge, lists and scalars replace, `null` deletes): `infrastructure` → the `<Infra>Cluster` (or `<Infra>ClusterTemplate` with `cluster_class`), `control_plane` → the `<CP>ControlPlane` (or its template), `bootstrap` → the default worker `<Bootstrap>ConfigTemplate`. Use the CRD's camelCase field names. Not valid on `core`, `ipam` or `addon`. Changes apply in place.
 - `secret_config_variables` (Map of String, Sensitive) Sensitive template variables injected into the provider's component YAML. Same mechanism as `config_variables` but for secret values.
-- `version` (String) Release tag to install (e.g. `v0.7.9`). Omit for clusterctl's latest release.
+- `version` (String) Release tag to install (e.g. `v0.7.9`). Omit for clusterctl's latest release; a provider already installed on the management cluster is then kept at its installed version rather than re-resolved.
 
 <a id="nestedatt--management--providers--infrastructure--deployment"></a>
 ### Nested Schema for `management.providers.infrastructure.deployment`
@@ -954,7 +1511,7 @@ Optional:
 - `patches` (Attributes List) Strategic merge patches or RFC 6902 JSON patches applied to rendered provider manifests. Cannot be used together with `manifest_patches`. (see [below for nested schema](#nestedatt--management--providers--ipam--patches))
 - `resource_config` (String) Provider-specific settings as a YAML or JSON object (typically `yamlencode({ ... })`), deep-merged into the spec of the provider's generated cluster object (RFC 7396: nested maps merge, lists and scalars replace, `null` deletes): `infrastructure` → the `<Infra>Cluster` (or `<Infra>ClusterTemplate` with `cluster_class`), `control_plane` → the `<CP>ControlPlane` (or its template), `bootstrap` → the default worker `<Bootstrap>ConfigTemplate`. Use the CRD's camelCase field names. Not valid on `core`, `ipam` or `addon`. Changes apply in place.
 - `secret_config_variables` (Map of String, Sensitive) Sensitive template variables injected into the provider's component YAML. Same mechanism as `config_variables` but for secret values.
-- `version` (String) Release tag to install (e.g. `v0.7.9`). Omit for clusterctl's latest release.
+- `version` (String) Release tag to install (e.g. `v0.7.9`). Omit for clusterctl's latest release; a provider already installed on the management cluster is then kept at its installed version rather than re-resolved.
 
 <a id="nestedatt--management--providers--ipam--deployment"></a>
 ### Nested Schema for `management.providers.ipam.deployment`
@@ -1057,7 +1614,7 @@ Required:
 
 Optional:
 
-- `port` (Number) Endpoint port. Defaults to 6443.
+- `port` (Number) Endpoint port (1-65535). Defaults to 6443.
 
 
 <a id="nestedatt--network--pods"></a>

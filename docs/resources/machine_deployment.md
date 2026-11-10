@@ -156,7 +156,7 @@ Required:
 
 Optional:
 
-- `spec` (Dynamic) The ConfigTemplate's `spec.template.spec`, with the CRD's camelCase keys.
+- `spec` (Dynamic) The ConfigTemplate's `spec.template.spec`, with the CRD's camelCase keys, merged over the provider's defaults (RFC 7396: nested maps merge, lists and scalars replace, `null` deletes).
 
 
 <a id="nestedatt--class"></a>
@@ -190,7 +190,7 @@ Required:
 
 Optional:
 
-- `spec` (Dynamic) The MachineTemplate's `spec.template.spec`, with the CRD's camelCase keys.
+- `spec` (Dynamic) The MachineTemplate's `spec.template.spec`, with the CRD's camelCase keys. A `null` member is left out.
 
 
 <a id="nestedatt--rollout"></a>
