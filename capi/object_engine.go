@@ -93,6 +93,30 @@ func metadataMapAttribute(desc string) schema.MapAttribute {
 	}
 }
 
+// readMetadata projects live labels or annotations onto the keys the
+// configured map names: a key a controller adds is never drift, a configured
+// one changed or removed outside Terraform is. A null or unknown configured
+// map is returned as it is.
+func readMetadata(
+	ctx context.Context,
+	configured types.Map,
+	live map[string]string,
+) (types.Map, diag.Diagnostics) {
+	if configured.IsNull() || configured.IsUnknown() {
+		return configured, nil
+	}
+	keys, diags := stringMap(ctx, configured)
+	seen := map[string]string{}
+	for k := range keys {
+		if v, ok := live[k]; ok {
+			seen[k] = v
+		}
+	}
+	v, d := types.MapValueFrom(ctx, types.StringType, seen)
+	diags.Append(d...)
+	return v, diags
+}
+
 // stringMap reads a map(string) attribute, nil when unset.
 func stringMap(ctx context.Context, m types.Map) (map[string]string, diag.Diagnostics) {
 	if m.IsNull() || m.IsUnknown() {

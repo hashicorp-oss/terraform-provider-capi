@@ -94,14 +94,46 @@ const (
 	RufioMachineKind       = rufioMachineKind
 )
 
+// HardwareNetboot is how a rendered Hardware carries netboot.allowPXE and
+// CAPT's provisioned marker; NetbootAllowed, NetbootAdopted and
+// NetbootProvisioned build the three shapes.
+type HardwareNetboot struct {
+	// Provisioned sets CAPT's provisioned annotation.
+	Provisioned bool
+	// AllowPXE is netboot.allowPXE; nil leaves the field out.
+	AllowPXE *bool
+}
+
+// NetbootAllowed is a machine CAPT may image: allowPXE true, no marker.
+func NetbootAllowed() HardwareNetboot {
+	allow := true
+	return HardwareNetboot{AllowPXE: &allow}
+}
+
+// NetbootAdopted is a machine that already runs the cluster: the provisioned
+// annotation and allowPXE false, so CAPT adopts the node rather than
+// re-imaging it.
+func NetbootAdopted() HardwareNetboot {
+	allow := false
+	return HardwareNetboot{Provisioned: true, AllowPXE: &allow}
+}
+
+// NetbootProvisioned is a machine CAPT has provisioned itself: the marker is
+// CAPT's and left out, and allowPXE is rendered as the live Hardware carries
+// it (nil when it has none). spec.interfaces is an atomic list, so CAPT's
+// update of allowPXE took the whole list over, and an apply that renders it
+// any other way conflicts or, forced, puts a running node back on PXE.
+func NetbootProvisioned(liveAllowPXE *bool) HardwareNetboot {
+	return HardwareNetboot{AllowPXE: liveAllowPXE}
+}
+
 // HardwareObjects renders one machine's objects in apply order: the BMC auth
-// Secret and the rufio Machine when it has a BMC, then the Hardware. With
-// adopted set, the Hardware is marked provisioned and excluded from PXE, so
-// CAPT adopts the node it already runs rather than re-imaging it.
+// Secret and the rufio Machine when it has a BMC, then the Hardware, its
+// netboot and provisioned marker as netboot says.
 func HardwareObjects(
 	namespace, clusterName string,
 	m InventoryMachine,
-	adopted bool,
+	netboot HardwareNetboot,
 ) ([]unstructured.Unstructured, error) {
 	if m.Hostname == "" {
 		return nil, fmt.Errorf("hardware without a hostname")
@@ -109,9 +141,6 @@ func HardwareObjects(
 	opts := InventoryOptions{Namespace: namespace, ClusterName: clusterName}
 	if opts.Namespace == "" {
 		opts.Namespace = "default"
-	}
-	if adopted {
-		opts.BootstrapMachine = m.Hostname
 	}
 	var objs []unstructured.Unstructured
 	if m.BMC != nil {
@@ -121,7 +150,7 @@ func HardwareObjects(
 		}
 		objs = append(objs, secret, machine)
 	}
-	return append(objs, hardwareObject(opts, m)), nil
+	return append(objs, hardwareObject(opts, m, netboot)), nil
 }
 
 // BMCSecretName is the basic-auth Secret rufio reads a machine's BMC
@@ -150,7 +179,11 @@ func InventoryManifests(opts InventoryOptions) ([]byte, error) {
 			}
 			objs = append(objs, secret, machine)
 		}
-		objs = append(objs, hardwareObject(opts, m))
+		netboot := NetbootAllowed()
+		if opts.BootstrapMachine != "" && m.Hostname == opts.BootstrapMachine {
+			netboot = NetbootAdopted()
+		}
+		objs = append(objs, hardwareObject(opts, m, netboot))
 	}
 	return renderManifest(objs)
 }
@@ -218,15 +251,22 @@ func providerOptions(port int, scheme string) map[string]any {
 }
 
 // hardwareObject renders the Tinkerbell Hardware for a machine.
-func hardwareObject(opts InventoryOptions, m InventoryMachine) unstructured.Unstructured {
+func hardwareObject(
+	opts InventoryOptions,
+	m InventoryMachine,
+	netboot HardwareNetboot,
+) unstructured.Unstructured {
 	hw := inventoryObject(opts, tinkHardwareAPIVersion, tinkHardwareKind, m.Hostname)
 	labels := hw.GetLabels()
 	maps.Copy(labels, m.Labels)
 	hw.SetLabels(labels)
 
-	bootstrap := opts.BootstrapMachine != "" && m.Hostname == opts.BootstrapMachine
-	if bootstrap {
+	if netboot.Provisioned {
 		hw.SetAnnotations(map[string]string{hardwareProvisionedAnnotation: "true"})
+	}
+	nb := map[string]any{"allowWorkflow": true}
+	if netboot.AllowPXE != nil {
+		nb["allowPXE"] = *netboot.AllowPXE
 	}
 
 	dhcp := map[string]any{
@@ -257,11 +297,8 @@ func hardwareObject(opts InventoryOptions, m InventoryMachine) unstructured.Unst
 			"instance": map[string]any{"id": m.MAC, "hostname": m.Hostname},
 		},
 		"interfaces": []any{map[string]any{
-			"dhcp": dhcp,
-			"netboot": map[string]any{
-				"allowPXE":      !bootstrap,
-				"allowWorkflow": true,
-			},
+			"dhcp":    dhcp,
+			"netboot": nb,
 		}},
 	}
 	if m.Disk != "" {

@@ -41,6 +41,13 @@ var (
 	_ resource.ResourceWithImportState  = &hardwareResource{}
 )
 
+// The connections capi_hardware opens, as variables so tests can serve them
+// from a fake cluster.
+var (
+	hardwareResourceClient = objectClientFor
+	hardwareImportClient   = importClient
+)
+
 // NewHardwareResource returns the capi_hardware resource.
 func NewHardwareResource() resource.Resource {
 	return &hardwareResource{}
@@ -205,7 +212,7 @@ func (r *hardwareResource) Schema(
 				"Labels on the Hardware, which a machine template's `hardwareAffinity` selects by (`type = \"cp\"`).",
 			),
 			"adopted": schema.BoolAttribute{
-				MarkdownDescription: "The machine already runs the cluster: mark the Hardware provisioned and keep it off PXE, so CAPT adopts the node rather than re-imaging it.",
+				MarkdownDescription: "The machine already runs the cluster: mark the Hardware provisioned and keep it off PXE, so CAPT adopts the node rather than re-imaging it. Read keeps the configured value (what CAPT did is `status`); once CAPT has provisioned the Hardware itself, an apply leaves its netboot and provisioned marker to CAPT. An import records the live value.",
 				Optional:            true,
 				Computed:            true,
 				Default:             booldefault.StaticBool(false),
@@ -329,8 +336,11 @@ type hardwareFacts struct {
 	Owner          string
 	OwnerNamespace string
 	Provisioned    bool
-	AllowPXE       bool
-	Adopted        bool
+	// AllowPXE is netboot.allowPXE, true when the object carries none;
+	// PXE is the field as carried, nil when absent.
+	AllowPXE bool
+	PXE      *bool
+	Adopted  bool
 }
 
 // readHardware flattens a Hardware object.
@@ -359,7 +369,7 @@ func readHardware(hw *unstructured.Unstructured) hardwareFacts {
 			f.Nameservers, _, _ = unstructured.NestedStringSlice(iface, "dhcp", "name_servers")
 			f.VLANID, _, _ = unstructured.NestedString(iface, "dhcp", "vlan_id")
 			if allow, ok, _ := unstructured.NestedBool(iface, "netboot", "allowPXE"); ok {
-				f.AllowPXE = allow
+				f.AllowPXE, f.PXE = allow, &allow
 			}
 		}
 	}
@@ -374,7 +384,10 @@ func readHardware(hw *unstructured.Unstructured) hardwareFacts {
 }
 
 // setFromLive writes the configured attributes from the live objects. Only
-// the labels the configuration names are compared.
+// the labels the configuration names are compared, and `adopted` stays the
+// configuration's: CAPT provisioning the Hardware is a fact `status`
+// reports, not a change of intent to plan (ImportState records the live
+// value before calling, since an import has no configured intent).
 func (r *hardwareResource) setFromLive(
 	ctx context.Context,
 	data *hardwareResourceModel,
@@ -426,20 +439,9 @@ func (r *hardwareResource) setFromLive(
 	} else {
 		data.BMC = types.ObjectNull(bmcAttrTypes())
 	}
-	if !data.Labels.IsNull() {
-		configured, d := stringMap(ctx, data.Labels)
-		diags.Append(d...)
-		live := map[string]string{}
-		for k := range configured {
-			if v, ok := f.Labels[k]; ok {
-				live[k] = v
-			}
-		}
-		lv, d := types.MapValueFrom(ctx, types.StringType, live)
-		diags.Append(d...)
-		data.Labels = lv
-	}
-	data.Adopted = types.BoolValue(f.Adopted)
+	lv, d := readMetadata(ctx, data.Labels, f.Labels)
+	diags.Append(d...)
+	data.Labels = lv
 	st, d := types.ObjectValueFrom(ctx, hardwareStatusAttrTypes(), hardwareStatusModel{
 		Owner: stringOrNull(
 			f.Owner,
@@ -588,7 +590,7 @@ func (r *hardwareResource) Update(
 	}
 	// A BMC removed from the configuration takes its objects with it.
 	if data.BMC.IsNull() && !prior.BMC.IsNull() {
-		client, cleanup, d := objectClientFor(ctx, data.Cluster)
+		client, cleanup, d := hardwareResourceClient(ctx, data.Cluster)
 		defer cleanup()
 		resp.Diagnostics.Append(d...)
 		if !d.HasError() {
@@ -630,7 +632,7 @@ func (r *hardwareResource) apply(
 	takeOver *capi.TakeOverReport,
 	diags *diag.Diagnostics,
 ) {
-	client, cleanup, d := objectClientFor(ctx, data.Cluster)
+	client, cleanup, d := hardwareResourceClient(ctx, data.Cluster)
 	defer cleanup()
 	diags.Append(d...)
 	if diags.HasError() {
@@ -645,11 +647,16 @@ func (r *hardwareResource) apply(
 	if diags.HasError() {
 		return
 	}
+	netboot, d := r.netboot(ctx, client, data)
+	diags.Append(d...)
+	if diags.HasError() {
+		return
+	}
 	objs, err := capi.HardwareObjects(
 		data.Namespace.ValueString(),
 		clusterRefName(ctx, data.Cluster),
 		m,
-		data.Adopted.ValueBool(),
+		netboot,
 	)
 	if err != nil {
 		diags.AddError("Invalid hardware", err.Error())
@@ -694,6 +701,36 @@ func (r *hardwareResource) apply(
 	data.Status = st
 }
 
+// netboot decides how the Hardware's netboot is rendered: as `adopted` says,
+// unless CAPT has provisioned the machine itself (the live Hardware carries
+// its annotation) and the configuration does not claim it adopted, in which
+// case the netboot flag and the marker are CAPT's (capi.NetbootProvisioned):
+// re-applying `allowPXE: true` would conflict with the interface list CAPT
+// took over or, forced, put a running node back on PXE.
+func (r *hardwareResource) netboot(
+	ctx context.Context,
+	client *capi.ObjectClient,
+	data *hardwareResourceModel,
+) (capi.HardwareNetboot, diag.Diagnostics) {
+	if data.Adopted.ValueBool() {
+		return capi.NetbootAdopted(), nil
+	}
+	live, found, diags := readLive(
+		ctx,
+		client,
+		gvkFor(capi.HardwareAPIVersion, capi.HardwareKind),
+		data.Namespace.ValueString(),
+		data.Name.ValueString(),
+	)
+	if diags.HasError() || !found {
+		return capi.NetbootAllowed(), diags
+	}
+	if f := readHardware(live); f.Provisioned {
+		return capi.NetbootProvisioned(f.PXE), diags
+	}
+	return capi.NetbootAllowed(), diags
+}
+
 func (r *hardwareResource) Read(
 	ctx context.Context,
 	req resource.ReadRequest,
@@ -716,7 +753,7 @@ func (r *hardwareResource) Read(
 		resp.Diagnostics.Append(resp.State.Set(ctx, &data)...)
 		return
 	}
-	client, cleanup, d := objectClientFor(ctx, data.Cluster)
+	client, cleanup, d := hardwareResourceClient(ctx, data.Cluster)
 	defer cleanup()
 	resp.Diagnostics.Append(d...)
 	if d.HasError() {
@@ -775,7 +812,7 @@ func (r *hardwareResource) Delete(
 	}
 	ctx, cancel := context.WithTimeout(ctx, deleteTimeout)
 	defer cancel()
-	client, cleanup, d := objectClientFor(ctx, data.Cluster)
+	client, cleanup, d := hardwareResourceClient(ctx, data.Cluster)
 	defer cleanup()
 	resp.Diagnostics.Append(d...)
 	if d.HasError() {
@@ -867,7 +904,7 @@ func (r *hardwareResource) ImportState(
 		)
 		return
 	}
-	client, cleanup, d := importClient(ctx, conn, "")
+	client, cleanup, d := hardwareImportClient(ctx, conn, "")
 	defer cleanup()
 	resp.Diagnostics.Append(d...)
 	if d.HasError() {
@@ -900,12 +937,14 @@ func (r *hardwareResource) ImportState(
 		ID: types.StringValue(
 			strings.TrimSpace(rest),
 		),
-		Name:          types.StringValue(parts[1]),
-		Namespace:     types.StringValue(parts[0]),
-		Cluster:       ref,
-		Network:       types.ObjectNull(networkAttrTypes()),
-		Disk:          types.ObjectNull(diskAttrTypes()),
-		BMC:           types.ObjectNull(bmcAttrTypes()),
+		Name:      types.StringValue(parts[1]),
+		Namespace: types.StringValue(parts[0]),
+		Cluster:   ref,
+		Network:   types.ObjectNull(networkAttrTypes()),
+		Disk:      types.ObjectNull(diskAttrTypes()),
+		BMC:       types.ObjectNull(bmcAttrTypes()),
+		// An import has no configured intent: what is live is recorded.
+		Adopted:       types.BoolValue(f.Adopted),
 		Force:         types.BoolValue(false),
 		Manifest:      types.StringNull(),
 		LastOperation: lastOperationNull(),

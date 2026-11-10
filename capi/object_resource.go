@@ -128,7 +128,7 @@ func (r *objectResource) Schema(
 	cluster.PlanModifiers = nil
 	resp.Schema = schema.Schema{
 		Version:             1,
-		MarkdownDescription: "One object of an installed provider on the management cluster, server-side applied under this provider's field manager: the generic form of the typed object resources, for kinds they do not cover. `api_version` and `kind` name the object (take them from `data.capi_provider_components`); or give `kind` with `provider_type` and `provider_name` and the version is resolved from the installed CRDs at apply. Read compares every field `spec` sets against the live object; fields a controller owns never show as drift. Import with `kind:namespace/name[@<context>]` (a kind outside the installed providers, such as Tinkerbell's Hardware, as `Hardware.tinkerbell.org`): the import binds the live object without copying its content, so the first plan after it applies the configured `spec`, `labels` and `annotations` in place.",
+		MarkdownDescription: "One object of an installed provider on the management cluster, server-side applied under this provider's field manager: the generic form of the typed object resources, for kinds they do not cover. `api_version` and `kind` name the object (take them from `data.capi_provider_components`); or give `kind` with `provider_type` and `provider_name` and the version is resolved from the installed CRDs at apply. Read compares every field `spec` sets, and every label and annotation the configuration names, against the live object; fields, labels and annotations a controller adds never show as drift. Import with `kind:namespace/name[@<context>]` (a kind outside the installed providers, such as Tinkerbell's Hardware, as `Hardware.tinkerbell.org`): the import binds the live object without copying its content, so the first plan after it applies the configured `spec`, `labels` and `annotations` in place.",
 		Attributes: map[string]schema.Attribute{
 			"cluster": cluster,
 			"id": schema.StringAttribute{
@@ -166,8 +166,12 @@ func (r *objectResource) Schema(
 				Default:             stringdefault.StaticString("default"),
 				PlanModifiers:       []planmodifier.String{stringplanmodifier.RequiresReplace()},
 			},
-			"labels":      metadataMapAttribute("Labels."),
-			"annotations": metadataMapAttribute("Annotations."),
+			"labels": metadataMapAttribute(
+				"Labels. Read compares the keys the configuration names against the live object.",
+			),
+			"annotations": metadataMapAttribute(
+				"Annotations. Read compares the keys the configuration names against the live object.",
+			),
 			"spec": schema.DynamicAttribute{
 				MarkdownDescription: "The object's `spec`, as an object with the CRD's camelCase keys. A `null` member is left out.",
 				Optional:            true,
@@ -458,7 +462,7 @@ func (r *objectResource) apply(
 		fmt.Sprintf("%s:%s/%s", gvk.Kind, obj.GetNamespace(), obj.GetName()),
 	)
 	data.Manifest = types.StringValue(manifestYAML(obj))
-	diags.Append(r.readInto(data, live)...)
+	diags.Append(r.readInto(ctx, data, live)...)
 }
 
 // applySeed server-side-applies seed.spec onto obj's object under the seed's
@@ -584,9 +588,11 @@ func overlappingFields(a, b map[string]any, prefix string) []string {
 }
 
 // readInto fills the computed attributes from a live object and, when the
-// live object disagrees with the configured spec, replaces spec with the
-// live values of the configured keys so the plan shows the drift.
+// live object disagrees with the configured spec, labels or annotations,
+// replaces them with the live values of the configured keys so the plan
+// shows the drift.
 func (r *objectResource) readInto(
+	ctx context.Context,
 	data *objectResourceModel,
 	live *unstructured.Unstructured,
 ) diag.Diagnostics {
@@ -596,6 +602,13 @@ func (r *objectResource) readInto(
 	st, d := dynamicFromMap(status)
 	diags.Append(d...)
 	data.Status = st
+
+	labels, d := readMetadata(ctx, data.Labels, live.GetLabels())
+	diags.Append(d...)
+	data.Labels = labels
+	annotations, d := readMetadata(ctx, data.Annotations, live.GetAnnotations())
+	diags.Append(d...)
+	data.Annotations = annotations
 
 	desired, d := dynamicToMap(data.Spec)
 	diags.Append(d...)
@@ -655,7 +668,7 @@ func (r *objectResource) Read(
 		resp.State.RemoveResource(ctx)
 		return
 	}
-	resp.Diagnostics.Append(r.readInto(&data, live)...)
+	resp.Diagnostics.Append(r.readInto(ctx, &data, live)...)
 	resp.Diagnostics.Append(resp.State.Set(ctx, &data)...)
 	resp.Diagnostics.Append(
 		setIdentity(ctx, resp.Identity, objectIdentity(data.Kind, data.Namespace, data.Name))...)
@@ -770,7 +783,7 @@ func (r *objectResource) ImportState(
 	ref, d := buildClusterRef(ctx, clusterName, namespace, conn)
 	resp.Diagnostics.Append(d...)
 	data := importedObjectModel(ref, kind, gvk, live)
-	resp.Diagnostics.Append(r.readInto(&data, live)...)
+	resp.Diagnostics.Append(r.readInto(ctx, &data, live)...)
 	resp.Diagnostics.Append(resp.State.Set(ctx, &data)...)
 	resp.Diagnostics.Append(markImported(ctx, resp.Private)...)
 	resp.Diagnostics.Append(
