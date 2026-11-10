@@ -66,18 +66,20 @@ type clusterResourceModel struct {
 
 	ProviderSecrets types.Dynamic `tfsdk:"provider_secrets"`
 
-	Network        types.Object   `tfsdk:"network"`        // clusterNetworkModel
-	Infrastructure types.Object   `tfsdk:"infrastructure"` // infrastructureSpecModel
-	ControlPlane   types.Object   `tfsdk:"control_plane"`  // controlPlaneSpecModel
-	Class          types.Object   `tfsdk:"class"`          // classModel
-	Variables      types.Dynamic  `tfsdk:"variables"`      // spec.topology.variables
-	Management     types.Object   `tfsdk:"management"`     // managementModel
-	Manifests      types.Object   `tfsdk:"manifests"`      // manifestsModel
-	Inventory      types.Object   `tfsdk:"inventory"`
-	Wait           types.Object   `tfsdk:"wait"`
-	Status         types.Object   `tfsdk:"status"`
-	LastOperation  types.Object   `tfsdk:"last_operation"` // lastOperationModel
-	Timeouts       timeouts.Value `tfsdk:"timeouts"`
+	Network        types.Object  `tfsdk:"network"`        // clusterNetworkModel
+	Infrastructure types.Object  `tfsdk:"infrastructure"` // infrastructureSpecModel
+	ControlPlane   types.Object  `tfsdk:"control_plane"`  // controlPlaneSpecModel
+	Class          types.Object  `tfsdk:"class"`          // classModel
+	Variables      types.Dynamic `tfsdk:"variables"`      // spec.topology.variables
+	Management     types.Object  `tfsdk:"management"`     // managementModel
+	Manifests      types.Object  `tfsdk:"manifests"`      // manifestsModel
+	Inventory      types.Object  `tfsdk:"inventory"`
+	Wait           types.Object  `tfsdk:"wait"`
+	// Null: protect a cluster that manages itself (cluster_protection.go).
+	DeletionProtection types.Bool     `tfsdk:"deletion_protection"`
+	Status             types.Object   `tfsdk:"status"`
+	LastOperation      types.Object   `tfsdk:"last_operation"` // lastOperationModel
+	Timeouts           timeouts.Value `tfsdk:"timeouts"`
 }
 
 // infrastructureSpecModel is the infrastructure block: the <Infra>Cluster.

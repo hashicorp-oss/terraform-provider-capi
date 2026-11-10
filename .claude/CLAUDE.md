@@ -166,6 +166,7 @@ resource "capi_machine_deployment" "general" {       # builds from the cluster
 | `inventory` | `{ manage, source, machine[] }` | Tinkerbell seed inventory, same ownership as manifests; later machines are `capi_hardware` |
 | `ref` | Computed `{name, namespace, connection (Sensitive)}` | what dependents take; kept across in-place updates (`plannedRef`); null until a self-managed create finishes |
 | `wait` | `{ conditions (default ["Available"]) }` | `Available` is `Ready` on the legacy contract; empty list waits for nothing |
+| `deletion_protection` | Optional bool, in place | `true` refuses every destroy/replace, `false` none, unset refuses them for a cluster that manages itself (`cluster_protection.go`: private key `manages_itself`, written by import and every Read through `managesItselfAt`; never for `self_managed`); checked in ModifyPlan (destroy, and `plannedReplacements`, which re-runs the schema's own plan modifiers since ModifyPlan cannot see their decisions) and again in Delete; state value only |
 | `timeouts` | `{ create (2h), update (60m), delete (2h) }` | operation budgets; the waits get what is left (`remaining(ctx, …)`) |
 | `status` | Computed, `UseStateForUnknown` | `phase`, `error`, `endpoint`, `ca_certificate`, `description`, `bootstrap_cluster`, `conditions[]`; unknown for a resume or `statusMovesOnUpdate` (ModifyPlan) |
 | `last_operation` | Computed | what the last apply did (§1); `resume` for a create continued from a phase, `resumable` when one stopped again; a `PhaseError` is a failure |
@@ -282,6 +283,7 @@ manifests: `internal/capi/testdata/golden/` (`UPDATE_GOLDEN=1 go test
   state with no connection recorded warns and keeps state. `ErrClusterNotFound`
   removes the resource; any other error keeps state. Status carries the
   Cluster's conditions and `RenderObjectTree` description.
+- **Plan warnings**: an update that changes `controlPlaneInputs` (version, CP `machine_spec`/`spec`/`infrastructure`, class `variables`/`patches`, topology `variables`, the control-plane provider entry) warns that control-plane machines may be replaced (in place if an extension accepts, else delete-first under `maxSurge: 0`); dynamic values compare by content (`sameInput`).
 - **Delete**: unpivoted self-managed → delete through the kind bootstrap or
   power the live node off (`liveNode`, `managerFor`); otherwise `DeleteCluster` (wait for the Cluster
   to vanish; self-managed = reverse pivot through a fresh kind cluster,

@@ -616,6 +616,10 @@ func (r *clusterResource) Schema(
 					},
 				},
 			},
+			"deletion_protection": schema.BoolAttribute{
+				MarkdownDescription: "Refuse to destroy or replace the cluster: a plan that would is an error, and so is a delete. `true` refuses every destroy and replacement, `false` none. Unset, a cluster that manages itself is refused: one whose management connection reaches the cluster it describes, as a self-hosting cluster imported with `management` naming its own kubeconfig does. Deleting its Cluster object would make Cluster API delete every Machine, the nodes running its controllers among them. The import and every refresh record whether a cluster manages itself. A `self_managed` cluster is not refused when unset: its destroy is the reverse pivot. Only the value in state counts, so apply `false` before a destroy or replacement it would refuse. A `removed` block with `destroy = false` stops managing a cluster without deleting anything.",
+				Optional:            true,
+			},
 
 			// --- status ---
 			"status": schema.SingleNestedAttribute{
@@ -1226,6 +1230,12 @@ func (r *clusterResource) ModifyPlan(
 	name := state.Name.ValueString()
 
 	if req.Plan.Raw.IsNull() {
+		refusal, d := deletionRefusal(ctx, &state, req.Private, "destroy", nil)
+		resp.Diagnostics.Append(d...)
+		if refusal != "" {
+			resp.Diagnostics.AddError("Cluster is protected", refusal)
+			return
+		}
 		// Destroy: an unfinished create is torn down through its bootstrap
 		// cluster, an interrupted deletion continues on the one it moved to.
 		if !selfManaged {
@@ -1288,6 +1298,27 @@ func (r *clusterResource) ModifyPlan(
 	if !state.Class.IsNull() && !plan.Class.IsNull() && !plan.Class.IsUnknown() &&
 		className(ctx, &state) != className(ctx, &plan) {
 		resp.RequiresReplace = append(resp.RequiresReplace, path.Root("class").AtName("name"))
+	}
+	replacing, d := plannedReplacements(ctx, req)
+	resp.Diagnostics.Append(d...)
+	replacing = append(replacing, resp.RequiresReplace...)
+	if len(replacing) > 0 {
+		refusal, d := deletionRefusal(ctx, &state, req.Private, "replace", replacing)
+		resp.Diagnostics.Append(d...)
+		if refusal != "" {
+			resp.Diagnostics.AddError("Cluster is protected", refusal)
+			return
+		}
+	} else if updating {
+		if changed := changedControlPlaneInputs(ctx, req); len(changed) > 0 {
+			resp.Diagnostics.AddWarning(
+				"Control-plane machines may be replaced",
+				controlPlaneRolloutWarning(
+					capi.ObjectKey(state.Namespace.ValueString(), name),
+					changed,
+				),
+			)
+		}
 	}
 	resp.Diagnostics.Append(
 		resp.Plan.SetAttribute(ctx, path.Root("ref"), plannedRef(ctx, &state, &plan))...)
@@ -1922,6 +1953,8 @@ func (r *clusterResource) Read(
 		return
 	}
 
+	resp.Diagnostics.Append(recordManagesItself(ctx, resp.Private, &data, kubeconfig)...)
+
 	prevStatus := extractStatus(ctx, &data)
 	phase := capi.PhaseReady
 	if prevStatus != nil && !prevStatus.Phase.IsNull() && prevStatus.Phase.ValueString() != "" {
@@ -1947,6 +1980,15 @@ func (r *clusterResource) Delete(
 
 	resp.Diagnostics.Append(req.State.Get(ctx, &data)...)
 	if resp.Diagnostics.HasError() {
+		return
+	}
+	// The plan refuses this already; a replacement forced with -replace,
+	// or a plan made before the cluster was recorded as managing itself,
+	// stops here.
+	refusal, d := deletionRefusal(ctx, &data, req.Private, "destroy", nil)
+	resp.Diagnostics.Append(d...)
+	if refusal != "" {
+		resp.Diagnostics.AddError("Cluster is protected", refusal)
 		return
 	}
 
