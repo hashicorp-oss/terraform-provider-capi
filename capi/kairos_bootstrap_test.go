@@ -64,6 +64,7 @@ func kairosData(
 		OnFailure: types.StringNull(),
 		Boot:      types.ObjectNull(bootAttrTypes()),
 		Kairos:    types.ObjectNull(kairosAttrTypes()),
+		CoreOS:    types.ObjectNull(coreosAttrTypes()),
 		Addons:    types.ObjectNull(bootstrapAddonsAttrTypes()),
 	}
 	if mutate != nil {
@@ -343,6 +344,7 @@ func TestValidateManagementBootstrap_ManualBootNeedsNoBMC(t *testing.T) {
 					},
 				),
 			}),
+			CoreOS: types.ObjectNull(coreosAttrTypes()),
 			Addons: types.ObjectNull(bootstrapAddonsAttrTypes()),
 		})
 	}

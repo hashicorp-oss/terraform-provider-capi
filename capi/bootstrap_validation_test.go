@@ -56,6 +56,7 @@ func buildTestBootstrap(ctx context.Context, t *testing.T, typ string) types.Obj
 		OnFailure: types.StringNull(),
 		Boot:      types.ObjectNull(bootAttrTypes()),
 		Kairos:    types.ObjectNull(kairosAttrTypes()),
+		CoreOS:    types.ObjectNull(coreosAttrTypes()),
 		Addons:    types.ObjectNull(bootstrapAddonsAttrTypes()),
 	}
 	return mustObject(t, ctx, managementBootstrapAttrTypes(), bs)
@@ -175,7 +176,11 @@ func TestValidateManagementBootstrap_RemovedTypesAreRejected(t *testing.T) {
 	ctx := context.Background()
 	for _, typ := range []string{"vm", "talos"} {
 		data := tinkerbellTestData(ctx, t, buildTestBootstrap(ctx, t, typ), nil)
-		assertErrorContains(t, runValidate(t, data), "not supported. Supported: kind, kairos")
+		assertErrorContains(
+			t,
+			runValidate(t, data),
+			"not supported. Supported: kind, coreos, kairos.",
+		)
 	}
 }
 

@@ -39,7 +39,6 @@ import (
 	"github.com/tinkerbell-community/terraform-provider-capi/capi/validators"
 	"github.com/tinkerbell-community/terraform-provider-capi/internal/capi"
 	"github.com/tinkerbell-community/terraform-provider-capi/internal/capi/addons"
-	"k8s.io/apimachinery/pkg/labels"
 	"sigs.k8s.io/yaml"
 )
 
@@ -98,7 +97,7 @@ func (r *clusterResource) Schema(
 ) {
 	resp.Schema = schema.Schema{
 		Version:             6,
-		MarkdownDescription: "A Cluster API cluster, the way `aws_eks_cluster` is an EKS cluster: identity, version, network, the control plane, and, for a cluster that manages itself, the create-only bootstrap that stands it up. On the management cluster `management` names (`kubeconfig`, `kubernetes`, or another `capi_cluster`'s `ref`), create applies the `Cluster`, the `<Infra>Cluster` and the `<CP>ControlPlane` (or a `Cluster` with a topology on `class`) and waits. With `management.self_managed`, create runs the pivot: a bootstrap cluster (kind on the runner, or a disposable Kairos live node), `management.providers`, the seed `inventory` and `manifests.management`, the first control plane, the Tinkerbell handover, `clusterctl move`, and the bootstrap's teardown; progress is recorded in `status.phase` (and, in finer detail, in private state) and a failed run resumes from it, skipping what must not run twice. Node groups are `capi_machine_deployment`, addons `capi_helm_chart_proxy` and `capi_cluster_resource_set`, machines `capi_hardware`. Every other resource builds from the cluster through its `ref`. Import with `[namespace/]name[@<context>]` (kubeconfig from `KUBE_CONFIG_PATH`, else `~/.kube/config`).",
+		MarkdownDescription: "A Cluster API cluster, the way `aws_eks_cluster` is an EKS cluster: identity, version, network, the control plane, and, for a cluster that manages itself, the create-only bootstrap that stands it up. On the management cluster `management` names (`kubeconfig`, `kubernetes`, or another `capi_cluster`'s `ref`), create applies the `Cluster`, the `<Infra>Cluster` and the `<CP>ControlPlane` (or a `Cluster` with a topology on `class`) and waits. With `management.self_managed`, create runs the pivot: a bootstrap cluster (kind on the runner, or a disposable Fedora CoreOS or Kairos live node), `management.providers`, the seed `inventory` and `manifests.management`, the first control plane, the Tinkerbell handover, `clusterctl move`, and the bootstrap's teardown; progress is recorded in `status.phase` (and, in finer detail, in private state) and a failed run resumes from it, skipping what must not run twice. Node groups are `capi_machine_deployment`, addons `capi_helm_chart_proxy` and `capi_cluster_resource_set`, machines `capi_hardware`. Every other resource builds from the cluster through its `ref`. Import with `[namespace/]name[@<context>]` (kubeconfig from `KUBE_CONFIG_PATH`, else `~/.kube/config`).",
 
 		Attributes: map[string]schema.Attribute{
 			"name": schema.StringAttribute{
@@ -280,7 +279,7 @@ func (r *clusterResource) Schema(
 				},
 			},
 			"provider_secrets": schema.DynamicAttribute{
-				MarkdownDescription: "The root credential of a self-managed cluster, captured after the pivot (the Talos machine-secrets bundle, or the kubeadm CA): what later runs derive their connection from, and what `ephemeral.capi_kubeconfig` takes as `secrets`. Computed and sensitive; never set by practitioners.",
+				MarkdownDescription: "The root credential of a self-managed cluster, captured after the pivot (the Talos machine-secrets bundle, or the kubeadm CA): what later runs derive their connection from, and what `ephemeral.capi_kubeconfig` takes as `secrets`. Until the pivot finishes, a `coreos` bootstrap keeps here the certificate authorities its node was started with (keys under `coreos/`), so a resumed apply reaches the same node; they are dropped once the node is gone. Computed and sensitive; never set by practitioners.",
 				Computed:            true,
 				Sensitive:           true,
 				PlanModifiers: []planmodifier.Dynamic{
@@ -352,23 +351,27 @@ func (r *clusterResource) Schema(
 					},
 
 					"bootstrap": schema.SingleNestedAttribute{
-						MarkdownDescription: "Transient bootstrap cluster configuration, used once at create. `type = \"kind\"` (default) creates a kind cluster on the machine running Terraform. `type = \"kairos\"` boots one `inventory.machine` entry from a user-built Kairos live ISO that runs k3s from RAM (see `kairos`); nothing is written to its disk, and after the self-managed pivot it is powered off and provisioned by CAPT as an ordinary cluster member. Beyond `status.bootstrap_cluster` while it is in use, only the progress record in private state remembers the bootstrap cluster (its type, name and, for kind, the machine it runs on).",
+						MarkdownDescription: "Transient bootstrap cluster configuration, used once at create. `type = \"kind\"` (default) creates a kind cluster on the machine running Terraform. `type = \"coreos\"` boots one `inventory.machine` entry from the stock Fedora CoreOS live ISO, customized by the provider to run k3s from RAM (see `coreos`); `type = \"kairos\"` boots it from a user-built Kairos live ISO (see `kairos`). Nothing is written to a live node's disk, and after the self-managed pivot it is powered off and provisioned by CAPT as an ordinary cluster member. Beyond `status.bootstrap_cluster` while it is in use, only the progress record in private state remembers the bootstrap cluster (its type, name and, for kind, the machine it runs on), and for `coreos` `provider_secrets` the certificate authorities its node was started with.",
 						Optional:            true,
 						PlanModifiers: []planmodifier.Object{
 							objectplanmodifier.RequiresReplace(),
 						},
 						Attributes: map[string]schema.Attribute{
 							"type": schema.StringAttribute{
-								MarkdownDescription: "Bootstrap cluster type: `kind` or `kairos`.",
+								MarkdownDescription: "Bootstrap cluster type: `kind`, `coreos` or `kairos`.",
 								Optional:            true,
 								Computed:            true,
-								Default:             stringdefault.StaticString("kind"),
+								Default:             stringdefault.StaticString(bootstrapTypeKind),
 								Validators: []validator.String{
-									stringvalidator.OneOf("kind", "kairos"),
+									stringvalidator.OneOf(
+										bootstrapTypeKind,
+										bootstrapTypeCoreOS,
+										bootstrapTypeKairos,
+									),
 								},
 							},
 							"machine": schema.StringAttribute{
-								MarkdownDescription: "Hostname of the `inventory.machine` entry to boot the live image on. Its `bmc` and `network.ip_address` are used; a live node writes nothing to disk and needs no `disk`. Required when `type = \"kairos\"`.",
+								MarkdownDescription: "Hostname of the `inventory.machine` entry to boot the live image on. Its `bmc` and `network.ip_address` are used; a live node writes nothing to disk and needs no `disk`. Required when `type` is `coreos` or `kairos`.",
 								Optional:            true,
 							},
 							"on_failure": schema.StringAttribute{
@@ -398,7 +401,7 @@ func (r *clusterResource) Schema(
 										},
 									},
 									"timeout": schema.StringAttribute{
-										MarkdownDescription: "Per-attempt wait for the node to answer over SSH after a boot, as a Go duration (e.g. `15m`).",
+										MarkdownDescription: "Per-attempt wait for the node to answer after a boot (a CoreOS node's Kubernetes API, a Kairos node's SSH), as a Go duration (e.g. `15m`).",
 										Optional:            true,
 										Computed:            true,
 										Default:             stringdefault.StaticString("15m"),
@@ -461,24 +464,12 @@ func (r *clusterResource) Schema(
 											},
 										},
 									},
-									"workloads": schema.ListNestedAttribute{
-										MarkdownDescription: "Workloads the node starts itself: the releases its cloud-config installs as k3s `HelmChart` manifests (its Tinkerbell on host networking, a load balancer for its address). Each entry names a namespace and a label selector, `app.kubernetes.io/instance=<release>` for a Helm chart. The provider waits until every entry matches at least one ready Deployment, StatefulSet or DaemonSet before it applies the cluster objects, and in the handover, where it uninstalls `addons`, stops them: Deployments and StatefulSets are scaled to zero and DaemonSets given a node selector no node carries, then it waits until no pod matches. k3s runs Helm again only when a `HelmChart` changes, so nothing restarts them before the node is powered off. Use it for a stack the node brings up without the provider; `addons` for one the provider installs.",
-										Optional:            true,
-										NestedObject: schema.NestedAttributeObject{
-											Attributes: map[string]schema.Attribute{
-												"namespace": schema.StringAttribute{
-													MarkdownDescription: "Namespace of the workloads.",
-													Required:            true,
-												},
-												"selector": schema.StringAttribute{
-													MarkdownDescription: "Label selector of the workloads and their pods, e.g. `app.kubernetes.io/instance=tinkerbell`.",
-													Required:            true,
-												},
-											},
-										},
-									},
+									"workloads": bootstrapWorkloadsAttribute(
+										"its cloud-config installs",
+									),
 								},
 							},
+							"coreos": coreosAttribute(),
 							"addons": addonsAttribute(
 								"The bootstrap cluster's own stack, installed right after its CAPI providers are initialized (`prerequisites`, `helm`, `manifests`, in that order) and uninstalled before management moves to the workload cluster: a Tinkerbell on host networking bound to the node's address, so the first control-plane machine can netboot. The workload cluster's own addons (its CNI, its Tinkerbell) are `HelmChartProxy` and `ClusterResourceSet` objects declared in `manifests.management`; CAAPH installs them once the control plane is initialized and they move with the cluster.",
 							),
@@ -1295,6 +1286,17 @@ func (r *clusterResource) ModifyPlan(
 				path.Root("status"),
 				types.ObjectUnknown(statusAttrTypes()),
 			)...)
+		// A CoreOS PKI kept for the resume gives way to the root credential
+		// once the pivot finishes.
+		if secrets, _ := providerSecretsFromDynamic(ctx, state.ProviderSecrets); selfManaged &&
+			len(bootstrapSecrets(secrets)) > 0 {
+			resp.Diagnostics.Append(
+				resp.Plan.SetAttribute(
+					ctx,
+					path.Root("provider_secrets"),
+					types.DynamicUnknown(),
+				)...)
+		}
 		if selfManaged && !onItself(status, cp) {
 			if err := foreignKind(
 				cp.Bootstrap,
@@ -1429,7 +1431,9 @@ func (r *clusterResource) Update(
 		addTakeOverWarning(&resp.Diagnostics, takeOver.Summary())
 		resp.Diagnostics.Append(clearImportMarker(ctx, resp.Private)...)
 	}
-	if plan.ProviderSecrets.IsNull() || plan.ProviderSecrets.IsUnknown() {
+	// run always sets provider_secrets; a null it set (a CoreOS PKI dropped
+	// after the pivot) stays null.
+	if plan.ProviderSecrets.IsUnknown() {
 		plan.ProviderSecrets = state.ProviderSecrets
 	}
 	resp.Diagnostics.Append(setRef(ctx, &plan)...)
@@ -1594,16 +1598,9 @@ func (r *clusterResource) run(
 			r.ensureWaitComputed(ctx, data)
 			diags.Append(
 				setPartialStatus(ctx, data, pe, prevStatus, cp.Done(capi.StepBootstrapDeleted))...)
-			switch {
-			case pe.Result != nil && len(pe.Result.ProviderSecrets) > 0:
-				secretsVal, sd := providerSecretsToDynamic(ctx, pe.Result.ProviderSecrets)
-				diags.Append(sd...)
-				data.ProviderSecrets = secretsVal
-			case state != nil && !state.ProviderSecrets.IsUnknown():
-				data.ProviderSecrets = state.ProviderSecrets
-			case data.ProviderSecrets.IsUnknown():
-				data.ProviderSecrets = types.DynamicNull()
-			}
+			secretsVal, sd := keptProviderSecrets(ctx, pe, state, data.ProviderSecrets)
+			diags.Append(sd...)
+			data.ProviderSecrets = secretsVal
 			verb := "create"
 			if resuming {
 				verb = "resume"
@@ -1634,13 +1631,14 @@ func (r *clusterResource) run(
 		diags.AddError("Cluster Creation Error", fmt.Sprintf("Failed to create cluster: %s", err))
 		return
 	}
+	secretsVal, hasRoot, d := finishedProviderSecrets(ctx, result, state, selfManaged)
+	diags.Append(d...)
 	if selfManaged {
 		// Finished: drop the progress. Keep the kubeconfig the move recorded
 		// only for a cluster whose providers keep no root credential, as its
 		// one way back in.
 		keep := ""
-		if len(result.ProviderSecrets) == 0 &&
-			(state == nil || state.ProviderSecrets.IsNull() || state.ProviderSecrets.IsUnknown()) {
+		if !hasRoot {
 			keep = cp.WorkloadKubeconfig
 		}
 		*cp = capi.Checkpoint{WorkloadKubeconfig: keep}
@@ -1656,15 +1654,71 @@ func (r *clusterResource) run(
 	if diags.HasError() {
 		return
 	}
+	data.ProviderSecrets = secretsVal
+}
+
+// keptProviderSecrets is provider_secrets after a create that stopped and
+// is kept for the resume: what the run captured after the move, else the
+// secrets the bootstrap node was started with (a CoreOS PKI, so the resume
+// reaches the same node), else the state's, else the planned value (null
+// when unknown).
+func keptProviderSecrets(
+	ctx context.Context,
+	pe *capi.PhaseError,
+	state *clusterResourceModel,
+	planned types.Dynamic,
+) (types.Dynamic, diag.Diagnostics) {
+	switch {
+	case pe.Result != nil && len(pe.Result.ProviderSecrets) > 0:
+		return providerSecretsToDynamic(ctx, pe.Result.ProviderSecrets)
+	case pe.Bootstrap != nil && len(pe.Bootstrap.ProviderSecrets) > 0:
+		return providerSecretsToDynamic(ctx, pe.Bootstrap.ProviderSecrets)
+	case state != nil && !state.ProviderSecrets.IsUnknown():
+		return state.ProviderSecrets, nil
+	case planned.IsUnknown():
+		return types.DynamicNull(), nil
+	}
+	return planned, nil
+}
+
+// finishedProviderSecrets is provider_secrets after a run that finished:
+// the secrets the run captured, else the state's. A self-managed cluster
+// keeps only its root credential: what a bootstrapper kept for its node (a
+// CoreOS PKI) went with the node. hasRoot reports whether any secret is
+// left.
+func finishedProviderSecrets(
+	ctx context.Context,
+	result *capi.ClusterResult,
+	state *clusterResourceModel,
+	selfManaged bool,
+) (types.Dynamic, bool, diag.Diagnostics) {
+	var diags diag.Diagnostics
+	keep := func(m map[string]string) map[string]string {
+		if selfManaged {
+			return rootSecrets(m)
+		}
+		return m
+	}
 	switch {
 	case len(result.ProviderSecrets) > 0:
-		secretsVal, sd := providerSecretsToDynamic(ctx, result.ProviderSecrets)
-		diags.Append(sd...)
-		data.ProviderSecrets = secretsVal
+		m := keep(result.ProviderSecrets)
+		v, d := providerSecretsToDynamic(ctx, m)
+		diags.Append(d...)
+		return v, len(m) > 0, diags
 	case state != nil:
-		data.ProviderSecrets = state.ProviderSecrets
+		m, d := providerSecretsFromDynamic(ctx, state.ProviderSecrets)
+		diags.Append(d...)
+		if selfManaged && len(bootstrapSecrets(m)) > 0 {
+			m = rootSecrets(m)
+			v, d := providerSecretsToDynamic(ctx, m)
+			diags.Append(d...)
+			return v, len(m) > 0, diags
+		}
+		// Unchanged: the state's value as it is.
+		return state.ProviderSecrets, !state.ProviderSecrets.IsNull() &&
+			!state.ProviderSecrets.IsUnknown(), diags
 	default:
-		data.ProviderSecrets = types.DynamicNull()
+		return types.DynamicNull(), false, diags
 	}
 }
 
@@ -1829,8 +1883,8 @@ func (r *clusterResource) Delete(
 
 	// A create that never moved management: whatever exists is on the
 	// bootstrap cluster. A kind cluster is reachable and deleted through
-	// (from the machine it runs on); a Kairos node is powered off, which
-	// takes its objects with it.
+	// (from the machine it runs on); a live node (CoreOS, Kairos) is powered
+	// off, which takes its objects with it.
 	if selfManaged && !onItself(status, cp) {
 		if bootstrapName == "" {
 			return
@@ -1842,7 +1896,7 @@ func (r *clusterResource) Delete(
 			resp.Diagnostics.AddError("Bootstrap cluster on another machine", err.Error())
 			return
 		}
-		if bootstrapType(ctx, &data) == "kairos" {
+		if typ := bootstrapType(ctx, &data); liveNode(typ) {
 			if typed, d := r.managerFor(ctx, &data); !d.HasError() {
 				if err := typed.DeleteBootstrapCluster(
 					ctx,
@@ -1852,7 +1906,8 @@ func (r *clusterResource) Delete(
 					resp.Diagnostics.AddError(
 						"Bootstrap Node Error",
 						fmt.Sprintf(
-							"Could not power off the Kairos bootstrap node %s: %s",
+							"Could not power off the %s bootstrap node %s: %s",
+							typ,
 							bootstrapName,
 							err,
 						),
@@ -1906,16 +1961,16 @@ func (r *clusterResource) Delete(
 	// The default manager runs kind bootstrap clusters: it deletes a plain
 	// cluster and reverse-pivots a self-managed one.
 	mgr := r.manager
-	if selfManaged && bootstrapType(ctx, &data) == "kairos" && bootstrapName != "" &&
+	if typ := bootstrapType(ctx, &data); selfManaged && liveNode(typ) && bootstrapName != "" &&
 		!cp.Done(capi.StepBootstrapDeleted) {
 		// A disposable node is powered off right after the pivot. When that
 		// failed, status.bootstrap_cluster is still set: power it off now
-		// through the Kairos bootstrapper, before the reverse pivot.
+		// through its bootstrapper, before the reverse pivot.
 		if typed, d := r.managerFor(ctx, &data); !d.HasError() {
 			if err := typed.DeleteBootstrapCluster(ctx, bootstrapName, deleteSecrets); err != nil {
 				resp.Diagnostics.AddWarning(
 					"Bootstrap Node Warning",
-					fmt.Sprintf("Could not power off the Kairos bootstrap node: %s", err),
+					fmt.Sprintf("Could not power off the %s bootstrap node: %s", typ, err),
 				)
 			}
 		} else {
@@ -2012,7 +2067,7 @@ func (r *clusterResource) managementKubeconfig(
 	}
 	status := extractStatus(ctx, data)
 	if !onItself(status, cp) {
-		if status.BootstrapCluster.IsNull() || bootstrapType(ctx, data) == "kairos" {
+		if status.BootstrapCluster.IsNull() || liveNode(bootstrapType(ctx, data)) {
 			return "", nil, fmt.Errorf(
 				"cluster %s has not pivoted yet (phase %s); its objects are on the bootstrap cluster",
 				data.Name.ValueString(),
@@ -2040,6 +2095,7 @@ func (r *clusterResource) selfKubeconfig(
 	cp *capi.Checkpoint,
 ) (string, func(), error) {
 	secrets, d := providerSecretsFromDynamic(ctx, data.ProviderSecrets)
+	secrets = rootSecrets(secrets)
 	if (d.HasError() || len(secrets) == 0) && cp != nil && cp.WorkloadKubeconfig != "" {
 		dir, err := os.MkdirTemp("", "capi-tf-"+data.Name.ValueString()+"-")
 		if err != nil {
@@ -2062,6 +2118,7 @@ func (r *clusterResource) derivedKubeconfig(
 	data *clusterResourceModel,
 ) (string, func(), error) {
 	secrets, d := providerSecretsFromDynamic(ctx, data.ProviderSecrets)
+	secrets = rootSecrets(secrets)
 	if d.HasError() || len(secrets) == 0 {
 		return "", nil, fmt.Errorf(
 			"cluster %s manages itself but provider_secrets holds no root credential; import it through its kubeconfig with an `@<context>` import ID",
@@ -2345,8 +2402,8 @@ func (r *clusterResource) validateLifecycleConfig(
 }
 
 // validateManagementBootstrap checks management.bootstrap: the type, the
-// machine a Kairos node boots on, the boot settings, the kairos block and the
-// bootstrap addons.
+// machine a live node boots on, the boot settings, the coreos or kairos
+// block and the bootstrap addons.
 func validateManagementBootstrap(
 	ctx context.Context,
 	data *clusterResourceModel,
@@ -2362,19 +2419,19 @@ func validateManagementBootstrap(
 		return
 	}
 
-	typ := "kind"
+	typ := bootstrapTypeKind
 	if !bs.Type.IsNull() && !bs.Type.IsUnknown() {
 		typ = bs.Type.ValueString()
 	}
 	switch typ {
-	case "kind":
+	case bootstrapTypeKind:
 		return
-	case "kairos":
+	case bootstrapTypeCoreOS, bootstrapTypeKairos:
 	default:
 		diags.AddError(
 			summary,
 			fmt.Sprintf(
-				"management.bootstrap.type %q is not supported. Supported: kind, kairos.",
+				"management.bootstrap.type %q is not supported. Supported: kind, coreos, kairos.",
 				typ,
 			),
 		)
@@ -2462,7 +2519,11 @@ func validateManagementBootstrap(
 		}
 	}
 
-	validateKairosBootstrap(ctx, data, bs, diags)
+	if typ == bootstrapTypeCoreOS {
+		validateCoreOSBootstrap(ctx, data, bs, manual, diags)
+	} else {
+		validateKairosBootstrap(ctx, data, bs, diags)
+	}
 	ad, d := extractBootstrapAddons(ctx, bs)
 	diags.Append(d...)
 	validateAddonsModel(ctx, "management.bootstrap.addons", ad, diags)
@@ -2508,31 +2569,7 @@ func validateKairosBootstrap(
 		(s.Port.ValueInt64() < 1 || s.Port.ValueInt64() > 65535) {
 		diags.AddError(summary, "management.bootstrap.kairos.ssh.port must be between 1 and 65535.")
 	}
-	if !k.Workloads.IsNull() && !k.Workloads.IsUnknown() {
-		var workloads []workloadSelectorModel
-		diags.Append(k.Workloads.ElementsAs(ctx, &workloads, false)...)
-		for i, w := range workloads {
-			if w.Selector.IsUnknown() {
-				continue
-			}
-			sel := strings.TrimSpace(w.Selector.ValueString())
-			_, err := labels.Parse(sel)
-			if sel == "" {
-				err = errors.New("empty: it would match every workload in the namespace")
-			}
-			if err != nil {
-				diags.AddError(
-					summary,
-					fmt.Sprintf(
-						"management.bootstrap.kairos.workloads[%d].selector %q is not a usable label selector: %v",
-						i,
-						w.Selector.ValueString(),
-						err,
-					),
-				)
-			}
-		}
-	}
+	validateWorkloadSelectors(ctx, "management.bootstrap.kairos.workloads", k.Workloads, diags)
 }
 
 // validateAddonsModel checks an addons block: unique releases, parseable

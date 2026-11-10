@@ -88,6 +88,7 @@ func refValue(ctx context.Context, data *clusterResourceModel) (types.Object, di
 		}
 		secrets, d := providerSecretsFromDynamic(ctx, data.ProviderSecrets)
 		diags.Append(d...)
+		secrets = rootSecrets(secrets)
 		if len(secrets) == 0 {
 			return null, diags
 		}

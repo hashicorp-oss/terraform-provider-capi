@@ -15,27 +15,41 @@ import (
 	"github.com/tinkerbell-community/terraform-provider-capi/internal/capi"
 	"github.com/tinkerbell-community/terraform-provider-capi/internal/capi/addons"
 	"github.com/tinkerbell-community/terraform-provider-capi/internal/capi/bmc"
+	"github.com/tinkerbell-community/terraform-provider-capi/internal/capi/coreos"
 	"github.com/tinkerbell-community/terraform-provider-capi/internal/capi/kairos"
 )
 
 // managerFor returns the resource's default manager (kind bootstrap clusters),
-// or one wired with the Kairos bootstrapper when management.bootstrap.type is
-// "kairos".
+// or one wired with the live-node bootstrapper management.bootstrap.type
+// names: "coreos" or "kairos".
 func (r *clusterResource) managerFor(
 	ctx context.Context,
 	data *clusterResourceModel,
 ) (*capi.Manager, diag.Diagnostics) {
-	if bootstrapType(ctx, data) != "kairos" {
+	logger := log.New(os.Stderr, "[capi-tf] ", log.LstdFlags)
+	var bootstrapper capi.Bootstrapper
+	var diags diag.Diagnostics
+	switch bootstrapType(ctx, data) {
+	case bootstrapTypeKairos:
+		cfg, d := buildKairosBootstrapConfig(ctx, data)
+		diags.Append(d...)
+		if diags.HasError() || cfg == nil {
+			return r.manager, diags
+		}
+		bootstrapper = kairos.New(*cfg, kairos.WithLogger(logger))
+	case bootstrapTypeCoreOS:
+		cfg, d := buildCoreOSBootstrapConfig(ctx, data)
+		diags.Append(d...)
+		if diags.HasError() || cfg == nil {
+			return r.manager, diags
+		}
+		bootstrapper = coreos.New(*cfg, coreos.WithLogger(logger))
+	default:
 		return r.manager, nil
 	}
-	cfg, diags := buildKairosBootstrapConfig(ctx, data)
-	if diags.HasError() || cfg == nil {
-		return r.manager, diags
-	}
-	logger := log.New(os.Stderr, "[capi-tf] ", log.LstdFlags)
 	return capi.NewManager(
 		capi.WithLogger(logger),
-		capi.WithBootstrapper(kairos.New(*cfg, kairos.WithLogger(logger))),
+		capi.WithBootstrapper(bootstrapper),
 		capi.WithAddonInstaller(addons.NewInstaller(logger)),
 	), diags
 }

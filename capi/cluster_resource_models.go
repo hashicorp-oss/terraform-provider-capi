@@ -138,6 +138,7 @@ type managementBootstrapModel struct {
 	OnFailure types.String `tfsdk:"on_failure"`
 	Boot      types.Object `tfsdk:"boot"`   // bootModel
 	Kairos    types.Object `tfsdk:"kairos"` // kairosModel
+	CoreOS    types.Object `tfsdk:"coreos"` // coreosModel
 	Addons    types.Object `tfsdk:"addons"` // bootstrapAddonsModel
 }
 
@@ -155,6 +156,38 @@ type kairosModel struct {
 	Address   types.String `tfsdk:"address"`
 	SSH       types.Object `tfsdk:"ssh"`       // kairosSSHModel
 	Workloads types.List   `tfsdk:"workloads"` // []workloadSelectorModel
+}
+
+// coreosModel configures the disposable Fedora CoreOS live node (type =
+// "coreos").
+type coreosModel struct {
+	ISO        types.Object `tfsdk:"iso"` // coreosISOModel
+	Address    types.String `tfsdk:"address"`
+	K3s        types.Object `tfsdk:"k3s"` // coreosK3sModel
+	Ignition   types.String `tfsdk:"ignition"`
+	KernelArgs types.List   `tfsdk:"kernel_args"`
+	Serve      types.Object `tfsdk:"serve"`     // coreosServeModel
+	Workloads  types.List   `tfsdk:"workloads"` // []workloadSelectorModel
+}
+
+// coreosISOModel is the stock Fedora CoreOS live ISO.
+type coreosISOModel struct {
+	URL    types.String `tfsdk:"url"`
+	SHA256 types.String `tfsdk:"sha256"`
+	Output types.String `tfsdk:"output"`
+}
+
+// coreosK3sModel is the k3s server the live node runs.
+type coreosK3sModel struct {
+	URL    types.String `tfsdk:"url"`
+	SHA256 types.String `tfsdk:"sha256"`
+	Args   types.List   `tfsdk:"args"`
+}
+
+// coreosServeModel is how a BMC fetches the customized ISO.
+type coreosServeModel struct {
+	Listen types.String `tfsdk:"listen"`
+	URL    types.String `tfsdk:"url"`
 }
 
 // workloadSelectorModel names the workloads of one release a bootstrap node
@@ -388,6 +421,7 @@ func managementBootstrapAttrTypes() map[string]attr.Type {
 		"on_failure": types.StringType,
 		"boot":       types.ObjectType{AttrTypes: bootAttrTypes()},
 		"kairos":     types.ObjectType{AttrTypes: kairosAttrTypes()},
+		"coreos":     types.ObjectType{AttrTypes: coreosAttrTypes()},
 		"addons":     types.ObjectType{AttrTypes: bootstrapAddonsAttrTypes()},
 	}
 }
@@ -409,6 +443,43 @@ func kairosAttrTypes() map[string]attr.Type {
 		"workloads": types.ListType{
 			ElemType: types.ObjectType{AttrTypes: workloadSelectorAttrTypes()},
 		},
+	}
+}
+
+func coreosAttrTypes() map[string]attr.Type {
+	return map[string]attr.Type{
+		"iso":         types.ObjectType{AttrTypes: coreosISOAttrTypes()},
+		"address":     types.StringType,
+		"k3s":         types.ObjectType{AttrTypes: coreosK3sAttrTypes()},
+		"ignition":    types.StringType,
+		"kernel_args": types.ListType{ElemType: types.StringType},
+		"serve":       types.ObjectType{AttrTypes: coreosServeAttrTypes()},
+		"workloads": types.ListType{
+			ElemType: types.ObjectType{AttrTypes: workloadSelectorAttrTypes()},
+		},
+	}
+}
+
+func coreosISOAttrTypes() map[string]attr.Type {
+	return map[string]attr.Type{
+		"url":    types.StringType,
+		"sha256": types.StringType,
+		"output": types.StringType,
+	}
+}
+
+func coreosK3sAttrTypes() map[string]attr.Type {
+	return map[string]attr.Type{
+		"url":    types.StringType,
+		"sha256": types.StringType,
+		"args":   types.ListType{ElemType: types.StringType},
+	}
+}
+
+func coreosServeAttrTypes() map[string]attr.Type {
+	return map[string]attr.Type{
+		"listen": types.StringType,
+		"url":    types.StringType,
 	}
 }
 
@@ -664,6 +735,46 @@ func extractKairosSSH(ctx context.Context, k *kairosModel) (*kairosSSHModel, dia
 	var s kairosSSHModel
 	diags := k.SSH.As(ctx, &s, basetypes.ObjectAsOptions{})
 	return &s, diags
+}
+
+func extractCoreOS(
+	ctx context.Context,
+	bs *managementBootstrapModel,
+) (*coreosModel, diag.Diagnostics) {
+	if bs == nil || bs.CoreOS.IsNull() || bs.CoreOS.IsUnknown() {
+		return nil, nil
+	}
+	var c coreosModel
+	diags := bs.CoreOS.As(ctx, &c, basetypes.ObjectAsOptions{})
+	return &c, diags
+}
+
+// extractCoreOSParts reads the nested iso, k3s and serve objects; each is
+// nil when unset.
+func extractCoreOSParts(
+	ctx context.Context,
+	c *coreosModel,
+) (*coreosISOModel, *coreosK3sModel, *coreosServeModel, diag.Diagnostics) {
+	var diags diag.Diagnostics
+	if c == nil {
+		return nil, nil, nil, diags
+	}
+	var iso *coreosISOModel
+	if !c.ISO.IsNull() && !c.ISO.IsUnknown() {
+		iso = &coreosISOModel{}
+		diags.Append(c.ISO.As(ctx, iso, basetypes.ObjectAsOptions{})...)
+	}
+	var k3s *coreosK3sModel
+	if !c.K3s.IsNull() && !c.K3s.IsUnknown() {
+		k3s = &coreosK3sModel{}
+		diags.Append(c.K3s.As(ctx, k3s, basetypes.ObjectAsOptions{})...)
+	}
+	var serve *coreosServeModel
+	if !c.Serve.IsNull() && !c.Serve.IsUnknown() {
+		serve = &coreosServeModel{}
+		diags.Append(c.Serve.As(ctx, serve, basetypes.ObjectAsOptions{})...)
+	}
+	return iso, k3s, serve, diags
 }
 
 func extractBootstrapAddons(
@@ -1289,7 +1400,7 @@ func setStatusWithFallback(
 // the bootstrap cluster left in place.
 // setPartialStatus records a failed create's phase and error, with what the
 // run learnt about reaching the cluster. bootstrapDeleted clears the
-// bootstrap name once it is gone: a Kairos node is a cluster member then and
+// bootstrap name once it is gone: a live node is a cluster member then and
 // must not be powered off as a bootstrap again.
 func setPartialStatus(
 	ctx context.Context,
@@ -1468,29 +1579,42 @@ func buildCreateOptions(
 		diags.Append(d...)
 		opts.BootstrapAddons, d = addonSetFromModel(ctx, ad)
 		diags.Append(d...)
-		// What a Kairos node starts itself, stopped where the addons are
+		// What a live node starts itself, stopped where the addons are
 		// uninstalled.
-		if bs != nil && bs.Type.ValueString() == "kairos" {
-			k, d := extractKairos(ctx, bs)
-			diags.Append(d...)
-			opts.BootstrapWorkloads, d = kairosWorkloads(ctx, k)
-			diags.Append(d...)
+		if bs != nil {
+			switch bs.Type.ValueString() {
+			case bootstrapTypeKairos:
+				k, d := extractKairos(ctx, bs)
+				diags.Append(d...)
+				if k != nil {
+					opts.BootstrapWorkloads, d = workloadSelectors(ctx, k.Workloads)
+					diags.Append(d...)
+				}
+			case bootstrapTypeCoreOS:
+				c, d := extractCoreOS(ctx, bs)
+				diags.Append(d...)
+				if c != nil {
+					opts.BootstrapWorkloads, d = workloadSelectors(ctx, c.Workloads)
+					diags.Append(d...)
+				}
+			}
 		}
 	}
 
 	return opts, diags
 }
 
-// kairosWorkloads is management.bootstrap.kairos.workloads for the engine.
-func kairosWorkloads(
+// workloadSelectors is management.bootstrap.kairos.workloads or
+// management.bootstrap.coreos.workloads for the engine.
+func workloadSelectors(
 	ctx context.Context,
-	k *kairosModel,
+	list types.List,
 ) ([]capi.WorkloadSelector, diag.Diagnostics) {
-	if k == nil || k.Workloads.IsNull() || k.Workloads.IsUnknown() {
+	if list.IsNull() || list.IsUnknown() {
 		return nil, nil
 	}
 	var entries []workloadSelectorModel
-	diags := k.Workloads.ElementsAs(ctx, &entries, false)
+	diags := list.ElementsAs(ctx, &entries, false)
 	out := make([]capi.WorkloadSelector, 0, len(entries))
 	for _, e := range entries {
 		out = append(out, capi.WorkloadSelector{
@@ -1499,6 +1623,19 @@ func kairosWorkloads(
 		})
 	}
 	return out, diags
+}
+
+// Bootstrap types (management.bootstrap.type).
+const (
+	bootstrapTypeKind   = "kind"
+	bootstrapTypeKairos = "kairos"
+	bootstrapTypeCoreOS = "coreos"
+)
+
+// liveNode reports a bootstrap type that boots a disposable live node on an
+// inventory machine (kairos, coreos) rather than a kind cluster.
+func liveNode(bootstrapType string) bool {
+	return bootstrapType == bootstrapTypeKairos || bootstrapType == bootstrapTypeCoreOS
 }
 
 // bootstrapType is management.bootstrap.type ("kind" when the block sets
@@ -1516,11 +1653,11 @@ func bootstrapType(ctx context.Context, data *clusterResourceModel) string {
 }
 
 // bootstrapMachineHostname is management.bootstrap.machine when the bootstrap
-// cluster runs on an inventory machine (type "kairos"), else "".
+// cluster runs on an inventory machine (type "kairos" or "coreos"), else "".
 func bootstrapMachineHostname(ctx context.Context, data *clusterResourceModel) string {
 	mgmt, _ := extractManagement(ctx, data)
 	bs, _ := extractManagementBootstrap(ctx, mgmt)
-	if bs == nil || bs.Type.ValueString() != "kairos" {
+	if bs == nil || !liveNode(bs.Type.ValueString()) {
 		return ""
 	}
 	if bs.Machine.IsNull() || bs.Machine.IsUnknown() {
