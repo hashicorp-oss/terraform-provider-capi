@@ -271,7 +271,7 @@ locals {
       envs = merge(local.tinkerbell_deployment.envs, {
         globals = merge(local.tinkerbell_deployment.envs.globals, {
           publicIpv4 = var.tinkerbell_ip
-          bindAddr   = "0.0.0.0"
+          bindAddress = "0.0.0.0" # TINKERBELL_BIND_ADDRESS_V4; the old bindAddr is ignored
         })
       })
     })
