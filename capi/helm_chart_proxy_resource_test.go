@@ -9,7 +9,15 @@ import (
 	"testing"
 	"time"
 
+	"github.com/hashicorp/terraform-plugin-framework/diag"
 	"github.com/hashicorp/terraform-plugin-framework/resource"
+	"github.com/hashicorp/terraform-plugin-framework/resource/schema"
+	"github.com/hashicorp/terraform-plugin-framework/tfsdk"
+	"github.com/hashicorp/terraform-plugin-framework/types"
+	"github.com/hashicorp/terraform-plugin-framework/types/basetypes"
+	"github.com/tinkerbell-community/terraform-provider-capi/internal/capi"
+	apiextv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 )
 
@@ -383,3 +391,209 @@ spec:
   replicas: 2
 ---
 `
+
+func helmChartProxySchema(t *testing.T) schema.Schema {
+	t.Helper()
+	resp := resource.SchemaResponse{}
+	NewHelmChartProxyResource().Schema(context.Background(), resource.SchemaRequest{}, &resp)
+	if resp.Diagnostics.HasError() {
+		t.Fatal(resp.Diagnostics)
+	}
+	return resp.Schema
+}
+
+// testCRD is a provider CRD with one served, stored version.
+func testCRD(
+	name, group, kind, plural, provider, version string,
+) apiextv1.CustomResourceDefinition {
+	return apiextv1.CustomResourceDefinition{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:   name,
+			Labels: map[string]string{"cluster.x-k8s.io/provider": provider},
+		},
+		Spec: apiextv1.CustomResourceDefinitionSpec{
+			Group: group,
+			Names: apiextv1.CustomResourceDefinitionNames{Kind: kind, Plural: plural},
+			Scope: apiextv1.NamespaceScoped,
+			Versions: []apiextv1.CustomResourceDefinitionVersion{
+				{Name: version, Served: true, Storage: true},
+			},
+		},
+	}
+}
+
+// caaphCatalog is a catalog of the core Cluster and the CAAPH kinds.
+func caaphCatalog() *capi.KindCatalog {
+	const addons = "addons.cluster.x-k8s.io"
+	return capi.NewKindCatalog([]apiextv1.CustomResourceDefinition{
+		testCRD(
+			"clusters.cluster.x-k8s.io",
+			"cluster.x-k8s.io",
+			"Cluster",
+			"clusters",
+			"cluster-api",
+			"v1beta2",
+		),
+		testCRD(
+			"helmchartproxies."+addons,
+			addons,
+			"HelmChartProxy",
+			"helmchartproxies",
+			"addon-helm",
+			"v1alpha1",
+		),
+		testCRD(
+			"helmreleaseproxies."+addons,
+			addons,
+			"HelmReleaseProxy",
+			"helmreleaseproxies",
+			"addon-helm",
+			"v1alpha1",
+		),
+	})
+}
+
+// stubHelmChartProxyClient serves the resource's connection from client.
+func stubHelmChartProxyClient(t *testing.T, client *capi.ObjectClient) {
+	t.Helper()
+	prev := helmChartProxyClient
+	helmChartProxyClient = func(context.Context, types.Object) (*capi.ObjectClient, func(), diag.Diagnostics) {
+		return client, func() {}, nil
+	}
+	t.Cleanup(func() { helmChartProxyClient = prev })
+}
+
+// A refresh finds the canonical options.timeout ("10m0s"): the state keeps
+// the configured spelling ("10m") when it is the same duration, and reports
+// a different one as drift.
+func TestHelmChartProxyResource_ReadKeepsTheConfiguredDurationSpelling(t *testing.T) {
+	ctx := context.Background()
+	proxyGVK := gvkFor("addons.cluster.x-k8s.io/v1alpha1", "HelmChartProxy")
+	releaseGVK := gvkFor("addons.cluster.x-k8s.io/v1alpha1", "HelmReleaseProxy")
+	client, _ := fakeObjectClient(t, proxyGVK, releaseGVK)
+	client = client.WithKindResolver(&countingResolver{catalog: caaphCatalog()})
+	stubHelmChartProxyClient(t, client)
+	live := renderHelmChartProxy(helmChartProxyInputs{
+		Name:            "cilium",
+		Namespace:       "capi",
+		APIVersion:      "addons.cluster.x-k8s.io/v1alpha1",
+		ClusterSelector: map[string]string{clusterNameLabel: "prod"},
+		ChartName:       "cilium",
+		RepoURL:         "oci://quay.io/cilium/charts",
+		Version:         "1.18.2",
+		Strategy:        "Continuous",
+		Options:         helmOptions{Timeout: dur(10 * time.Minute)},
+	})
+	if _, err := client.Apply(ctx, live, false); err != nil {
+		t.Fatal(err)
+	}
+	s := helmChartProxySchema(t)
+	options := func(timeout string) types.Object {
+		return mustObject(t, ctx, helmOptionsAttrTypes(), helmOptionsModel{
+			Timeout:   durationValueOf(timeout),
+			Install:   types.ObjectNull(helmInstallOptionsAttrTypes()),
+			Upgrade:   types.ObjectNull(helmUpgradeOptionsAttrTypes()),
+			Uninstall: types.ObjectNull(helmUninstallOptionsAttrTypes()),
+		})
+	}
+	prior := helmChartProxyResourceModel{
+		ID:              types.StringValue("capi/cilium"),
+		Name:            types.StringValue("cilium"),
+		Namespace:       types.StringValue("capi"),
+		Cluster:         clusterRefValue(t, "prod", "capi", nullConnection()),
+		ClusterSelector: types.MapNull(types.StringType),
+		Chart: mustObject(t, ctx, helmChartAttrTypes(), helmChartModel{
+			Name:       types.StringValue("cilium"),
+			Repository: types.StringValue("oci://quay.io/cilium/charts"),
+			Version:    types.StringValue("1.18.2"),
+		}),
+		Release:       types.ObjectNull(helmChartReleaseAttrTypes()),
+		Strategy:      types.StringValue("Continuous"),
+		Options:       options("10m"),
+		Credentials:   types.ObjectNull(helmCredentialsAttrTypes()),
+		TLS:           types.ObjectNull(helmTLSAttrTypes()),
+		Wait:          types.ObjectNull(objectWaitAttrTypes()),
+		ForceDelete:   types.BoolValue(false),
+		Manifest:      types.StringValue("x"),
+		Status:        types.ObjectNull(helmChartProxyStatusAttrTypes()),
+		Conditions:    types.ListNull(types.ObjectType{AttrTypes: conditionAttrTypes()}),
+		LastOperation: lastOperationNull(),
+		Timeouts:      timeoutsNullValue(),
+	}
+	timeoutOf := func(st tfsdk.State) string {
+		t.Helper()
+		var got helmChartProxyResourceModel
+		if d := st.Get(ctx, &got); d.HasError() {
+			t.Fatal(d)
+		}
+		var o helmOptionsModel
+		if d := got.Options.As(ctx, &o, basetypes.ObjectAsOptions{}); d.HasError() {
+			t.Fatal(d)
+		}
+		return o.Timeout.ValueString()
+	}
+
+	// What the read itself finds is the canonical spelling...
+	canonical := prior
+	if d := (&helmChartProxyResource{}).setFromLive(
+		ctx,
+		&canonical,
+		readLiveHelmChartProxy(live),
+	); d.HasError() {
+		t.Fatal(d)
+	}
+	if got := timeoutOf(tfsdk.State{Schema: s, Raw: modelRaw(t, s, &canonical)}); got != "10m0s" {
+		t.Fatalf("live options.timeout = %q, want the canonical 10m0s", got)
+	}
+
+	// ...and the framework keeps the configured one, being the same duration.
+	state := readThroughServer(t, "capi_helm_chart_proxy", s, modelRaw(t, s, &prior))
+	if got := timeoutOf(state); got != "10m" {
+		t.Errorf("options.timeout = %q after a refresh, want the configured 10m", got)
+	}
+
+	// A different duration is drift, reported as the object has it.
+	drifted := prior
+	drifted.Options = options("5m")
+	state = readThroughServer(t, "capi_helm_chart_proxy", s, modelRaw(t, s, &drifted))
+	if got := timeoutOf(state); got != "10m0s" {
+		t.Errorf("options.timeout = %q after a refresh, want the live 10m0s", got)
+	}
+}
+
+// Deleting a proxy whose releases are orphaned resolves the catalog once:
+// the Cluster lookup uses the catalog the kinds came from.
+func TestHelmChartProxyResource_OrphanedReleasesReuseTheCatalog(t *testing.T) {
+	ctx := context.Background()
+	proxyGVK := gvkFor("addons.cluster.x-k8s.io/v1alpha1", "HelmChartProxy")
+	releaseGVK := gvkFor("addons.cluster.x-k8s.io/v1alpha1", "HelmReleaseProxy")
+	clusterGVK := gvkFor("cluster.x-k8s.io/v1beta2", "Cluster")
+	client, _ := fakeObjectClient(t, proxyGVK, releaseGVK, clusterGVK)
+	resolver := &countingResolver{catalog: caaphCatalog()}
+	client = client.WithKindResolver(resolver)
+	release := newObject(releaseGVK, "capi", "cilium-gone", map[string]string{
+		helmChartProxyLabel: "cilium",
+	}, nil)
+	release.Object["spec"] = map[string]any{"clusterRef": map[string]any{"name": "gone"}}
+	if _, err := client.Apply(ctx, release, false); err != nil {
+		t.Fatal(err)
+	}
+	r := &helmChartProxyResource{}
+	kinds, err := r.kinds(ctx, client)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if kinds.proxy != proxyGVK || kinds.release != releaseGVK {
+		t.Errorf("kinds = %+v", kinds)
+	}
+	orphans, err := r.orphanedReleases(ctx, client, kinds, "capi", "cilium")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(orphans) != 1 || orphans[0].GetName() != "cilium-gone" {
+		t.Errorf("orphans = %v, want cilium-gone", orphanNames(orphans))
+	}
+	if resolver.calls != 1 {
+		t.Errorf("the CRDs were listed %d times, want once per operation", resolver.calls)
+	}
+}

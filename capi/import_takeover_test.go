@@ -133,7 +133,13 @@ func TestAdoptNodeGroup_TopologyEntry(t *testing.T) {
 		Variables:   map[string]any{"workerStrategicPatches": []any{}},
 	}
 
-	if err := adoptNodeGroup(context.Background(), client.WithTakeOver(nil), in, nil); err != nil {
+	if err := adoptNodeGroup(
+		context.Background(),
+		client.WithTakeOver(nil),
+		nil,
+		in,
+		nil,
+	); err != nil {
 		t.Fatal(err)
 	}
 	var applies []k8stesting.PatchActionImpl

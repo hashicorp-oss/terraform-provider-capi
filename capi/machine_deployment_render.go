@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/tinkerbell-community/terraform-provider-capi/internal/capi"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	k8sschema "k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/version"
@@ -414,6 +415,10 @@ type clusterFacts struct {
 	Version        string
 	Classes        []string
 	FailureDomains []string
+	// Catalog is the kind catalog CoreVersion came from, kept for what the
+	// same operation resolves next (templates, retired revisions): listing
+	// the CRDs again costs megabytes per call.
+	Catalog *capi.KindCatalog
 }
 
 // readClusterFacts extracts them from a Cluster object and its ClusterClass

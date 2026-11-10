@@ -5,12 +5,25 @@ package capi
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/hashicorp/terraform-plugin-framework/attr"
+	"github.com/hashicorp/terraform-plugin-framework/diag"
+	"github.com/hashicorp/terraform-plugin-framework/providerserver"
 	"github.com/hashicorp/terraform-plugin-framework/resource"
+	"github.com/hashicorp/terraform-plugin-framework/types"
+	"github.com/hashicorp/terraform-plugin-go/tfprotov6"
+	"github.com/hashicorp/terraform-plugin-go/tftypes"
+	"github.com/tinkerbell-community/terraform-provider-capi/internal/capi"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime"
+	k8sschema "k8s.io/apimachinery/pkg/runtime/schema"
+	k8stesting "k8s.io/client-go/testing"
 )
 
 func i64(v int64) *int64 { return &v }
@@ -660,5 +673,213 @@ func TestReadMachineFailures(t *testing.T) {
 	}
 	if describeMachineFailures(nil) != "" {
 		t.Error("nothing to describe")
+	}
+}
+
+// directNodeGroupModel is a direct-mode node group on cluster capi/prod, as
+// planned for a create, waiting for no condition.
+func directNodeGroupModel(t *testing.T) machineDeploymentResourceModel {
+	t.Helper()
+	ctx := context.Background()
+	spec := func(provider string, m map[string]any) types.Object {
+		t.Helper()
+		v, d := dynamicFromMap(m)
+		if d.HasError() {
+			t.Fatal(d)
+		}
+		return mustObject(t, ctx, nodeGroupSpecAttrTypes(), nodeGroupSpecModel{
+			Provider: types.StringValue(provider),
+			Spec:     v,
+		})
+	}
+	return machineDeploymentResourceModel{
+		ID:          types.StringNull(),
+		Cluster:     clusterRefValue(t, "prod", "capi", nullConnection()),
+		Namespace:   types.StringValue("capi"),
+		Name:        types.StringValue("workers"),
+		Replicas:    types.Int64Value(1),
+		Autoscaling: types.ObjectNull(autoscalingAttrTypes()),
+		Version:     types.StringValue("v1.34.0"),
+		Infrastructure: spec(
+			"tinkerbell",
+			map[string]any{"bootOptions": map[string]any{"bootMode": "netboot"}},
+		),
+		Bootstrap:     spec("talos", map[string]any{"talosVersion": "v1.13"}),
+		Class:         types.ObjectNull(nodeGroupClassAttrTypes()),
+		FailureDomain: types.StringNull(),
+		Labels:        types.MapNull(types.StringType),
+		Annotations:   types.MapNull(types.StringType),
+		Rollout:       types.ObjectNull(rolloutAttrTypes()),
+		Deletion:      types.ObjectNull(nodeDeletionAttrTypes()),
+		Wait: mustObject(t, ctx, objectWaitAttrTypes(), objectWaitModel{
+			Conditions: types.ListValueMust(types.StringType, []attr.Value{}),
+		}),
+		ScaleToZero:   types.BoolValue(false),
+		ObjectName:    types.StringNull(),
+		Manifest:      types.StringNull(),
+		Status:        types.ObjectNull(nodeGroupStatusAttrTypes()),
+		Conditions:    types.ListNull(types.ObjectType{AttrTypes: conditionAttrTypes()}),
+		LastOperation: lastOperationNull(),
+		Timeouts:      timeoutsNullValue(),
+	}
+}
+
+// stubNodeGroupClients serves the resource's connections from client.
+func stubNodeGroupClients(t *testing.T, client *capi.ObjectClient) {
+	t.Helper()
+	prevClient, prevImport := nodeGroupClient, nodeGroupImportClient
+	nodeGroupClient = func(context.Context, types.Object) (*capi.ObjectClient, func(), diag.Diagnostics) {
+		return client, func() {}, nil
+	}
+	nodeGroupImportClient = func(context.Context, connectionModel, string) (*capi.ObjectClient, func(), diag.Diagnostics) {
+		return client, func() {}, nil
+	}
+	t.Cleanup(func() { nodeGroupClient, nodeGroupImportClient = prevClient, prevImport })
+}
+
+// A direct-mode create lists the CRDs once (the cluster's facts, then the
+// group's templates from the same catalog), and so does the delete that
+// retires the templates.
+func TestMachineDeploymentResource_DirectModeResolvesTheCatalogOnce(t *testing.T) {
+	ctx := context.Background()
+	catalog := fixtureCatalog(t, "core.yaml", "capt.yaml", "cabpt.yaml")
+	infraGVK, err := catalog.Resolve(
+		capi.ProviderKey{Type: capi.ProviderTypeInfrastructure, Name: "tinkerbell"},
+		"MachineTemplate",
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	bootGVK, err := catalog.Resolve(
+		capi.ProviderKey{Type: capi.ProviderTypeBootstrap, Name: "talos"},
+		"ConfigTemplate",
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	clusterGVK := gvkFor("cluster.x-k8s.io/v1beta2", "Cluster")
+	mdGVK := gvkFor("cluster.x-k8s.io/v1beta2", "MachineDeployment")
+	client, _ := fakeObjectClient(t, clusterGVK, mdGVK, infraGVK, bootGVK)
+	resolver := &countingResolver{catalog: catalog}
+	client = client.WithKindResolver(resolver)
+	stubNodeGroupClients(t, client)
+	if _, err := client.Apply(ctx, clusterObject("v1beta2", nil, nil), false); err != nil {
+		t.Fatal(err)
+	}
+
+	data := directNodeGroupModel(t)
+	private := fakePrivate{}
+	var diags diag.Diagnostics
+	r := &machineDeploymentResource{}
+	r.apply(ctx, &data, private, nil, &diags)
+	if diags.HasError() {
+		t.Fatal(diags)
+	}
+	if resolver.calls != 1 {
+		t.Errorf("a create listed the CRDs %d times, want once", resolver.calls)
+	}
+	for _, gvk := range []k8sschema.GroupVersionKind{infraGVK, bootGVK, mdGVK} {
+		list, err := client.List(ctx, gvk, "capi", "")
+		if err != nil || len(list) != 1 {
+			t.Errorf("%s: %d objects, %v; want the group's one", gvk.Kind, len(list), err)
+		}
+	}
+
+	// The delete retires the recorded templates through the facts' catalog.
+	s := nodeGroupSchema(t)
+	typ := s.Type().TerraformType(ctx)
+	prior, err := tfprotov6.NewDynamicValue(typ, modelRaw(t, s, &data))
+	if err != nil {
+		t.Fatal(err)
+	}
+	null, err := tfprotov6.NewDynamicValue(typ, tftypes.NewValue(typ, nil))
+	if err != nil {
+		t.Fatal(err)
+	}
+	privateBytes, err := json.Marshal(map[string][]byte(private))
+	if err != nil {
+		t.Fatal(err)
+	}
+	server, err := providerserver.NewProtocol6WithError(New("test")())()
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp, err := server.ApplyResourceChange(ctx, &tfprotov6.ApplyResourceChangeRequest{
+		TypeName:       "capi_machine_deployment",
+		PriorState:     &prior,
+		PlannedState:   &null,
+		Config:         &null,
+		PlannedPrivate: privateBytes,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, d := range resp.Diagnostics {
+		if d.Severity == tfprotov6.DiagnosticSeverityError {
+			t.Fatalf("delete: %s: %s", d.Summary, d.Detail)
+		}
+	}
+	if resolver.calls != 2 {
+		t.Errorf("the delete listed the CRDs %d times, want once", resolver.calls-1)
+	}
+	for _, gvk := range []k8sschema.GroupVersionKind{infraGVK, bootGVK, mdGVK} {
+		if list, _ := client.List(ctx, gvk, "capi", ""); len(list) != 0 {
+			t.Errorf("%s: %d objects left after the delete", gvk.Kind, len(list))
+		}
+	}
+}
+
+// Importing a topology entry whose realised MachineDeployment cannot be
+// listed fails naming the error, instead of recording a state read from
+// nothing.
+func TestMachineDeploymentResource_ImportReportsTheListError(t *testing.T) {
+	ctx := context.Background()
+	t.Setenv("KUBE_CONFIG_PATH", importKubeconfig)
+	clusterGVK := gvkFor("cluster.x-k8s.io/v1beta2", "Cluster")
+	mdGVK := gvkFor("cluster.x-k8s.io/v1beta2", "MachineDeployment")
+	client, fake := fakeObjectClient(t, clusterGVK, mdGVK)
+	client = client.WithKindResolver(&countingResolver{catalog: fixtureCatalog(t, "core.yaml")})
+	stubNodeGroupClients(t, client)
+	topo := clusterObject("v1beta2", map[string]any{
+		"classRef": map[string]any{"name": "main"},
+		"version":  "v1.34.1",
+		"workers": map[string]any{"machineDeployments": []any{
+			map[string]any{"name": "workers", "class": "worker", "replicas": int64(1)},
+		}},
+	}, nil)
+	if _, err := client.Apply(ctx, topo, false); err != nil {
+		t.Fatal(err)
+	}
+	fake.PrependReactor(
+		"list",
+		"machinedeployments",
+		func(k8stesting.Action) (bool, runtime.Object, error) {
+			return true, nil, apierrors.NewForbidden(
+				k8sschema.GroupResource{Group: "cluster.x-k8s.io", Resource: "machinedeployments"},
+				"",
+				errors.New("no list permission"),
+			)
+		},
+	)
+	server, err := providerserver.NewProtocol6WithError(New("test")())()
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp, err := server.ImportResourceState(ctx, &tfprotov6.ImportResourceStateRequest{
+		TypeName: "capi_machine_deployment",
+		ID:       "capi/prod/workers",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var errs []string
+	for _, d := range resp.Diagnostics {
+		if d.Severity == tfprotov6.DiagnosticSeverityError {
+			errs = append(errs, d.Summary+": "+d.Detail)
+		}
+	}
+	if len(errs) != 1 || !strings.Contains(errs[0], "Reading machine deployment") ||
+		!strings.Contains(errs[0], "no list permission") {
+		t.Fatalf("diagnostics = %v, want the list error", errs)
 	}
 }

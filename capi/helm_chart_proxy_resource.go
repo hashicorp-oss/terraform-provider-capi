@@ -65,6 +65,10 @@ type helmChartProxyResource struct {
 	pd *providerData
 }
 
+// The connection capi_helm_chart_proxy opens, as a variable so tests can
+// serve it from a fake cluster.
+var helmChartProxyClient = objectClientFor
+
 // helmChartProxyResourceModel is the capi_helm_chart_proxy model.
 type helmChartProxyResourceModel struct {
 	ID              types.String   `tfsdk:"id"`
@@ -107,18 +111,18 @@ type helmChartReleaseModel struct {
 
 // helmOptionsModel is the options block.
 type helmOptionsModel struct {
-	Wait                     types.Bool   `tfsdk:"wait"`
-	WaitForJobs              types.Bool   `tfsdk:"wait_for_jobs"`
-	Timeout                  types.String `tfsdk:"timeout"`
-	SkipCRDs                 types.Bool   `tfsdk:"skip_crds"`
-	Atomic                   types.Bool   `tfsdk:"atomic"`
-	DisableHooks             types.Bool   `tfsdk:"disable_hooks"`
-	DependencyUpdate         types.Bool   `tfsdk:"dependency_update"`
-	DisableOpenAPIValidation types.Bool   `tfsdk:"disable_openapi_validation"`
-	TakeOwnership            types.Bool   `tfsdk:"take_ownership"`
-	Install                  types.Object `tfsdk:"install"`
-	Upgrade                  types.Object `tfsdk:"upgrade"`
-	Uninstall                types.Object `tfsdk:"uninstall"`
+	Wait                     types.Bool    `tfsdk:"wait"`
+	WaitForJobs              types.Bool    `tfsdk:"wait_for_jobs"`
+	Timeout                  durationValue `tfsdk:"timeout"`
+	SkipCRDs                 types.Bool    `tfsdk:"skip_crds"`
+	Atomic                   types.Bool    `tfsdk:"atomic"`
+	DisableHooks             types.Bool    `tfsdk:"disable_hooks"`
+	DependencyUpdate         types.Bool    `tfsdk:"dependency_update"`
+	DisableOpenAPIValidation types.Bool    `tfsdk:"disable_openapi_validation"`
+	TakeOwnership            types.Bool    `tfsdk:"take_ownership"`
+	Install                  types.Object  `tfsdk:"install"`
+	Upgrade                  types.Object  `tfsdk:"upgrade"`
+	Uninstall                types.Object  `tfsdk:"uninstall"`
 }
 
 // helmInstallOptionsModel is options.install.
@@ -211,7 +215,7 @@ func helmOptionsAttrTypes() map[string]attr.Type {
 	return map[string]attr.Type{
 		"wait":                       types.BoolType,
 		"wait_for_jobs":              types.BoolType,
-		"timeout":                    types.StringType,
+		"timeout":                    durationType{},
 		"skip_crds":                  types.BoolType,
 		"atomic":                     types.BoolType,
 		"disable_hooks":              types.BoolType,
@@ -364,8 +368,9 @@ func (r *helmChartProxyResource) Schema(
 					),
 					"wait_for_jobs": boolAttr("Wait for jobs to complete too."),
 					"timeout": schema.StringAttribute{
-						MarkdownDescription: "Time to wait for any individual Kubernetes operation, as a Go duration. Helm's default is `5m`.",
+						MarkdownDescription: "Time to wait for any individual Kubernetes operation, as a Go duration (`5m` and `5m0s` are the same value). Helm's default is `5m`.",
 						Optional:            true,
+						CustomType:          durationType{},
 						Validators:          []validator.String{validators.DurationValidator()},
 					},
 					"skip_crds": boolAttr("Install no CRDs."),
@@ -973,7 +978,7 @@ func (r *helmChartProxyResource) inputs(
 		), optBool(
 			o.TakeOwnership,
 		)
-		opts.Timeout = durationOrNil(o.Timeout, "options.timeout", &diags)
+		opts.Timeout = durationOrNil(o.Timeout.StringValue, "options.timeout", &diags)
 		if !o.Install.IsNull() && !o.Install.IsUnknown() {
 			var i helmInstallOptionsModel
 			diags.Append(o.Install.As(ctx, &i, basetypes.ObjectAsOptions{})...)
@@ -1165,9 +1170,11 @@ func (r *helmChartProxyResource) setFromLive(
 			l.TakeOwnership,
 		)
 		if !o.Timeout.IsNull() {
-			o.Timeout = types.StringNull()
+			// The canonical spelling; the framework keeps the configured
+			// one when it is the same duration (durationType).
+			o.Timeout = durationNull()
 			if l.Timeout != nil {
-				o.Timeout = types.StringValue(l.Timeout.String())
+				o.Timeout = durationValueOf(l.Timeout.String())
 			}
 		}
 		if !o.Install.IsNull() {
@@ -1332,24 +1339,35 @@ func (r *helmChartProxyResource) fill(
 
 // --- cluster access ---
 
+// caaphKinds are the CAAPH kinds an operation works with, and the catalog
+// they were resolved from (listed once per operation; what else the
+// operation resolves comes from it).
+type caaphKinds struct {
+	proxy, release k8sschema.GroupVersionKind
+	catalog        *capi.KindCatalog
+}
+
 // kinds resolves the CAAPH kinds from the installed CRDs.
 func (r *helmChartProxyResource) kinds(
 	ctx context.Context,
 	client *capi.ObjectClient,
-) (proxy, release k8sschema.GroupVersionKind, err error) {
+) (caaphKinds, error) {
 	catalog, err := client.Catalog(ctx)
 	if err != nil {
-		return proxy, release, err
+		return caaphKinds{}, err
 	}
-	proxy, err = catalog.ByKind("HelmChartProxy")
+	proxy, err := catalog.ByKind("HelmChartProxy")
 	if err != nil {
-		return proxy, release, fmt.Errorf(
+		return caaphKinds{}, fmt.Errorf(
 			"the helm addon provider is not installed on the management cluster: %w",
 			err,
 		)
 	}
-	release, err = catalog.ByKind("HelmReleaseProxy")
-	return proxy, release, err
+	release, err := catalog.ByKind("HelmReleaseProxy")
+	if err != nil {
+		return caaphKinds{}, err
+	}
+	return caaphKinds{proxy: proxy, release: release, catalog: catalog}, nil
 }
 
 // releases lists the proxy's HelmReleaseProxies.
@@ -1535,7 +1553,7 @@ func (r *helmChartProxyResource) apply(
 	takeOver *capi.TakeOverReport,
 	diags *diag.Diagnostics,
 ) {
-	client, cleanup, d := objectClientFor(ctx, data.Cluster)
+	client, cleanup, d := helmChartProxyClient(ctx, data.Cluster)
 	defer cleanup()
 	diags.Append(d...)
 	if diags.HasError() {
@@ -1545,11 +1563,12 @@ func (r *helmChartProxyResource) apply(
 	if takeOver != nil {
 		client = client.WithTakeOver(takeOver)
 	}
-	proxyGVK, releaseGVK, err := r.kinds(ctx, client)
+	kinds, err := r.kinds(ctx, client)
 	if err != nil {
 		diags.AddError("Resolving HelmChartProxy", err.Error())
 		return
 	}
+	proxyGVK, releaseGVK := kinds.proxy, kinds.release
 	in, d := r.inputs(ctx, data, proxyGVK.GroupVersion().String())
 	diags.Append(d...)
 	if diags.HasError() {
@@ -1610,13 +1629,13 @@ func (r *helmChartProxyResource) Read(
 		resp.Diagnostics.Append(resp.State.Set(ctx, &data)...)
 		return
 	}
-	client, cleanup, d := objectClientFor(ctx, data.Cluster)
+	client, cleanup, d := helmChartProxyClient(ctx, data.Cluster)
 	defer cleanup()
 	resp.Diagnostics.Append(d...)
 	if d.HasError() {
 		return
 	}
-	proxyGVK, releaseGVK, err := r.kinds(ctx, client)
+	kinds, err := r.kinds(ctx, client)
 	if errors.Is(err, capi.ErrKindNotFound) {
 		resp.State.RemoveResource(ctx)
 		return
@@ -1625,6 +1644,7 @@ func (r *helmChartProxyResource) Read(
 		resp.Diagnostics.AddError("Resolving HelmChartProxy", err.Error())
 		return
 	}
+	proxyGVK, releaseGVK := kinds.proxy, kinds.release
 	obj, found, d := readLive(
 		ctx,
 		client,
@@ -1676,7 +1696,7 @@ func (r *helmChartProxyResource) Delete(
 	}
 	ctx, cancel := context.WithTimeout(ctx, deleteTimeout)
 	defer cancel()
-	client, cleanup, d := objectClientFor(ctx, data.Cluster)
+	client, cleanup, d := helmChartProxyClient(ctx, data.Cluster)
 	defer cleanup()
 	resp.Diagnostics.Append(d...)
 	if d.HasError() {
@@ -1684,7 +1704,7 @@ func (r *helmChartProxyResource) Delete(
 	}
 	_, timeout, d := objectWaitFromModel(ctx, data.Wait, helmChartProxyWaitDefaults)
 	resp.Diagnostics.Append(d...)
-	proxyGVK, releaseGVK, err := r.kinds(ctx, client)
+	kinds, err := r.kinds(ctx, client)
 	if errors.Is(err, capi.ErrKindNotFound) {
 		return // CAAPH is gone, and its objects with it
 	}
@@ -1692,6 +1712,7 @@ func (r *helmChartProxyResource) Delete(
 		resp.Diagnostics.AddError("Resolving HelmChartProxy", err.Error())
 		return
 	}
+	proxyGVK, releaseGVK := kinds.proxy, kinds.release
 	namespace, name := data.Namespace.ValueString(), data.Name.ValueString()
 	if err := client.Delete(ctx, proxyGVK, namespace, name); err != nil {
 		resp.Diagnostics.AddError("Deleting HelmChartProxy", err.Error())
@@ -1703,7 +1724,7 @@ func (r *helmChartProxyResource) Delete(
 	}
 	// CAAPH uninstalls each release through its cluster's kubeconfig; a
 	// release whose cluster is gone can never finish.
-	orphans, orphanErr := r.orphanedReleases(ctx, client, releaseGVK, namespace, name)
+	orphans, orphanErr := r.orphanedReleases(ctx, client, kinds, namespace, name)
 	if orphanErr != nil || len(orphans) == 0 {
 		resp.Diagnostics.AddError("Deleting HelmChartProxy", err.Error())
 		return
@@ -1758,18 +1779,14 @@ func (r *helmChartProxyResource) Delete(
 func (r *helmChartProxyResource) orphanedReleases(
 	ctx context.Context,
 	client *capi.ObjectClient,
-	releaseGVK k8sschema.GroupVersionKind,
+	kinds caaphKinds,
 	namespace, name string,
 ) ([]unstructured.Unstructured, error) {
-	_, list, err := r.releases(ctx, client, releaseGVK, namespace, name)
+	_, list, err := r.releases(ctx, client, kinds.release, namespace, name)
 	if err != nil {
 		return nil, err
 	}
-	catalog, err := client.Catalog(ctx)
-	if err != nil {
-		return nil, err
-	}
-	core, err := catalog.CoreVersion()
+	core, err := kinds.catalog.CoreVersion()
 	if err != nil {
 		return nil, err
 	}
@@ -1853,11 +1870,12 @@ func (r *helmChartProxyResource) ImportState(
 	if d.HasError() {
 		return
 	}
-	proxyGVK, releaseGVK, err := r.kinds(ctx, client)
+	kinds, err := r.kinds(ctx, client)
 	if err != nil {
 		resp.Diagnostics.AddError("Resolving HelmChartProxy", err.Error())
 		return
 	}
+	proxyGVK, releaseGVK := kinds.proxy, kinds.release
 	obj, err := client.Get(ctx, proxyGVK, parts[0], parts[1])
 	if err != nil {
 		resp.Diagnostics.AddError("HelmChartProxy not found", err.Error())

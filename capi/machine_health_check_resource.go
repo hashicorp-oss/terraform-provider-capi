@@ -51,6 +51,10 @@ type machineHealthCheckResource struct {
 	pd *providerData
 }
 
+// The connection capi_machine_health_check opens, as a variable so tests can
+// serve it from a fake cluster.
+var healthCheckClient = objectClientFor
+
 // machineHealthCheckResourceModel is the capi_machine_health_check model.
 type machineHealthCheckResourceModel struct {
 	ID                         types.String   `tfsdk:"id"`
@@ -60,7 +64,7 @@ type machineHealthCheckResourceModel struct {
 	MachineDeployment          types.String   `tfsdk:"machine_deployment"`
 	ControlPlane               types.Bool     `tfsdk:"control_plane"`
 	Selector                   types.Map      `tfsdk:"selector"`
-	NodeStartupTimeout         types.String   `tfsdk:"node_startup_timeout"`
+	NodeStartupTimeout         durationValue  `tfsdk:"node_startup_timeout"`
 	UnhealthyNodeConditions    types.List     `tfsdk:"unhealthy_node_conditions"`
 	UnhealthyMachineConditions types.List     `tfsdk:"unhealthy_machine_conditions"`
 	Remediation                types.Object   `tfsdk:"remediation"`
@@ -78,9 +82,9 @@ var healthCheckObservations = []string{"manifest", "status", "conditions"}
 
 // unhealthyConditionModel is one unhealthy node or machine condition.
 type unhealthyConditionModel struct {
-	Type    types.String `tfsdk:"type"`
-	Status  types.String `tfsdk:"status"`
-	Timeout types.String `tfsdk:"timeout"`
+	Type    types.String  `tfsdk:"type"`
+	Status  types.String  `tfsdk:"status"`
+	Timeout durationValue `tfsdk:"timeout"`
 }
 
 // remediationModel is the remediation block.
@@ -109,7 +113,7 @@ func unhealthyConditionAttrTypes() map[string]attr.Type {
 	return map[string]attr.Type{
 		"type":    types.StringType,
 		"status":  types.StringType,
-		"timeout": types.StringType,
+		"timeout": durationType{},
 	}
 }
 
@@ -168,8 +172,9 @@ func unhealthyConditionsAttribute(desc string, unset types.List) schema.ListNest
 					Required:            true,
 				},
 				"timeout": schema.StringAttribute{
-					MarkdownDescription: "How long the condition may hold before the machine is unhealthy, as a Go duration.",
+					MarkdownDescription: "How long the condition may hold before the machine is unhealthy, as a Go duration (`5m` and `5m0s` are the same value).",
 					Required:            true,
+					CustomType:          durationType{},
 					Validators:          []validator.String{validators.DurationValidator()},
 				},
 			},
@@ -268,8 +273,9 @@ func (r *machineHealthCheckResource) Schema(
 				Optional:            true,
 			},
 			"node_startup_timeout": schema.StringAttribute{
-				MarkdownDescription: "How long a machine may go without a node before it is unhealthy, as a Go duration. CAPI's default is `10m`.",
+				MarkdownDescription: "How long a machine may go without a node before it is unhealthy, as a Go duration (`10m` and `10m0s` are the same value). CAPI's default is `10m`.",
 				Optional:            true,
+				CustomType:          durationType{},
 				Validators:          []validator.String{validators.DurationValidator()},
 			},
 			"unhealthy_node_conditions": unhealthyConditionsAttribute(
@@ -732,7 +738,11 @@ func (r *machineHealthCheckResource) inputs(
 		data.ControlPlane.ValueBool(),
 		selector,
 	)
-	in.NodeStartupTimeout = durationOrNil(data.NodeStartupTimeout, "node_startup_timeout", &diags)
+	in.NodeStartupTimeout = durationOrNil(
+		data.NodeStartupTimeout.StringValue,
+		"node_startup_timeout",
+		&diags,
+	)
 	in.NodeConditions = unhealthyConditionsFromList(
 		ctx,
 		data.UnhealthyNodeConditions,
@@ -777,7 +787,11 @@ func unhealthyConditionsFromList(
 	out := make([]unhealthyCondition, 0, len(models))
 	for i, m := range models {
 		c := unhealthyCondition{Type: m.Type.ValueString(), Status: m.Status.ValueString()}
-		if d := durationOrNil(m.Timeout, fmt.Sprintf("%s[%d].timeout", where, i), diags); d != nil {
+		if d := durationOrNil(
+			m.Timeout.StringValue,
+			fmt.Sprintf("%s[%d].timeout", where, i),
+			diags,
+		); d != nil {
 			c.Timeout = *d
 		}
 		out = append(out, c)
@@ -797,7 +811,7 @@ func unhealthyConditionsValue(
 			unhealthyConditionModel{
 				Type:    types.StringValue(c.Type),
 				Status:  types.StringValue(c.Status),
-				Timeout: types.StringValue(c.Timeout.String()),
+				Timeout: durationValueOf(c.Timeout.String()),
 			},
 		)
 	}
@@ -834,9 +848,11 @@ func (r *machineHealthCheckResource) setFromLive(
 		diags.Append(d...)
 		data.Selector = m
 	}
-	data.NodeStartupTimeout = types.StringNull()
+	// The canonical spelling; the framework keeps the configured one when it
+	// is the same duration (durationType).
+	data.NodeStartupTimeout = durationNull()
 	if live.NodeStartupTimeout != nil {
-		data.NodeStartupTimeout = types.StringValue(live.NodeStartupTimeout.String())
+		data.NodeStartupTimeout = durationValueOf(live.NodeStartupTimeout.String())
 	}
 	data.UnhealthyNodeConditions = unhealthyConditionsValue(ctx, live.NodeConditions, &diags)
 	data.UnhealthyMachineConditions = types.ListNull(
@@ -1018,7 +1034,7 @@ func (r *machineHealthCheckResource) apply(
 	takeOver *capi.TakeOverReport,
 	diags *diag.Diagnostics,
 ) {
-	client, cleanup, d := objectClientFor(ctx, data.Cluster)
+	client, cleanup, d := healthCheckClient(ctx, data.Cluster)
 	defer cleanup()
 	diags.Append(d...)
 	if diags.HasError() {
@@ -1099,7 +1115,9 @@ func (r *machineHealthCheckResource) facts(
 	if err != nil {
 		return clusterFacts{}, fmt.Errorf("reading Cluster %s/%s: %w", namespace, cluster, err)
 	}
-	return readClusterFacts(obj, nil), nil
+	facts := readClusterFacts(obj, nil)
+	facts.Catalog = catalog
+	return facts, nil
 }
 
 func (r *machineHealthCheckResource) Read(
@@ -1124,7 +1142,7 @@ func (r *machineHealthCheckResource) Read(
 		resp.Diagnostics.Append(resp.State.Set(ctx, &data)...)
 		return
 	}
-	client, cleanup, d := objectClientFor(ctx, data.Cluster)
+	client, cleanup, d := healthCheckClient(ctx, data.Cluster)
 	defer cleanup()
 	resp.Diagnostics.Append(d...)
 	if d.HasError() {
@@ -1186,7 +1204,7 @@ func (r *machineHealthCheckResource) Delete(
 	}
 	ctx, cancel := context.WithTimeout(ctx, deleteTimeout)
 	defer cancel()
-	client, cleanup, d := objectClientFor(ctx, data.Cluster)
+	client, cleanup, d := healthCheckClient(ctx, data.Cluster)
 	defer cleanup()
 	resp.Diagnostics.Append(d...)
 	if d.HasError() {
