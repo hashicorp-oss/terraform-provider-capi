@@ -52,6 +52,7 @@ contract label for the core contract in use; `ByKind` for a kind name;
 | `capi_hardware` | Tinkerbell `Hardware`, rufio `Machine`, BMC `Secret`; `adopted`, `force` | `aws_ec2_host` |
 | `capi_object` | any CR of an installed provider; `seed.spec` applied once at create under `terraform-provider-capi/seed` | `kubernetes_manifest` |
 | ephemeral `capi_kubeconfig` | `<name>-kubeconfig` Secret, or derived from the ref's root secrets | `aws_eks_cluster_auth` |
+| ephemeral `capi_cluster_secret` | the `<name>-<purpose>` Secret (CAPI `util/secret.Purpose`, Talos `talos`/`talosconfig`): `name`, `type`, decoded `data` (sensitive) | — |
 
 Every resource except `capi_cluster` (and data `capi_provider_components`)
 takes `cluster` = a cluster reference (`capi/cluster_ref.go`: `{name,
@@ -347,6 +348,12 @@ duration moves to the configuration's `timeouts`), `status.phase = ready`,
   and a renewed certificate cannot reach configured provider blocks); a
   derived certificate defaults to 8h; `cluster` is a reference. `capi_cluster`'s own derived
   kubeconfig lives for what is left of the operation's timeout + 1h.
+- **Ephemeral `capi_cluster_secret`**: opens the ref's connection
+  (`conn.open`, any connection kind) and reads `<cluster.name>-<purpose>` in
+  `cluster.namespace` through `DynamicApplier.GetSecret` (type + decoded
+  data; `ReadSecret` is built on it); not found is an error naming
+  `namespace/name`. No `RenewAt`. `purpose` is validated as a DNS-subdomain
+  suffix. Tests serve Secrets from an `httptest` API server.
 
 ---
 

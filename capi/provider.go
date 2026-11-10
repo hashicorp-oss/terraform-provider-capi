@@ -79,6 +79,7 @@ func (p *capiProvider) EphemeralResources(
 ) []func() ephemeral.EphemeralResource {
 	return []func() ephemeral.EphemeralResource{
 		NewKubeconfigEphemeralResource,
+		NewClusterSecretEphemeralResource,
 	}
 }
 

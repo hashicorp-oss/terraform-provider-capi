@@ -281,6 +281,26 @@ func (a *DynamicApplier) ReadSecret(
 	cluster *Cluster,
 	namespace, name string,
 ) (map[string]string, error) {
+	secret, err := a.GetSecret(ctx, cluster, namespace, name)
+	if err != nil {
+		return nil, err
+	}
+	return secret.Data, nil
+}
+
+// Secret is a Secret as read: its type and its data, base64-decoded.
+type Secret struct {
+	Type string
+	Data map[string]string
+}
+
+// GetSecret reads a Secret's type and decoded data. A Secret that does not
+// exist returns ErrClusterNotFound.
+func (a *DynamicApplier) GetSecret(
+	ctx context.Context,
+	cluster *Cluster,
+	namespace, name string,
+) (*Secret, error) {
 	const op = "read-secret"
 	dynClient, err := buildDynamicClient(cluster.KubeconfigPath)
 	if err != nil {
@@ -314,7 +334,8 @@ func (a *DynamicApplier) ReadSecret(
 		}
 		out[k] = string(decoded)
 	}
-	return out, nil
+	typ, _, _ := unstructured.NestedString(obj.Object, "type")
+	return &Secret{Type: typ, Data: out}, nil
 }
 
 // clusters returns the namespaced client for core Cluster objects at the
