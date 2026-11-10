@@ -589,6 +589,12 @@ type ProviderConfig struct {
 	// AdditionalManifests is inline YAML applied along with the provider components.
 	AdditionalManifests string
 
+	// Namespace is the namespace clusterctl installs the provider into (its
+	// target namespace). Empty lets clusterctl take it from the components'
+	// single Namespace object, which fails for a provider that ships none
+	// (the UniFi IPAM provider).
+	Namespace string
+
 	// ManifestPatches are JSON merge patches (RFC 7396). Mutually exclusive with Patches.
 	ManifestPatches []string
 
@@ -615,7 +621,7 @@ func (p ProviderConfig) InitString() string {
 func (p ProviderConfig) HasCustomizations() bool {
 	return len(p.ConfigVariables) > 0 || len(p.SecretConfigVariables) > 0 ||
 		p.Deployment != nil || p.Manager != nil || p.AdditionalManifests != "" ||
-		len(p.ManifestPatches) > 0 || len(p.Patches) > 0
+		len(p.ManifestPatches) > 0 || len(p.Patches) > 0 || p.Namespace != ""
 }
 
 // NeedsURLOverride reports whether a clusterctl provider URL must be

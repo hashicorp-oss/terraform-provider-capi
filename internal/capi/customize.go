@@ -526,14 +526,16 @@ func (p *customProcessor) Process(
 // and apply post-processing customizations via AlterComponents.
 type customizingRepoClient struct {
 	repository.Client
-	alterFn repository.ComponentsAlterFn
-	key     ProviderKey
+	alterFn   repository.ComponentsAlterFn
+	key       ProviderKey
+	namespace string
 }
 
 func (c *customizingRepoClient) Components() repository.ComponentsClient {
 	return &customizingComponentsClient{
 		ComponentsClient: c.Client.Components(),
 		alterFn:          c.alterFn,
+		namespace:        c.namespace,
 	}
 }
 
@@ -543,15 +545,26 @@ func (c *customizingRepoClient) Components() repository.ComponentsClient {
 type customizingComponentsClient struct {
 	repository.ComponentsClient
 	alterFn repository.ComponentsAlterFn
+	// namespace is the provider's target namespace, used when the caller
+	// names none. clusterctl defaults it from the components' single
+	// Namespace object while reading them, before any alteration, so a
+	// provider that ships none needs it here.
+	namespace string
 }
 
 func (c *customizingComponentsClient) Get(
 	ctx context.Context,
 	options repository.ComponentsOptions,
 ) (repository.Components, error) {
+	if options.TargetNamespace == "" && c.namespace != "" {
+		options.TargetNamespace = c.namespace
+	}
 	comps, err := c.ComponentsClient.Get(ctx, options)
 	if err != nil {
 		return nil, err
+	}
+	if c.alterFn == nil {
+		return comps, nil
 	}
 	if err := repository.AlterComponents(comps, c.alterFn); err != nil {
 		return nil, fmt.Errorf("applying component customizations: %w", err)
@@ -596,12 +609,12 @@ func NewCustomizingRepoFactory(
 
 		needsAlter := ok && (p.Deployment != nil || p.Manager != nil ||
 			len(p.ManifestPatches) > 0 || len(p.Patches) > 0 || p.AdditionalManifests != "")
-		if needsAlter {
-			return &customizingRepoClient{
-				Client:  repoClient,
-				alterFn: BuildComponentsAlterFn(p),
-				key:     key,
-			}, nil
+		if needsAlter || (ok && p.Namespace != "") {
+			c := &customizingRepoClient{Client: repoClient, key: key, namespace: p.Namespace}
+			if needsAlter {
+				c.alterFn = BuildComponentsAlterFn(p)
+			}
+			return c, nil
 		}
 		return repoClient, nil
 	}

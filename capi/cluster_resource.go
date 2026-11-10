@@ -952,6 +952,10 @@ func providerNestedObject() schema.NestedAttributeObject {
 				MarkdownDescription: "Inline YAML content of additional manifests to apply along with the provider components. Supports multi-document YAML (separated by `---`).",
 				Optional:            true,
 			},
+			"namespace": schema.StringAttribute{
+				MarkdownDescription: "Namespace clusterctl installs the provider into (its target namespace). Unset, clusterctl takes it from the single `Namespace` object in the provider's components, which fails with \"target namespace can't be defaulted\" for a provider that ships none, such as the UniFi IPAM provider (`unifi-ipam-system`, as the CAPI Operator installs it). Used when the provider is installed; changing it later does not move an installed provider.",
+				Optional:            true,
+			},
 			"manifest_patches": schema.ListAttribute{
 				MarkdownDescription: "JSON merge patches applied to rendered provider manifests. Each entry is an inline YAML/JSON blob string (RFC 7396). Cannot be used together with `patches`.",
 				ElementType:         types.StringType,

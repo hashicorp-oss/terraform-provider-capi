@@ -240,6 +240,7 @@ type providerModel struct {
 	Deployment            types.Object `tfsdk:"deployment"`
 	Manager               types.Object `tfsdk:"manager"`
 	AdditionalManifests   types.String `tfsdk:"additional_manifests"`
+	Namespace             types.String `tfsdk:"namespace"`
 	ManifestPatches       types.List   `tfsdk:"manifest_patches"`
 	Patches               types.List   `tfsdk:"patches"`
 	ResourceConfig        types.String `tfsdk:"resource_config"` // YAML/JSON object merged into the provider's cluster object spec
@@ -525,6 +526,7 @@ func providerAttrTypes() map[string]attr.Type {
 		"deployment":              types.ObjectType{AttrTypes: deploymentAttrTypes()},
 		"manager":                 types.ObjectType{AttrTypes: managerAttrTypes()},
 		"additional_manifests":    types.StringType,
+		"namespace":               types.StringType,
 		"manifest_patches":        types.ListType{ElemType: types.StringType},
 		"patches": types.ListType{
 			ElemType: types.ObjectType{AttrTypes: patchAttrTypes()},
@@ -1285,6 +1287,7 @@ func nullProviderModel() providerModel {
 		Deployment:            types.ObjectNull(deploymentAttrTypes()),
 		Manager:               types.ObjectNull(managerAttrTypes()),
 		AdditionalManifests:   types.StringNull(),
+		Namespace:             types.StringNull(),
 		ManifestPatches:       types.ListNull(types.StringType),
 		Patches:               types.ListNull(types.ObjectType{AttrTypes: patchAttrTypes()}),
 		ResourceConfig:        types.StringNull(),
@@ -1869,6 +1872,11 @@ func buildProviderConfig(
 	// AdditionalManifests
 	if !pm.AdditionalManifests.IsNull() && !pm.AdditionalManifests.IsUnknown() {
 		ac.AdditionalManifests = pm.AdditionalManifests.ValueString()
+	}
+
+	// Namespace: clusterctl's target namespace for this provider.
+	if !pm.Namespace.IsNull() && !pm.Namespace.IsUnknown() {
+		ac.Namespace = pm.Namespace.ValueString()
 	}
 
 	// ManifestPatches
