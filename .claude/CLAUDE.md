@@ -322,11 +322,23 @@ disk; after the move it is powered off and CAPT provisions it as a member.
   `Config.Secrets`, which `Exists` uses) or generates it, reuses a node that
   answers it, else builds the ISO (work copy in `<user cache>/…/coreos`, or
   `iso.output`), serves it on `serve.listen` at `<serve.url>/<name>.iso`
-  (`ISOHandler`, `http.ServeContent`) and boots `bmc.Image{URL, Path}`
-  (`MediaBoot.BootImage`: AMT redirection streams the local path; another
-  BMC without a URL fails `ErrNoServe` before any power action), stops the
-  server and releases redirection once the API answers, waits for a Ready
-  node, installs `addons`. The PKI goes back in `Cluster.ProviderSecrets`
+  (`ISOHandler`, `http.ServeContent`) or, with `upload = true` (exclusive
+  with `serve` unless manual; `validateCoreOSDelivery`), pushes it and boots
+  `bmc.Image{URL, Path, Upload}` (`MediaBoot.BootImage`: AMT redirection
+  streams the local path; `Upload` goes to `bmc.MediaUploader`, which
+  `Lib.UploadMedia` implements over net/http: service root → Managers →
+  VirtualMedia member with `CD` (else `DVD`) → `#VirtualMedia.InsertMedia`
+  target, multipart `InsertMediaRequestBody` then `Image`, exact
+  Content-Length, basic auth, https with the self-signed certificate
+  accepted as bmclib does, budget `max(30m, size at 1 MiB/s)`, not retried;
+  a later attempt re-arms an unchanged image the BMC still reports inserted
+  (`MediaInserted`) instead of uploading again; another BMC with neither URL
+  nor upload fails `ErrNoServe` before any power action). Each attempt's
+  boot timeout starts after `BootImage` returns. Once the API answers it
+  stops the server and `MediaBoot.Unmount`s (releases redirection, or ejects
+  virtual media: the image holds the CA keys; NanoKVM deletes an uploaded
+  copy on eject), waits for a Ready node, installs `addons`. Tests: the
+  httptest Redfish service in `bmc/upload_test.go`. The PKI goes back in `Cluster.ProviderSecrets`
   (keys `coreos/…`) and, on a failure after a boot started, with the
   error. `boot.method = "manual"` needs `iso.output`. Resource side:
   `keptProviderSecrets` keeps it on a resumable failure, `ModifyPlan` plans

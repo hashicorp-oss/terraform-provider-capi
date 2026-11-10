@@ -3,7 +3,9 @@
 # its SHA-256), embeds an Ignition config that runs k3s entirely from RAM with
 # certificate authorities it generated, and boots a spare machine from it
 # through its BMC: a Redfish BMC fetches the customized ISO from the HTTP server
-# in serve while the node boots, Intel AMT streams it over storage redirection.
+# in serve while the node boots (or, with upload = true, receives it in a
+# Redfish upload), Intel AMT streams it over storage redirection. The media is
+# ejected as soon as the node answers: the image holds the CA keys.
 # The node is reached over the Kubernetes API only (no SSH). It is the
 # management cluster until Cluster API has pivoted to the new control plane,
 # then it is powered off; nothing is written to its disk, and afterwards it
@@ -93,6 +95,10 @@ resource "capi_cluster" "coreos" {
           listen = "0.0.0.0:8087"
           url    = "http://192.168.1.5:8087"
         }
+        # Or push the ISO to the BMC instead (Redfish VirtualMedia.InsertMedia
+        # with TransferMethod=Upload, e.g. a NanoKVM), when the BMC cannot
+        # reach this machine; set it in place of serve, not with it.
+        # upload = true
 
         # k3s defaults to a pinned v1.37.1+k3s1 release, fetched and verified
         # at boot; k3s = { url, sha256, args } overrides it.
