@@ -22,6 +22,8 @@ var (
 	_ action.ActionWithConfigure = &rolloutRestartAction{}
 )
 
+// rolloutRestartPatch asks for a rollout after now: `spec.rollout.after` on
+// the v1beta2 contract, `spec.rolloutAfter` before it.
 func rolloutRestartPatch(contract bool, at time.Time) []byte {
 	stamp := at.UTC().Format(time.RFC3339)
 	if contract {
@@ -30,17 +32,22 @@ func rolloutRestartPatch(contract bool, at time.Time) []byte {
 	return []byte(fmt.Sprintf(`{"spec":{"rolloutAfter":%q}}`, stamp))
 }
 
+// isContract reports whether a core API version is on the v1beta2 contract.
 func isContract(coreVersion string) bool {
 	return version.CompareKubeAwareVersionStrings(coreVersion, "v1beta2") >= 0
 }
 
+// rolloutRestartAction triggers a rollout of a MachineDeployment or a
+// control plane without a spec change.
 type rolloutRestartAction struct {
 	actionBase
 	now func() time.Time
 }
 
+// NewRolloutRestartAction returns the capi_rollout_restart action.
 func NewRolloutRestartAction() action.Action { return &rolloutRestartAction{now: time.Now} }
 
+// rolloutRestartActionModel is the capi_rollout_restart configuration.
 type rolloutRestartActionModel struct {
 	Kind       types.String `tfsdk:"kind"`
 	APIVersion types.String `tfsdk:"api_version"`

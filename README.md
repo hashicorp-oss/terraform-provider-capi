@@ -74,7 +74,7 @@ the acceptance tests, Docker.
 ```shell
 make build      # go install
 make test       # unit tests through gotestsum (junit.xml, coverage.txt)
-make testacc    # acceptance tests against a real management cluster
+make testacc    # acceptance tests against the management cluster KUBE_CONFIG_PATH names (skipped without one)
 make lint       # golangci-lint
 make fmt        # gci, gofumpt, goimports and golines through golangci-lint
 make generate   # docs from templates/ and examples/ (tfplugindocs)

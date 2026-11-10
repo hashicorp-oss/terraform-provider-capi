@@ -15,7 +15,7 @@
 # address (or pass ip=... in kernel_args). Its own Tinkerbell is a k3s
 # auto-deploy HelmChart from the extra Ignition config, on host networking; the
 # handover scales it to zero (workloads) before the cluster's own instance
-# takes over, so one DHCP responder answers at any step. kairos-bootstrap.tf
+# takes over, so one DHCP responder answers at any step. resource_kairos_bootstrap.tf
 # has a complete Talos cluster with its workload addons.
 locals {
   coreos_namespace    = "tinkerbell"

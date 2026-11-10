@@ -5,6 +5,7 @@ package capi
 
 import (
 	"os"
+	"strconv"
 	"testing"
 
 	"github.com/hashicorp/terraform-plugin-testing/helper/resource"
@@ -62,15 +63,15 @@ func TestAccClusterResource(t *testing.T) {
 }
 
 // testAccClusterResourceConfig is a direct-mode docker cluster on the
-// management cluster of the current kubeconfig, rendering its own
-// control-plane machine template.
+// management cluster KUBE_CONFIG_PATH names (testAccPreCheck skips the test
+// without one), rendering its own control-plane machine template.
 func testAccClusterResourceConfig(name string) string {
 	return `
 resource "capi_cluster" "test" {
   name               = "` + name + `"
   kubernetes_version = "v1.31.0"
 
-  management     = { kubernetes = { config_path = pathexpand("~/.kube/config") } }
+  management     = { kubernetes = { config_path = ` + strconv.Quote(testAccKubeconfig()) + ` } }
   infrastructure = { provider = "docker" }
   control_plane = {
     provider     = "kubeadm"
@@ -89,14 +90,15 @@ resource "capi_cluster" "test" {
 //
 //	TF_ACC=1 TF_VAR_bootstrap_ip=10.0.0.50 TF_VAR_bootstrap_bmc=10.0.1.50 TF_VAR_bmc_password=... \
 //	TF_VAR_cp_ip=10.0.0.5 TF_VAR_cp_mac=... TF_VAR_cp_bmc=10.0.1.5 TF_VAR_ssh_private_key="$(cat key)" \
-//	go test ./internal/provider/ -run TestAccClusterResource_KairosBootstrap -v -timeout 120m
+//	go test ./capi/ -run TestAccClusterResource_KairosBootstrap -v -timeout 120m
 func TestAccClusterResource_KairosBootstrap(t *testing.T) {
 	if os.Getenv("TF_ACC") == "" || os.Getenv("TF_VAR_bootstrap_bmc") == "" {
 		t.Skip("set TF_ACC and the TF_VAR_* machine variables to run against real hardware")
 	}
 
+	// Self-managed: the cluster stands its own management cluster up, so
+	// testAccPreCheck's kubeconfig is not needed.
 	resource.Test(t, resource.TestCase{
-		PreCheck:                 func() { testAccPreCheck(t) },
 		ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
 		Steps: []resource.TestStep{
 			{
