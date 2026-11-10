@@ -285,6 +285,74 @@ func TestGenerate_Direct_TinkerbellTalos(t *testing.T) {
 	}
 }
 
+// A nil in the cluster's own spec deletes what the provider defaults or the
+// provider entry's resource_config set (RFC 7396), as a nil in
+// resource_config deletes a provider default: one merge chain, one meaning.
+func TestGenerate_Direct_NilInSpecDeletesDefaults(t *testing.T) {
+	gen := generatorFor(t, "core.yaml", "capt.yaml", "cacppt.yaml", "cabpt.yaml")
+	opts := tinkerbellTalosOptions()
+	opts.ControlPlane.Spec = map[string]any{
+		"controlPlaneConfig": map[string]any{"controlplane": nil},
+		"rolloutStrategy":    nil,
+	}
+	opts.Infrastructure.Spec = map[string]any{"templateInline": nil}
+	got, err := gen.Generate(context.Background(), &Cluster{Name: "mgmt"}, opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cp := findObject(t, got, "TalosControlPlane", "acc-control-plane")
+	if _, found, _ := unstructured.NestedMap(
+		cp.Object,
+		"spec",
+		"controlPlaneConfig",
+		"controlplane",
+	); found {
+		t.Errorf(
+			"control_plane.spec null must delete the default and resource_config: %v",
+			cp.Object["spec"],
+		)
+	}
+	if _, found, _ := unstructured.NestedMap(cp.Object, "spec", "rolloutStrategy"); found {
+		t.Errorf(
+			"control_plane.spec null must delete the resource_config key: %v",
+			cp.Object["spec"],
+		)
+	}
+	infra := findObject(t, got, "TinkerbellCluster", "acc")
+	if _, found, _ := unstructured.NestedString(infra.Object, "spec", "templateInline"); found {
+		t.Errorf(
+			"infrastructure.spec null must delete the resource_config key: %v",
+			infra.Object["spec"],
+		)
+	}
+
+	// Parity: the same nil in resource_config deletes the provider default.
+	viaConfig := tinkerbellTalosOptions()
+	viaConfig.ControlPlane.Spec = nil
+	viaConfig.Providers = ProviderSet{}
+	viaConfig.Providers.Add(ProviderConfig{Name: "tinkerbell", Type: ProviderTypeInfrastructure})
+	viaConfig.Providers.Add(ProviderConfig{
+		Name: "talos",
+		Type: ProviderTypeControlPlane,
+		ResourceConfig: map[string]any{
+			"controlPlaneConfig": map[string]any{"controlplane": nil},
+		},
+	})
+	got, err = gen.Generate(context.Background(), &Cluster{Name: "mgmt"}, viaConfig)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cp = findObject(t, got, "TalosControlPlane", "acc-control-plane")
+	if _, found, _ := unstructured.NestedMap(
+		cp.Object,
+		"spec",
+		"controlPlaneConfig",
+		"controlplane",
+	); found {
+		t.Errorf("resource_config null must delete the provider default: %v", cp.Object["spec"])
+	}
+}
+
 // The minimal `infrastructure = { provider = "docker" }` configuration on a
 // management cluster whose providers are managed elsewhere: no provider set,
 // the control plane defaults to kubeadm.

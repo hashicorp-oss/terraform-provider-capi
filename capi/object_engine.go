@@ -106,9 +106,17 @@ func stringMap(ctx context.Context, m types.Map) (map[string]string, diag.Diagno
 // --- dynamic values ---
 
 // goFromAttr converts a framework value (what a dynamic `spec` holds) to the
-// plain Go shape Kubernetes objects use. Nulls become nil; an unknown is an
-// error, since nothing can be rendered from it.
+// plain Go shape Kubernetes objects use. Nulls become nil, and a null
+// object member is left out; an unknown is an error, since nothing can be
+// rendered from it.
 func goFromAttr(v attr.Value) (any, error) {
+	return goFromAttrNulls(v, false)
+}
+
+// goFromAttrNulls is goFromAttr with keepNull keeping a null object member
+// as a nil entry, for a value merged as an RFC 7396 patch, where nil
+// deletes the key it patches.
+func goFromAttrNulls(v attr.Value, keepNull bool) (any, error) {
 	if v == nil || v.IsNull() {
 		return nil, nil
 	}
@@ -117,7 +125,7 @@ func goFromAttr(v attr.Value) (any, error) {
 	}
 	switch t := v.(type) {
 	case types.Dynamic:
-		return goFromAttr(t.UnderlyingValue())
+		return goFromAttrNulls(t.UnderlyingValue(), keepNull)
 	case types.String:
 		return t.ValueString(), nil
 	case types.Bool:
@@ -135,27 +143,27 @@ func goFromAttr(v attr.Value) (any, error) {
 		fl, _ := f.Float64()
 		return fl, nil
 	case types.Object:
-		return goFromAttrMap(t.Attributes())
+		return goFromAttrMap(t.Attributes(), keepNull)
 	case types.Map:
-		return goFromAttrMap(t.Elements())
+		return goFromAttrMap(t.Elements(), keepNull)
 	case types.Tuple:
-		return goFromAttrList(t.Elements())
+		return goFromAttrList(t.Elements(), keepNull)
 	case types.List:
-		return goFromAttrList(t.Elements())
+		return goFromAttrList(t.Elements(), keepNull)
 	case types.Set:
-		return goFromAttrList(t.Elements())
+		return goFromAttrList(t.Elements(), keepNull)
 	}
 	return nil, fmt.Errorf("unsupported value type %T", v)
 }
 
-func goFromAttrMap(in map[string]attr.Value) (map[string]any, error) {
+func goFromAttrMap(in map[string]attr.Value, keepNull bool) (map[string]any, error) {
 	out := make(map[string]any, len(in))
 	for k, v := range in {
-		g, err := goFromAttr(v)
+		g, err := goFromAttrNulls(v, keepNull)
 		if err != nil {
 			return nil, fmt.Errorf("%s: %w", k, err)
 		}
-		if g == nil {
+		if g == nil && !keepNull {
 			continue
 		}
 		out[k] = g
@@ -163,10 +171,10 @@ func goFromAttrMap(in map[string]attr.Value) (map[string]any, error) {
 	return out, nil
 }
 
-func goFromAttrList(in []attr.Value) ([]any, error) {
+func goFromAttrList(in []attr.Value, keepNull bool) ([]any, error) {
 	out := make([]any, 0, len(in))
 	for i, v := range in {
-		g, err := goFromAttr(v)
+		g, err := goFromAttrNulls(v, keepNull)
 		if err != nil {
 			return nil, fmt.Errorf("[%d]: %w", i, err)
 		}
@@ -231,14 +239,26 @@ func attrFromGo(v any) (attr.Value, error) {
 	return nil, fmt.Errorf("unsupported value type %T", v)
 }
 
-// dynamicToMap reads a dynamic attribute as an object; nil when unset.
+// dynamicToMap reads a dynamic attribute as an object; nil when unset. A
+// null member is left out.
 func dynamicToMap(d types.Dynamic) (map[string]any, diag.Diagnostics) {
+	return dynamicToMapNulls(d, false)
+}
+
+// dynamicToPatch reads a dynamic attribute as an object merged over
+// defaults as an RFC 7396 patch: a null member stays, as a nil entry, so
+// the merge deletes the key it names.
+func dynamicToPatch(d types.Dynamic) (map[string]any, diag.Diagnostics) {
+	return dynamicToMapNulls(d, true)
+}
+
+func dynamicToMapNulls(d types.Dynamic, keepNull bool) (map[string]any, diag.Diagnostics) {
 	const where = "spec"
 	var diags diag.Diagnostics
 	if d.IsNull() || d.IsUnknown() || d.IsUnderlyingValueNull() || d.IsUnderlyingValueUnknown() {
 		return nil, diags
 	}
-	v, err := goFromAttr(d)
+	v, err := goFromAttrNulls(d, keepNull)
 	if err != nil {
 		diags.AddError("Invalid "+where, fmt.Sprintf("%s: %s.", where, err))
 		return nil, diags

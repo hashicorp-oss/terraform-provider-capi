@@ -8,6 +8,8 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -1029,6 +1031,9 @@ var classWorkerKeys = map[string]bool{
 	"health_check":   true,
 }
 
+// classWorkerKeyList names classWorkerKeys for a diagnostic.
+var classWorkerKeyList = strings.Join(slices.Sorted(maps.Keys(classWorkerKeys)), ", ")
+
 // extractClassSpec reads the class block as the engine's ClassSpec; nil
 // without a class.
 func extractClassSpec(
@@ -1110,9 +1115,10 @@ func classWorkers(d types.Dynamic) (map[string]capi.WorkerClassSpec, diag.Diagno
 		for k := range entry {
 			if !classWorkerKeys[k] {
 				diags.AddError("Invalid class.workers", fmt.Sprintf(
-					"class.workers.%s: unknown attribute %q (machine_spec, bootstrap_spec, failure_domain, labels, annotations).",
+					"class.workers.%s: unknown attribute %q (%s).",
 					name,
 					k,
+					classWorkerKeyList,
 				))
 			}
 		}
@@ -1517,7 +1523,9 @@ func buildCreateOptions(
 	if infra, d := extractInfrastructure(ctx, data); infra != nil {
 		diags.Append(d...)
 		opts.Infrastructure.Provider = infra.Provider.ValueString()
-		spec, d := dynamicToMap(infra.Spec)
+		// Merged over the provider's defaults and resource_config: a null
+		// member deletes.
+		spec, d := dynamicToPatch(infra.Spec)
 		diags.Append(d...)
 		opts.Infrastructure.Spec = spec
 	}
@@ -1541,7 +1549,7 @@ func buildCreateOptions(
 			machineSpec = map[string]any{}
 		}
 		opts.ControlPlane.TemplateSpec = machineSpec
-		spec, d := dynamicToMap(cp.Spec)
+		spec, d := dynamicToPatch(cp.Spec)
 		diags.Append(d...)
 		opts.ControlPlane.Spec = spec
 	}

@@ -169,7 +169,7 @@ func (r *objectResource) Schema(
 			"labels":      metadataMapAttribute("Labels."),
 			"annotations": metadataMapAttribute("Annotations."),
 			"spec": schema.DynamicAttribute{
-				MarkdownDescription: "The object's `spec`, as an object with the CRD's camelCase keys.",
+				MarkdownDescription: "The object's `spec`, as an object with the CRD's camelCase keys. A `null` member is left out.",
 				Optional:            true,
 			},
 			"seed": schema.SingleNestedAttribute{

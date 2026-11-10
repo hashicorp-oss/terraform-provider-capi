@@ -1285,3 +1285,62 @@ func TestClusterResource_UpgradeState(t *testing.T) {
 		}
 	}
 }
+
+func TestExtractClassSpec_UnknownWorkerKeyNamesEveryAcceptedKey(t *testing.T) {
+	ctx := context.Background()
+	data := baseModel(t, ctx)
+	data.Class = classModelValue(t, ctx, "main", map[string]any{
+		"general": map[string]any{
+			"machine_spec":   map[string]any{},
+			"bootstrap_spec": map[string]any{},
+			"healthcheck":    map[string]any{},
+		},
+	})
+	_, diags := extractClassSpec(ctx, data)
+	if !diags.HasError() {
+		t.Fatal("an unknown class.workers attribute must be refused")
+	}
+	detail := diags.Errors()[0].Detail()
+	for _, key := range []string{"health_check", "deletion", "machine_spec", "annotations"} {
+		if !strings.Contains(detail, key) {
+			t.Errorf("diagnostic %q does not list the accepted key %q", detail, key)
+		}
+	}
+	if !strings.Contains(detail, `"healthcheck"`) {
+		t.Errorf("diagnostic %q does not name the unknown key", detail)
+	}
+}
+
+// A null member of infrastructure.spec or control_plane.spec reaches the
+// engine as a nil entry, so the RFC 7396 merge deletes the provider default
+// or resource_config key it names.
+func TestBuildCreateOptions_NullSpecMembersReachTheMerge(t *testing.T) {
+	ctx := context.Background()
+	data := baseModel(t, ctx)
+	data.Infrastructure = mustObject(t, ctx, infrastructureSpecAttrTypes(), infrastructureSpecModel{
+		Provider: types.StringValue("tinkerbell"),
+		Spec:     mustDynamic(t, map[string]any{"templateInline": nil}),
+	})
+	data.ControlPlane = controlPlaneValue(
+		t,
+		ctx,
+		"talos",
+		1,
+		templateRef(t, ctx, "TinkerbellMachineTemplate", "cp-1"),
+		mustDynamic(t, map[string]any{"controlPlaneConfig": map[string]any{"controlplane": nil}}),
+	)
+	opts, diags := buildCreateOptions(ctx, data)
+	if diags.HasError() || opts == nil {
+		t.Fatalf("buildCreateOptions: %v", diags)
+	}
+	if v, ok := opts.Infrastructure.Spec["templateInline"]; !ok || v != nil {
+		t.Errorf(
+			"infrastructure.spec = %#v, want templateInline kept as nil",
+			opts.Infrastructure.Spec,
+		)
+	}
+	cpc, _ := opts.ControlPlane.Spec["controlPlaneConfig"].(map[string]any)
+	if v, ok := cpc["controlplane"]; !ok || v != nil {
+		t.Errorf("control_plane.spec = %#v, want controlplane kept as nil", opts.ControlPlane.Spec)
+	}
+}

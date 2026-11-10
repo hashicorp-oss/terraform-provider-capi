@@ -293,12 +293,12 @@ func (r *machineDeploymentResource) Schema(
 			"infrastructure": nodeGroupSpecAttribute(
 				"Direct mode: the group's `<Infra>MachineTemplate`, rendered as `<cluster>-<name>-<8 hex of the spec>`: a spec change is a new template and rolls the group out; the old one is deleted once nothing uses it. Exclusive with `class`.",
 				"Infrastructure provider (`tinkerbell`, `docker`).",
-				"The MachineTemplate's `spec.template.spec`, with the CRD's camelCase keys.",
+				"The MachineTemplate's `spec.template.spec`, with the CRD's camelCase keys. A `null` member is left out.",
 			),
 			"bootstrap": nodeGroupSpecAttribute(
 				"Direct mode: the group's `<Bootstrap>ConfigTemplate`, rendered like `infrastructure` over the provider's defaults (talos: `generateType = worker`). Exclusive with `class`.",
 				"Bootstrap provider (`talos`, `kubeadm`).",
-				"The ConfigTemplate's `spec.template.spec`, with the CRD's camelCase keys.",
+				"The ConfigTemplate's `spec.template.spec`, with the CRD's camelCase keys, merged over the provider's defaults (RFC 7396: nested maps merge, lists and scalars replace, `null` deletes).",
 			),
 			"class": schema.SingleNestedAttribute{
 				MarkdownDescription: "Topology mode: the ClusterClass worker class the group instantiates, with variable overrides. Exclusive with `template`.",
@@ -462,13 +462,16 @@ func (r *machineDeploymentResource) inputs(
 	if data.Version.IsUnknown() || in.Version == "" {
 		in.Version = facts.Version
 	}
+	// The bootstrap spec is merged over the provider's defaults, where a
+	// null member deletes; the infrastructure spec is the template's as is.
 	for _, b := range []struct {
 		obj      types.Object
 		provider *string
 		spec     *map[string]any
+		read     func(types.Dynamic) (map[string]any, diag.Diagnostics)
 	}{
-		{data.Infrastructure, &in.InfrastructureProvider, &in.InfrastructureSpec},
-		{data.Bootstrap, &in.BootstrapProvider, &in.BootstrapSpec},
+		{data.Infrastructure, &in.InfrastructureProvider, &in.InfrastructureSpec, dynamicToMap},
+		{data.Bootstrap, &in.BootstrapProvider, &in.BootstrapSpec, dynamicToPatch},
 	} {
 		if b.obj.IsNull() || b.obj.IsUnknown() {
 			continue
@@ -476,7 +479,7 @@ func (r *machineDeploymentResource) inputs(
 		var m nodeGroupSpecModel
 		diags.Append(b.obj.As(ctx, &m, basetypes.ObjectAsOptions{})...)
 		*b.provider = m.Provider.ValueString()
-		spec, d := dynamicToMap(m.Spec)
+		spec, d := b.read(m.Spec)
 		diags.Append(d...)
 		*b.spec = spec
 	}

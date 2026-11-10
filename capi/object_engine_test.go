@@ -11,6 +11,7 @@ import (
 
 	"github.com/hashicorp/terraform-plugin-framework/attr"
 	"github.com/hashicorp/terraform-plugin-framework/types"
+	"github.com/tinkerbell-community/terraform-provider-capi/internal/capi"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	k8sschema "k8s.io/apimachinery/pkg/runtime/schema"
 )
@@ -226,5 +227,49 @@ func TestSplitKindGroup(t *testing.T) {
 		if k != want[0] || g != want[1] {
 			t.Errorf("splitKindGroup(%q) = %q, %q", in, k, g)
 		}
+	}
+}
+
+func TestDynamicToPatch_KeepsNullMembersForTheMerge(t *testing.T) {
+	spec := mustDynamic(t, map[string]any{
+		"controlPlaneConfig": map[string]any{"controlplane": nil, "keep": "yes"},
+		"templateInline":     nil,
+		"list":               []any{nil, "a"},
+	})
+	patch, diags := dynamicToPatch(spec)
+	if diags.HasError() {
+		t.Fatal(diags)
+	}
+	want := map[string]any{
+		"controlPlaneConfig": map[string]any{"controlplane": nil, "keep": "yes"},
+		"templateInline":     nil,
+		"list":               []any{nil, "a"},
+	}
+	if !reflect.DeepEqual(patch, want) {
+		t.Errorf("dynamicToPatch = %#v, want %#v", patch, want)
+	}
+	// The plain conversion still leaves null members out.
+	plain, diags := dynamicToMap(spec)
+	if diags.HasError() {
+		t.Fatal(diags)
+	}
+	wantPlain := map[string]any{
+		"controlPlaneConfig": map[string]any{"keep": "yes"},
+		"list":               []any{nil, "a"},
+	}
+	if !reflect.DeepEqual(plain, wantPlain) {
+		t.Errorf("dynamicToMap = %#v, want %#v", plain, wantPlain)
+	}
+	// The merge then deletes what the null members name.
+	merged := capi.BuildSpec(map[string]any{
+		"controlPlaneConfig": map[string]any{"controlplane": map[string]any{"generateType": "x"}},
+		"templateInline":     "version: 0.1",
+	}, patch)
+	wantMerged := map[string]any{
+		"controlPlaneConfig": map[string]any{"keep": "yes"},
+		"list":               []any{nil, "a"},
+	}
+	if !reflect.DeepEqual(merged, wantMerged) {
+		t.Errorf("BuildSpec over the patch = %#v, want %#v", merged, wantMerged)
 	}
 }
