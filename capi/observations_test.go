@@ -338,13 +338,13 @@ func TestObjectResource_UpdateKeepsAPlannedLastOperation(t *testing.T) {
 // in last_operation alone.
 func TestObjectResource_FailedUpdateKeepsThePriorState(t *testing.T) {
 	ctx := context.Background()
-	prevResource := objectResourceClient
-	objectResourceClient = func(context.Context, types.Object) (*capi.ObjectClient, func(), diag.Diagnostics) {
+	prevResource := openObjectClient
+	openObjectClient = func(context.Context, types.Object) (*capi.ObjectClient, func(), diag.Diagnostics) {
 		var d diag.Diagnostics
 		d.AddError("Management cluster connection", "dial tcp 10.0.0.1:6443: connection refused")
 		return nil, func() {}, d
 	}
-	t.Cleanup(func() { objectResourceClient = prevResource })
+	t.Cleanup(func() { openObjectClient = prevResource })
 	sr := objectSchema(t)
 	_, prior, _ := objectStatePair(t)
 	planned := prior

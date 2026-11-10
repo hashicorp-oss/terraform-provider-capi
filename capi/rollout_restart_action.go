@@ -100,7 +100,7 @@ func (a *rolloutRestartAction) Invoke(
 	if resp.Diagnostics.HasError() {
 		return
 	}
-	client, cleanup, d := objectClientFor(ctx, data.Cluster)
+	client, cleanup, d := openObjectClient(ctx, data.Cluster)
 	defer cleanup()
 	resp.Diagnostics.Append(d...)
 	if d.HasError() {
@@ -115,7 +115,8 @@ func (a *rolloutRestartAction) Invoke(
 		resp.Diagnostics.AddError("Reading management cluster", err.Error())
 		return
 	}
-	core, err := catalog.CoreVersion()
+	// The core version decides the patch's shape whatever kind is rolled.
+	coreMD, err := coreKind(catalog, "MachineDeployment")
 	if err != nil {
 		resp.Diagnostics.AddError("Reading management cluster", err.Error())
 		return
@@ -125,7 +126,7 @@ func (a *rolloutRestartAction) Invoke(
 	case data.APIVersion.ValueString() != "":
 		gvk = gvkFor(data.APIVersion.ValueString(), kind)
 	case kind == "MachineDeployment":
-		gvk = k8sschema.GroupVersionKind{Group: "cluster.x-k8s.io", Version: core, Kind: kind}
+		gvk = coreMD
 	default:
 		gvk, err = catalog.ByKind(kind)
 		if err != nil {
@@ -149,7 +150,7 @@ func (a *rolloutRestartAction) Invoke(
 		clusterRefNamespace(ctx, data.Cluster),
 		data.Name.ValueString(),
 		k8stypes.MergePatchType,
-		rolloutRestartPatch(isContract(core), a.now()),
+		rolloutRestartPatch(isContract(coreMD.Version), a.now()),
 	); err != nil {
 		resp.Diagnostics.AddError("Restarting rollout", err.Error())
 	}

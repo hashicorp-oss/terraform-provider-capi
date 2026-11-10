@@ -456,11 +456,11 @@ func caaphCatalog() *capi.KindCatalog {
 // stubHelmChartProxyClient serves the resource's connection from client.
 func stubHelmChartProxyClient(t *testing.T, client *capi.ObjectClient) {
 	t.Helper()
-	prev := helmChartProxyClient
-	helmChartProxyClient = func(context.Context, types.Object) (*capi.ObjectClient, func(), diag.Diagnostics) {
+	prev := openObjectClient
+	openObjectClient = func(context.Context, types.Object) (*capi.ObjectClient, func(), diag.Diagnostics) {
 		return client, func() {}, nil
 	}
-	t.Cleanup(func() { helmChartProxyClient = prev })
+	t.Cleanup(func() { openObjectClient = prev })
 }
 
 // A refresh finds the canonical options.timeout ("10m0s"): the state keeps

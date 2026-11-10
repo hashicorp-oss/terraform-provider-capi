@@ -41,13 +41,6 @@ var (
 	_ resource.ResourceWithImportState  = &hardwareResource{}
 )
 
-// The connections capi_hardware opens, as variables so tests can serve them
-// from a fake cluster.
-var (
-	hardwareResourceClient = objectClientFor
-	hardwareImportClient   = importClient
-)
-
 // NewHardwareResource returns the capi_hardware resource.
 func NewHardwareResource() resource.Resource {
 	return &hardwareResource{}
@@ -590,7 +583,7 @@ func (r *hardwareResource) Update(
 	}
 	// A BMC removed from the configuration takes its objects with it.
 	if data.BMC.IsNull() && !prior.BMC.IsNull() {
-		client, cleanup, d := hardwareResourceClient(ctx, data.Cluster)
+		client, cleanup, d := openObjectClient(ctx, data.Cluster)
 		defer cleanup()
 		resp.Diagnostics.Append(d...)
 		if !d.HasError() {
@@ -632,7 +625,7 @@ func (r *hardwareResource) apply(
 	takeOver *capi.TakeOverReport,
 	diags *diag.Diagnostics,
 ) {
-	client, cleanup, d := hardwareResourceClient(ctx, data.Cluster)
+	client, cleanup, d := openObjectClient(ctx, data.Cluster)
 	defer cleanup()
 	diags.Append(d...)
 	if diags.HasError() {
@@ -753,7 +746,7 @@ func (r *hardwareResource) Read(
 		resp.Diagnostics.Append(resp.State.Set(ctx, &data)...)
 		return
 	}
-	client, cleanup, d := hardwareResourceClient(ctx, data.Cluster)
+	client, cleanup, d := openObjectClient(ctx, data.Cluster)
 	defer cleanup()
 	resp.Diagnostics.Append(d...)
 	if d.HasError() {
@@ -812,7 +805,7 @@ func (r *hardwareResource) Delete(
 	}
 	ctx, cancel := context.WithTimeout(ctx, deleteTimeout)
 	defer cancel()
-	client, cleanup, d := hardwareResourceClient(ctx, data.Cluster)
+	client, cleanup, d := openObjectClient(ctx, data.Cluster)
 	defer cleanup()
 	resp.Diagnostics.Append(d...)
 	if d.HasError() {
@@ -891,20 +884,12 @@ func (r *hardwareResource) ImportState(
 	if resp.Diagnostics.HasError() {
 		return
 	}
-	rest, conn, err := splitImportConnection(importedID)
+	namespace, name, conn, err := parseNamespacedImportID(importedID)
 	if err != nil {
 		resp.Diagnostics.AddError("Invalid import ID", err.Error())
 		return
 	}
-	parts := strings.Split(strings.TrimSpace(rest), "/")
-	if len(parts) != 2 || parts[0] == "" || parts[1] == "" {
-		resp.Diagnostics.AddError(
-			"Invalid import ID",
-			fmt.Sprintf("Expected namespace/name, got %q.", importedID),
-		)
-		return
-	}
-	client, cleanup, d := hardwareImportClient(ctx, conn, "")
+	client, cleanup, d := openImportClient(ctx, conn, "")
 	defer cleanup()
 	resp.Diagnostics.Append(d...)
 	if d.HasError() {
@@ -913,14 +898,14 @@ func (r *hardwareResource) ImportState(
 	hw, err := client.Get(
 		ctx,
 		gvkFor(capi.HardwareAPIVersion, capi.HardwareKind),
-		parts[0],
-		parts[1],
+		namespace,
+		name,
 	)
 	if err != nil {
 		resp.Diagnostics.AddError("Hardware not found", err.Error())
 		return
 	}
-	bmcLive, err := r.readBMC(ctx, client, parts[0], parts[1])
+	bmcLive, err := r.readBMC(ctx, client, namespace, name)
 	if err != nil {
 		resp.Diagnostics.AddError("Reading BMC objects", err.Error())
 		return
@@ -930,15 +915,15 @@ func (r *hardwareResource) ImportState(
 	if f.Cluster != "" {
 		clusterName = types.StringValue(f.Cluster)
 	}
-	ref, d := buildClusterRef(ctx, clusterName, parts[0], conn)
+	ref, d := buildClusterRef(ctx, clusterName, namespace, conn)
 	resp.Diagnostics.Append(d...)
 	data := hardwareResourceModel{
 		Timeouts: timeoutsNullValue(),
 		ID: types.StringValue(
-			strings.TrimSpace(rest),
+			namespace + "/" + name,
 		),
-		Name:      types.StringValue(parts[1]),
-		Namespace: types.StringValue(parts[0]),
+		Name:      types.StringValue(name),
+		Namespace: types.StringValue(namespace),
 		Cluster:   ref,
 		Network:   types.ObjectNull(networkAttrTypes()),
 		Disk:      types.ObjectNull(diskAttrTypes()),

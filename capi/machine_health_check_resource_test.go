@@ -287,11 +287,11 @@ func TestMachineHealthCheckResource_ReadKeepsTheConfiguredDurationSpelling(t *te
 	mhcGVK := gvkFor("cluster.x-k8s.io/v1beta2", "MachineHealthCheck")
 	client, fake := fakeObjectClient(t, clusterGVK, mhcGVK)
 	client = client.WithKindResolver(&countingResolver{catalog: fixtureCatalog(t, "core.yaml")})
-	prev := healthCheckClient
-	healthCheckClient = func(context.Context, types.Object) (*capi.ObjectClient, func(), diag.Diagnostics) {
+	prev := openObjectClient
+	openObjectClient = func(context.Context, types.Object) (*capi.ObjectClient, func(), diag.Diagnostics) {
 		return client, func() {}, nil
 	}
-	t.Cleanup(func() { healthCheckClient = prev })
+	t.Cleanup(func() { openObjectClient = prev })
 	live := renderMachineHealthCheck(healthCheckInputs{
 		Cluster:            "prod",
 		Namespace:          "capi",

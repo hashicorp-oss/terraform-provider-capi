@@ -96,14 +96,14 @@ func mergeInto(dst, src map[string]any) {
 // stubObjectClient serves capi_object's connections from client.
 func stubObjectClient(t *testing.T, client *capi.ObjectClient) {
 	t.Helper()
-	prevResource, prevImport := objectResourceClient, objectImportClient
-	objectResourceClient = func(context.Context, types.Object) (*capi.ObjectClient, func(), diag.Diagnostics) {
+	prevResource, prevImport := openObjectClient, openImportClient
+	openObjectClient = func(context.Context, types.Object) (*capi.ObjectClient, func(), diag.Diagnostics) {
 		return client, func() {}, nil
 	}
-	objectImportClient = func(context.Context, connectionModel, string) (*capi.ObjectClient, func(), diag.Diagnostics) {
+	openImportClient = func(context.Context, connectionModel, string) (*capi.ObjectClient, func(), diag.Diagnostics) {
 		return client, func() {}, nil
 	}
-	t.Cleanup(func() { objectResourceClient, objectImportClient = prevResource, prevImport })
+	t.Cleanup(func() { openObjectClient, openImportClient = prevResource, prevImport })
 }
 
 // appliesOf lists the server-side applies the fake received, in order.

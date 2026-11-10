@@ -148,14 +148,14 @@ var (
 // stubHardwareClient serves capi_hardware's connections from client.
 func stubHardwareClient(t *testing.T, client *capi.ObjectClient) {
 	t.Helper()
-	prevResource, prevImport := hardwareResourceClient, hardwareImportClient
-	hardwareResourceClient = func(context.Context, types.Object) (*capi.ObjectClient, func(), diag.Diagnostics) {
+	prevResource, prevImport := openObjectClient, openImportClient
+	openObjectClient = func(context.Context, types.Object) (*capi.ObjectClient, func(), diag.Diagnostics) {
 		return client, func() {}, nil
 	}
-	hardwareImportClient = func(context.Context, connectionModel, string) (*capi.ObjectClient, func(), diag.Diagnostics) {
+	openImportClient = func(context.Context, connectionModel, string) (*capi.ObjectClient, func(), diag.Diagnostics) {
 		return client, func() {}, nil
 	}
-	t.Cleanup(func() { hardwareResourceClient, hardwareImportClient = prevResource, prevImport })
+	t.Cleanup(func() { openObjectClient, openImportClient = prevResource, prevImport })
 }
 
 // netbootOf returns a Hardware's first interface's netboot block.

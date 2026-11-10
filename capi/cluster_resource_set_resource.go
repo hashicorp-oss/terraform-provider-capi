@@ -722,7 +722,7 @@ func (r *clusterResourceSetResource) kinds(
 	if err != nil {
 		return resourceSetKinds{}, err
 	}
-	core, err := catalog.CoreVersion()
+	cluster, err := coreKind(catalog, "Cluster")
 	if err != nil {
 		return resourceSetKinds{}, err
 	}
@@ -737,15 +737,7 @@ func (r *clusterResourceSetResource) kinds(
 	if err != nil {
 		return resourceSetKinds{}, err
 	}
-	return resourceSetKinds{
-		Set:     set,
-		Binding: binding,
-		Cluster: k8sschema.GroupVersionKind{
-			Group:   "cluster.x-k8s.io",
-			Version: core,
-			Kind:    "Cluster",
-		},
-	}, nil
+	return resourceSetKinds{Set: set, Binding: binding, Cluster: cluster}, nil
 }
 
 // matchedClusters lists the clusters the selector matches, sorted.
@@ -1129,7 +1121,7 @@ func (r *clusterResourceSetResource) apply(
 	takeOver *capi.TakeOverReport,
 	diags *diag.Diagnostics,
 ) {
-	client, cleanup, d := objectClientFor(ctx, data.Cluster)
+	client, cleanup, d := openObjectClient(ctx, data.Cluster)
 	defer cleanup()
 	diags.Append(d...)
 	if diags.HasError() {
@@ -1371,7 +1363,7 @@ func (r *clusterResourceSetResource) Read(
 		resp.Diagnostics.Append(resp.State.Set(ctx, &data)...)
 		return
 	}
-	client, cleanup, d := objectClientFor(ctx, data.Cluster)
+	client, cleanup, d := openObjectClient(ctx, data.Cluster)
 	defer cleanup()
 	resp.Diagnostics.Append(d...)
 	if d.HasError() {
@@ -1463,7 +1455,7 @@ func (r *clusterResourceSetResource) Delete(
 	}
 	ctx, cancel := context.WithTimeout(ctx, deleteTimeout)
 	defer cancel()
-	client, cleanup, d := objectClientFor(ctx, data.Cluster)
+	client, cleanup, d := openObjectClient(ctx, data.Cluster)
 	defer cleanup()
 	resp.Diagnostics.Append(d...)
 	if d.HasError() {
@@ -1527,20 +1519,12 @@ func (r *clusterResourceSetResource) ImportState(
 	if resp.Diagnostics.HasError() {
 		return
 	}
-	rest, conn, err := splitImportConnection(importedID)
+	namespace, name, conn, err := parseNamespacedImportID(importedID)
 	if err != nil {
 		resp.Diagnostics.AddError("Invalid import ID", err.Error())
 		return
 	}
-	parts := strings.Split(strings.TrimSpace(rest), "/")
-	if len(parts) != 2 || parts[0] == "" || parts[1] == "" {
-		resp.Diagnostics.AddError(
-			"Invalid import ID",
-			fmt.Sprintf("Expected namespace/name, got %q.", importedID),
-		)
-		return
-	}
-	client, cleanup, d := importClient(ctx, conn, "")
+	client, cleanup, d := openImportClient(ctx, conn, "")
 	defer cleanup()
 	resp.Diagnostics.Append(d...)
 	if d.HasError() {
@@ -1551,7 +1535,7 @@ func (r *clusterResourceSetResource) ImportState(
 		resp.Diagnostics.AddError("Resolving ClusterResourceSet", err.Error())
 		return
 	}
-	crs, err := client.Get(ctx, kinds.Set, parts[0], parts[1])
+	crs, err := client.Get(ctx, kinds.Set, namespace, name)
 	if err != nil {
 		resp.Diagnostics.AddError("ClusterResourceSet not found", err.Error())
 		return
@@ -1565,10 +1549,10 @@ func (r *clusterResourceSetResource) ImportState(
 	data := clusterResourceSetResourceModel{
 		Timeouts: timeoutsNullValue(),
 		ID: types.StringValue(
-			strings.TrimSpace(rest),
+			namespace + "/" + name,
 		),
-		Name:            types.StringValue(parts[1]),
-		Namespace:       types.StringValue(parts[0]),
+		Name:            types.StringValue(name),
+		Namespace:       types.StringValue(namespace),
 		Cluster:         types.ObjectNull(clusterRefAttrTypes()),
 		ClusterSelector: types.MapNull(types.StringType),
 		Strategy: types.StringValue(
@@ -1587,7 +1571,7 @@ func (r *clusterResourceSetResource) ImportState(
 	if len(selector) == 1 && selector[clusterNameLabel] != "" {
 		clusterName = types.StringValue(selector[clusterNameLabel])
 	}
-	ref, d := buildClusterRef(ctx, clusterName, parts[0], conn)
+	ref, d := buildClusterRef(ctx, clusterName, namespace, conn)
 	resp.Diagnostics.Append(d...)
 	data.Cluster = ref
 	setSelectorFromLive(

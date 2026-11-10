@@ -55,13 +55,6 @@ type machineDeploymentResource struct {
 	pd *providerData
 }
 
-// The connections capi_machine_deployment opens, as variables so tests can
-// serve them from a fake cluster.
-var (
-	nodeGroupClient       = objectClientFor
-	nodeGroupImportClient = importClient
-)
-
 // machineDeploymentResourceModel is the capi_machine_deployment model.
 type machineDeploymentResourceModel struct {
 	ID             types.String   `tfsdk:"id"`
@@ -574,14 +567,9 @@ func (r *machineDeploymentResource) facts(
 	if err != nil {
 		return clusterFacts{}, nil, err
 	}
-	core, err := catalog.CoreVersion()
+	clusterGVK, err := coreKind(catalog, "Cluster")
 	if err != nil {
 		return clusterFacts{}, nil, err
-	}
-	clusterGVK := k8sschema.GroupVersionKind{
-		Group:   "cluster.x-k8s.io",
-		Version: core,
-		Kind:    "Cluster",
 	}
 	cluster, err := client.Get(ctx, clusterGVK, namespace, name)
 	if err != nil {
@@ -593,16 +581,9 @@ func (r *machineDeploymentResource) facts(
 		if classNamespace == "" {
 			classNamespace = namespace
 		}
-		class, err = client.Get(
-			ctx,
-			k8sschema.GroupVersionKind{
-				Group:   "cluster.x-k8s.io",
-				Version: core,
-				Kind:    "ClusterClass",
-			},
-			classNamespace,
-			className,
-		)
+		classGVK := clusterGVK
+		classGVK.Kind = "ClusterClass"
+		class, err = client.Get(ctx, classGVK, classNamespace, className)
 		if err != nil && !errors.Is(err, capi.ErrObjectNotFound) {
 			return clusterFacts{}, nil, fmt.Errorf(
 				"reading ClusterClass %s/%s: %w",
@@ -742,7 +723,7 @@ func (r *machineDeploymentResource) apply(
 	takeOver *capi.TakeOverReport,
 	diags *diag.Diagnostics,
 ) {
-	client, cleanup, d := nodeGroupClient(ctx, data.Cluster)
+	client, cleanup, d := openObjectClient(ctx, data.Cluster)
 	defer cleanup()
 	diags.Append(d...)
 	if diags.HasError() {
@@ -1147,7 +1128,7 @@ func (r *machineDeploymentResource) Read(
 		resp.Diagnostics.Append(resp.State.Set(ctx, &data)...)
 		return
 	}
-	client, cleanup, d := nodeGroupClient(ctx, data.Cluster)
+	client, cleanup, d := openObjectClient(ctx, data.Cluster)
 	defer cleanup()
 	resp.Diagnostics.Append(d...)
 	if d.HasError() {
@@ -1264,7 +1245,7 @@ func (r *machineDeploymentResource) Delete(
 	if resp.Diagnostics.HasError() {
 		return
 	}
-	client, cleanup, d := nodeGroupClient(ctx, data.Cluster)
+	client, cleanup, d := openObjectClient(ctx, data.Cluster)
 	defer cleanup()
 	resp.Diagnostics.Append(d...)
 	if d.HasError() {
@@ -1429,7 +1410,7 @@ func (r *machineDeploymentResource) ImportState(
 		return
 	}
 	parts := []string{namespace, clusterName, name}
-	client, cleanup, d := nodeGroupImportClient(ctx, conn, clusterName)
+	client, cleanup, d := openImportClient(ctx, conn, clusterName)
 	defer cleanup()
 	resp.Diagnostics.Append(d...)
 	if d.HasError() {
@@ -1597,7 +1578,7 @@ func (r *machineDeploymentResource) adoptImported(
 	takeOver *capi.TakeOverReport,
 	diags *diag.Diagnostics,
 ) {
-	client, cleanup, d := nodeGroupClient(ctx, state.Cluster)
+	client, cleanup, d := openObjectClient(ctx, state.Cluster)
 	defer cleanup()
 	diags.Append(d...)
 	if diags.HasError() {

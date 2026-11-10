@@ -383,6 +383,14 @@ func removeConnection(conn *managementConnection) func() {
 	return func() { _ = os.RemoveAll(filepath.Dir(conn.KubeconfigPath)) }
 }
 
+// openObjectClient and openImportClient are how every resource, action and
+// import opens its connection (objectClientFor, importClient), as variables
+// so a test serves them from a fake cluster.
+var (
+	openObjectClient = objectClientFor
+	openImportClient = importClient
+)
+
 // objectClientFor opens the connection a cluster reference carries and
 // returns an object client on it and a cleanup that is never nil.
 func objectClientFor(
@@ -457,6 +465,22 @@ func splitImportConnection(id string) (string, connectionModel, error) {
 		Secrets:        types.MapNull(types.StringType),
 		SecretsCluster: types.StringNull(),
 	}, nil
+}
+
+// parseNamespacedImportID parses `namespace/name[@<context>]`, the import
+// ID of every resource that is one namespaced object.
+func parseNamespacedImportID(
+	id string,
+) (namespace, name string, conn connectionModel, err error) {
+	rest, conn, err := splitImportConnection(id)
+	if err != nil {
+		return "", "", conn, err
+	}
+	parts := strings.Split(strings.TrimSpace(rest), "/")
+	if len(parts) != 2 || parts[0] == "" || parts[1] == "" {
+		return "", "", conn, fmt.Errorf("expected namespace/name[@<context>], got %q", id)
+	}
+	return parts[0], parts[1], conn, nil
 }
 
 // expandHome expands a leading "~/" (or a bare "~") to the user's home.

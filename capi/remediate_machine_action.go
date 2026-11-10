@@ -84,13 +84,13 @@ func (a *remediateMachineAction) Invoke(
 	if resp.Diagnostics.HasError() {
 		return
 	}
-	client, cleanup, d := objectClientFor(ctx, data.Cluster)
+	client, cleanup, d := openObjectClient(ctx, data.Cluster)
 	defer cleanup()
 	resp.Diagnostics.Append(d...)
 	if d.HasError() {
 		return
 	}
-	gvk, err := a.coreGVK(ctx, client, "Machine")
+	gvk, err := coreGVK(ctx, client, "Machine")
 	if err != nil {
 		resp.Diagnostics.AddError("Resolving Machine", err.Error())
 		return

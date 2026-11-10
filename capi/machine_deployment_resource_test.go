@@ -727,14 +727,14 @@ func directNodeGroupModel(t *testing.T) machineDeploymentResourceModel {
 // stubNodeGroupClients serves the resource's connections from client.
 func stubNodeGroupClients(t *testing.T, client *capi.ObjectClient) {
 	t.Helper()
-	prevClient, prevImport := nodeGroupClient, nodeGroupImportClient
-	nodeGroupClient = func(context.Context, types.Object) (*capi.ObjectClient, func(), diag.Diagnostics) {
+	prevClient, prevImport := openObjectClient, openImportClient
+	openObjectClient = func(context.Context, types.Object) (*capi.ObjectClient, func(), diag.Diagnostics) {
 		return client, func() {}, nil
 	}
-	nodeGroupImportClient = func(context.Context, connectionModel, string) (*capi.ObjectClient, func(), diag.Diagnostics) {
+	openImportClient = func(context.Context, connectionModel, string) (*capi.ObjectClient, func(), diag.Diagnostics) {
 		return client, func() {}, nil
 	}
-	t.Cleanup(func() { nodeGroupClient, nodeGroupImportClient = prevClient, prevImport })
+	t.Cleanup(func() { openObjectClient, openImportClient = prevClient, prevImport })
 }
 
 // A direct-mode create lists the CRDs once (the cluster's facts, then the

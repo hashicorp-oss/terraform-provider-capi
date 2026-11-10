@@ -37,13 +37,6 @@ var (
 	_ resource.ResourceWithValidateConfig = &objectResource{}
 )
 
-// The connections capi_object opens, as variables so tests can serve them
-// from a fake cluster.
-var (
-	objectResourceClient = objectClientFor
-	objectImportClient   = importClient
-)
-
 // objectSeedFieldManagerSuffix names the field manager `seed` is applied
 // under: this provider's manager with the suffix, so takeover never strips
 // it (capi.ownManager).
@@ -415,7 +408,7 @@ func (r *objectResource) apply(
 	create bool,
 	diags *diag.Diagnostics,
 ) {
-	client, cleanup, d := objectResourceClient(ctx, data.Cluster)
+	client, cleanup, d := openObjectClient(ctx, data.Cluster)
 	defer cleanup()
 	diags.Append(d...)
 	if diags.HasError() {
@@ -646,7 +639,7 @@ func (r *objectResource) Read(
 		resp.Diagnostics.Append(resp.State.Set(ctx, &data)...)
 		return
 	}
-	client, cleanup, d := objectResourceClient(ctx, data.Cluster)
+	client, cleanup, d := openObjectClient(ctx, data.Cluster)
 	defer cleanup()
 	resp.Diagnostics.Append(d...)
 	if d.HasError() {
@@ -692,7 +685,7 @@ func (r *objectResource) Delete(
 	}
 	ctx, cancel := context.WithTimeout(ctx, deleteTimeout)
 	defer cancel()
-	client, cleanup, d := objectResourceClient(ctx, data.Cluster)
+	client, cleanup, d := openObjectClient(ctx, data.Cluster)
 	defer cleanup()
 	resp.Diagnostics.Append(d...)
 	if d.HasError() {
@@ -738,7 +731,7 @@ func (r *objectResource) ImportState(
 	if namespace == "" {
 		namespace = "default"
 	}
-	client, cleanup, d := objectImportClient(ctx, conn, "")
+	client, cleanup, d := openImportClient(ctx, conn, "")
 	defer cleanup()
 	resp.Diagnostics.Append(d...)
 	if d.HasError() {

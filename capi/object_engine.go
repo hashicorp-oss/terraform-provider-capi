@@ -553,6 +553,33 @@ func gvkFor(apiVersion, kind string) k8sschema.GroupVersionKind {
 	return gv.WithKind(kind)
 }
 
+// coreKind is a core (cluster.x-k8s.io) kind at the catalog's core version.
+func coreKind(
+	catalog *capi.KindCatalog,
+	kind string,
+) (k8sschema.GroupVersionKind, error) {
+	core, err := catalog.CoreVersion()
+	if err != nil {
+		return k8sschema.GroupVersionKind{}, err
+	}
+	return k8sschema.GroupVersionKind{Group: "cluster.x-k8s.io", Version: core, Kind: kind}, nil
+}
+
+// coreGVK lists the management cluster's catalog and resolves a core kind
+// at its core version; an operation that also needs the catalog lists it
+// once and calls coreKind.
+func coreGVK(
+	ctx context.Context,
+	client *capi.ObjectClient,
+	kind string,
+) (k8sschema.GroupVersionKind, error) {
+	catalog, err := client.Catalog(ctx)
+	if err != nil {
+		return k8sschema.GroupVersionKind{}, err
+	}
+	return coreKind(catalog, kind)
+}
+
 // dynamicFromGo builds a dynamic attribute value from any plain Go value
 // (nil is null).
 func dynamicFromGo(v any) (types.Dynamic, diag.Diagnostics) {

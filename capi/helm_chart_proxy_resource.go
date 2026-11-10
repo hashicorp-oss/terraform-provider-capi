@@ -65,10 +65,6 @@ type helmChartProxyResource struct {
 	pd *providerData
 }
 
-// The connection capi_helm_chart_proxy opens, as a variable so tests can
-// serve it from a fake cluster.
-var helmChartProxyClient = objectClientFor
-
 // helmChartProxyResourceModel is the capi_helm_chart_proxy model.
 type helmChartProxyResourceModel struct {
 	ID              types.String   `tfsdk:"id"`
@@ -1553,7 +1549,7 @@ func (r *helmChartProxyResource) apply(
 	takeOver *capi.TakeOverReport,
 	diags *diag.Diagnostics,
 ) {
-	client, cleanup, d := helmChartProxyClient(ctx, data.Cluster)
+	client, cleanup, d := openObjectClient(ctx, data.Cluster)
 	defer cleanup()
 	diags.Append(d...)
 	if diags.HasError() {
@@ -1629,7 +1625,7 @@ func (r *helmChartProxyResource) Read(
 		resp.Diagnostics.Append(resp.State.Set(ctx, &data)...)
 		return
 	}
-	client, cleanup, d := helmChartProxyClient(ctx, data.Cluster)
+	client, cleanup, d := openObjectClient(ctx, data.Cluster)
 	defer cleanup()
 	resp.Diagnostics.Append(d...)
 	if d.HasError() {
@@ -1696,7 +1692,7 @@ func (r *helmChartProxyResource) Delete(
 	}
 	ctx, cancel := context.WithTimeout(ctx, deleteTimeout)
 	defer cancel()
-	client, cleanup, d := helmChartProxyClient(ctx, data.Cluster)
+	client, cleanup, d := openObjectClient(ctx, data.Cluster)
 	defer cleanup()
 	resp.Diagnostics.Append(d...)
 	if d.HasError() {
@@ -1786,14 +1782,9 @@ func (r *helmChartProxyResource) orphanedReleases(
 	if err != nil {
 		return nil, err
 	}
-	core, err := kinds.catalog.CoreVersion()
+	clusterGVK, err := coreKind(kinds.catalog, "Cluster")
 	if err != nil {
 		return nil, err
-	}
-	clusterGVK := k8sschema.GroupVersionKind{
-		Group:   "cluster.x-k8s.io",
-		Version: core,
-		Kind:    "Cluster",
 	}
 	var orphans []unstructured.Unstructured
 	for i := range list {
@@ -1851,20 +1842,12 @@ func (r *helmChartProxyResource) ImportState(
 	if resp.Diagnostics.HasError() {
 		return
 	}
-	rest, conn, err := splitImportConnection(importedID)
+	namespace, name, conn, err := parseNamespacedImportID(importedID)
 	if err != nil {
 		resp.Diagnostics.AddError("Invalid import ID", err.Error())
 		return
 	}
-	parts := strings.Split(strings.TrimSpace(rest), "/")
-	if len(parts) != 2 || parts[0] == "" || parts[1] == "" {
-		resp.Diagnostics.AddError(
-			"Invalid import ID",
-			fmt.Sprintf("Expected namespace/name, got %q.", importedID),
-		)
-		return
-	}
-	client, cleanup, d := importClient(ctx, conn, "")
+	client, cleanup, d := openImportClient(ctx, conn, "")
 	defer cleanup()
 	resp.Diagnostics.Append(d...)
 	if d.HasError() {
@@ -1876,12 +1859,12 @@ func (r *helmChartProxyResource) ImportState(
 		return
 	}
 	proxyGVK, releaseGVK := kinds.proxy, kinds.release
-	obj, err := client.Get(ctx, proxyGVK, parts[0], parts[1])
+	obj, err := client.Get(ctx, proxyGVK, namespace, name)
 	if err != nil {
 		resp.Diagnostics.AddError("HelmChartProxy not found", err.Error())
 		return
 	}
-	releases, _, err := r.releases(ctx, client, releaseGVK, parts[0], parts[1])
+	releases, _, err := r.releases(ctx, client, releaseGVK, namespace, name)
 	if err != nil {
 		resp.Diagnostics.AddError("Reading helm releases", err.Error())
 		return
@@ -1890,10 +1873,10 @@ func (r *helmChartProxyResource) ImportState(
 	data := helmChartProxyResourceModel{
 		Timeouts: timeoutsNullValue(),
 		ID: types.StringValue(
-			strings.TrimSpace(rest),
+			namespace + "/" + name,
 		),
-		Name:            types.StringValue(parts[1]),
-		Namespace:       types.StringValue(parts[0]),
+		Name:            types.StringValue(name),
+		Namespace:       types.StringValue(namespace),
 		Cluster:         types.ObjectNull(clusterRefAttrTypes()),
 		ClusterSelector: types.MapNull(types.StringType),
 		Chart: types.ObjectNull(
@@ -1918,7 +1901,7 @@ func (r *helmChartProxyResource) ImportState(
 	if len(live.ClusterSelector) == 1 && live.ClusterSelector[clusterNameLabel] != "" {
 		clusterName = types.StringValue(live.ClusterSelector[clusterNameLabel])
 	}
-	ref, d := buildClusterRef(ctx, clusterName, parts[0], conn)
+	ref, d := buildClusterRef(ctx, clusterName, namespace, conn)
 	resp.Diagnostics.Append(d...)
 	data.Cluster = ref
 	resp.Diagnostics.Append(r.setFromLive(ctx, &data, live)...)

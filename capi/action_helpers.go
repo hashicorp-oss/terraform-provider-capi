@@ -9,8 +9,6 @@ import (
 
 	"github.com/hashicorp/terraform-plugin-framework/action"
 	"github.com/hashicorp/terraform-plugin-framework/types"
-	"github.com/tinkerbell-community/terraform-provider-capi/internal/capi"
-	k8sschema "k8s.io/apimachinery/pkg/runtime/schema"
 )
 
 // actionBase carries the provider connection.
@@ -42,23 +40,6 @@ func progress(resp *action.InvokeResponse, format string, args ...any) {
 	if resp.SendProgress != nil {
 		resp.SendProgress(action.InvokeProgressEvent{Message: fmt.Sprintf(format, args...)})
 	}
-}
-
-// coreGVK resolves a core kind at the management cluster's core version.
-func (a *actionBase) coreGVK(
-	ctx context.Context,
-	client *capi.ObjectClient,
-	kind string,
-) (k8sschema.GroupVersionKind, error) {
-	catalog, err := client.Catalog(ctx)
-	if err != nil {
-		return k8sschema.GroupVersionKind{}, err
-	}
-	core, err := catalog.CoreVersion()
-	if err != nil {
-		return k8sschema.GroupVersionKind{}, err
-	}
-	return k8sschema.GroupVersionKind{Group: "cluster.x-k8s.io", Version: core, Kind: kind}, nil
 }
 
 // namespaceOf is a namespace attribute's value, "default" when it is unset.

@@ -51,10 +51,6 @@ type machineHealthCheckResource struct {
 	pd *providerData
 }
 
-// The connection capi_machine_health_check opens, as a variable so tests can
-// serve it from a fake cluster.
-var healthCheckClient = objectClientFor
-
 // machineHealthCheckResourceModel is the capi_machine_health_check model.
 type machineHealthCheckResourceModel struct {
 	ID                         types.String   `tfsdk:"id"`
@@ -1034,7 +1030,7 @@ func (r *machineHealthCheckResource) apply(
 	takeOver *capi.TakeOverReport,
 	diags *diag.Diagnostics,
 ) {
-	client, cleanup, d := healthCheckClient(ctx, data.Cluster)
+	client, cleanup, d := openObjectClient(ctx, data.Cluster)
 	defer cleanup()
 	diags.Append(d...)
 	if diags.HasError() {
@@ -1102,16 +1098,11 @@ func (r *machineHealthCheckResource) facts(
 	if err != nil {
 		return clusterFacts{}, err
 	}
-	core, err := catalog.CoreVersion()
+	clusterGVK, err := coreKind(catalog, "Cluster")
 	if err != nil {
 		return clusterFacts{}, err
 	}
-	obj, err := client.Get(
-		ctx,
-		k8sschema.GroupVersionKind{Group: "cluster.x-k8s.io", Version: core, Kind: "Cluster"},
-		namespace,
-		cluster,
-	)
+	obj, err := client.Get(ctx, clusterGVK, namespace, cluster)
 	if err != nil {
 		return clusterFacts{}, fmt.Errorf("reading Cluster %s/%s: %w", namespace, cluster, err)
 	}
@@ -1142,26 +1133,16 @@ func (r *machineHealthCheckResource) Read(
 		resp.Diagnostics.Append(resp.State.Set(ctx, &data)...)
 		return
 	}
-	client, cleanup, d := healthCheckClient(ctx, data.Cluster)
+	client, cleanup, d := openObjectClient(ctx, data.Cluster)
 	defer cleanup()
 	resp.Diagnostics.Append(d...)
 	if d.HasError() {
 		return
 	}
-	catalog, err := client.Catalog(ctx)
+	gvk, err := coreGVK(ctx, client, "MachineHealthCheck")
 	if err != nil {
 		resp.Diagnostics.AddError("Reading management cluster", err.Error())
 		return
-	}
-	core, err := catalog.CoreVersion()
-	if err != nil {
-		resp.Diagnostics.AddError("Reading management cluster", err.Error())
-		return
-	}
-	gvk := k8sschema.GroupVersionKind{
-		Group:   "cluster.x-k8s.io",
-		Version: core,
-		Kind:    "MachineHealthCheck",
 	}
 	obj, found, d := readLive(
 		ctx,
@@ -1204,7 +1185,7 @@ func (r *machineHealthCheckResource) Delete(
 	}
 	ctx, cancel := context.WithTimeout(ctx, deleteTimeout)
 	defer cancel()
-	client, cleanup, d := healthCheckClient(ctx, data.Cluster)
+	client, cleanup, d := openObjectClient(ctx, data.Cluster)
 	defer cleanup()
 	resp.Diagnostics.Append(d...)
 	if d.HasError() {
@@ -1212,20 +1193,10 @@ func (r *machineHealthCheckResource) Delete(
 	}
 	_, timeout, d := objectWaitFromModel(ctx, data.Wait, healthCheckWaitDefaults)
 	resp.Diagnostics.Append(d...)
-	catalog, err := client.Catalog(ctx)
+	gvk, err := coreGVK(ctx, client, "MachineHealthCheck")
 	if err != nil {
 		resp.Diagnostics.AddError("Reading management cluster", err.Error())
 		return
-	}
-	core, err := catalog.CoreVersion()
-	if err != nil {
-		resp.Diagnostics.AddError("Reading management cluster", err.Error())
-		return
-	}
-	gvk := k8sschema.GroupVersionKind{
-		Group:   "cluster.x-k8s.io",
-		Version: core,
-		Kind:    "MachineHealthCheck",
 	}
 	resp.Diagnostics.Append(
 		deleteAndWait(
@@ -1249,56 +1220,38 @@ func (r *machineHealthCheckResource) ImportState(
 	if resp.Diagnostics.HasError() {
 		return
 	}
-	rest, conn, err := splitImportConnection(importedID)
+	namespace, name, conn, err := parseNamespacedImportID(importedID)
 	if err != nil {
 		resp.Diagnostics.AddError("Invalid import ID", err.Error())
 		return
 	}
-	parts := strings.Split(strings.TrimSpace(rest), "/")
-	if len(parts) != 2 || parts[0] == "" || parts[1] == "" {
-		resp.Diagnostics.AddError(
-			"Invalid import ID",
-			fmt.Sprintf("Expected namespace/name, got %q.", importedID),
-		)
-		return
-	}
-	client, cleanup, d := importClient(ctx, conn, "")
+	client, cleanup, d := openImportClient(ctx, conn, "")
 	defer cleanup()
 	resp.Diagnostics.Append(d...)
 	if d.HasError() {
 		return
 	}
-	catalog, err := client.Catalog(ctx)
+	gvk, err := coreGVK(ctx, client, "MachineHealthCheck")
 	if err != nil {
 		resp.Diagnostics.AddError("Reading management cluster", err.Error())
 		return
 	}
-	core, err := catalog.CoreVersion()
-	if err != nil {
-		resp.Diagnostics.AddError("Reading management cluster", err.Error())
-		return
-	}
-	gvk := k8sschema.GroupVersionKind{
-		Group:   "cluster.x-k8s.io",
-		Version: core,
-		Kind:    "MachineHealthCheck",
-	}
-	obj, err := client.Get(ctx, gvk, parts[0], parts[1])
+	obj, err := client.Get(ctx, gvk, namespace, name)
 	if err != nil {
 		resp.Diagnostics.AddError("Machine health check not found", err.Error())
 		return
 	}
 	live := readLiveHealthCheck(obj)
-	ref, d := buildClusterRef(ctx, types.StringValue(live.Cluster), parts[0], conn)
+	ref, d := buildClusterRef(ctx, types.StringValue(live.Cluster), namespace, conn)
 	resp.Diagnostics.Append(d...)
 	data := machineHealthCheckResourceModel{
 		Timeouts: timeoutsNullValue(),
 		ID: types.StringValue(
-			strings.TrimSpace(rest),
+			namespace + "/" + name,
 		),
 		Cluster:       ref,
-		Namespace:     types.StringValue(parts[0]),
-		Name:          types.StringValue(parts[1]),
+		Namespace:     types.StringValue(namespace),
+		Name:          types.StringValue(name),
 		Wait:          types.ObjectNull(objectWaitAttrTypes()),
 		Manifest:      types.StringNull(),
 		LastOperation: lastOperationNull(),
