@@ -170,6 +170,10 @@ type ClusterResult struct {
 	// ProviderSecrets are provider-specific secrets to persist in state (see
 	// Cluster.ProviderSecrets).
 	ProviderSecrets map[string]string
+
+	// Inputs are the Cluster's live inputs a refresh compares with the
+	// configured ones (GetClusterInfo; nil when they could not be read).
+	Inputs *LiveInputs
 }
 
 // CreateClusterOptions configures the full cluster creation workflow.

@@ -34,6 +34,10 @@ type clusterStub struct {
 	waitErr error
 	getErr  error
 	deleted *[]string
+	// spec, when set, is the live Cluster's spec; controlPlane, when set,
+	// is the control-plane object its controlPlaneRef names.
+	spec         map[string]any
+	controlPlane *unstructured.Unstructured
 }
 
 func (clusterStub) Apply(context.Context, *capi.Cluster, []byte) error { return nil }
@@ -57,12 +61,16 @@ func (s clusterStub) Get(
 	if s.getErr != nil {
 		return nil, s.getErr
 	}
-	return &unstructured.Unstructured{Object: map[string]any{
+	obj := &unstructured.Unstructured{Object: map[string]any{
 		"metadata": map[string]any{"name": name, "namespace": namespace},
 		"status": map[string]any{"conditions": []any{
 			map[string]any{"type": "Available", "status": "True", "reason": "Fresh"},
 		}},
-	}}, nil
+	}}
+	if s.spec != nil {
+		obj.Object["spec"] = runtime.DeepCopyJSON(s.spec)
+	}
+	return obj, nil
 }
 
 // objectClients serves the manager's object client (GetClusterInfo reads
@@ -76,7 +84,17 @@ func (s clusterStub) objectClients(t *testing.T) func(*capi.Cluster) (*capi.Obje
 		Version: "v1beta2",
 		Kind:    "Cluster",
 	}
-	client, fake := fakeObjectClient(t, gvk)
+	cpGVK := k8sschema.GroupVersionKind{
+		Group:   "controlplane.cluster.x-k8s.io",
+		Version: "v1beta2",
+		Kind:    "KubeadmControlPlane",
+	}
+	client, fake := fakeObjectClient(t, gvk, cpGVK)
+	if s.controlPlane != nil {
+		if err := fake.Tracker().Add(s.controlPlane); err != nil {
+			t.Fatal(err)
+		}
+	}
 	fake.PrependReactor(
 		"get",
 		"clusters",

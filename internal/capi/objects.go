@@ -290,6 +290,32 @@ func (c *ObjectClient) Get(
 	return obj, nil
 }
 
+// GetByGroupKind reads one object of a kind in the version the API server
+// prefers: what a v1beta2 reference (apiGroup, kind, name) can reach without
+// the CRD catalog.
+func (c *ObjectClient) GetByGroupKind(
+	ctx context.Context,
+	gk schema.GroupKind,
+	namespace, name string,
+) (*unstructured.Unstructured, error) {
+	mapping, err := c.mapper.RESTMapping(gk)
+	if c.retryMapping(err) {
+		mapping, err = c.mapper.RESTMapping(gk)
+	}
+	if err != nil {
+		if meta.IsNoMatchError(err) {
+			return nil, fmt.Errorf(
+				"%w: no resource serves %s on %s",
+				ErrObjectNotFound,
+				gk,
+				c.cluster.Name,
+			)
+		}
+		return nil, fmt.Errorf("resolving %s on %s: %w", gk, c.cluster.Name, err)
+	}
+	return c.Get(ctx, mapping.GroupVersionKind, namespace, name)
+}
+
 // List lists objects of a kind in a namespace (every namespace when empty
 // for namespaced kinds is not supported; pass the namespace). A missing
 // kind lists nothing.

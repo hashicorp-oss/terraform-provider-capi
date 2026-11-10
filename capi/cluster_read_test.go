@@ -15,11 +15,14 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/hashicorp/terraform-plugin-framework/attr"
 	"github.com/hashicorp/terraform-plugin-framework/path"
 	"github.com/hashicorp/terraform-plugin-framework/tfsdk"
 	"github.com/hashicorp/terraform-plugin-framework/types"
+	"github.com/hashicorp/terraform-plugin-framework/types/basetypes"
 	"github.com/hashicorp/terraform-plugin-go/tfprotov6"
 	"github.com/tinkerbell-community/terraform-provider-capi/internal/capi"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/client-go/tools/clientcmd"
 )
 
@@ -548,4 +551,192 @@ func TestBootstrapNameFrom(t *testing.T) {
 		!bootstrapStarted(phase(capi.PhaseBootstrapping), cp) {
 		t.Error("a later phase, or a recorded bootstrap, means one was started")
 	}
+}
+
+// kubeadmControlPlane is a live KubeadmControlPlane with a version and a
+// replica count.
+func kubeadmControlPlane(
+	namespace, name, version string,
+	replicas int64,
+) *unstructured.Unstructured {
+	obj := &unstructured.Unstructured{Object: map[string]any{}}
+	obj.SetAPIVersion("controlplane.cluster.x-k8s.io/v1beta2")
+	obj.SetKind("KubeadmControlPlane")
+	obj.SetNamespace(namespace)
+	obj.SetName(name)
+	obj.Object["spec"] = map[string]any{"version": version, "replicas": replicas}
+	return obj
+}
+
+// directClusterSpec is a direct-mode Cluster's spec naming its control plane.
+func directClusterSpec(controlPlane string, network map[string]any) map[string]any {
+	spec := map[string]any{
+		"controlPlaneRef": map[string]any{
+			"apiGroup": "controlplane.cluster.x-k8s.io",
+			"kind":     "KubeadmControlPlane",
+			"name":     controlPlane,
+		},
+	}
+	if network != nil {
+		spec["clusterNetwork"] = network
+	}
+	return spec
+}
+
+// A refresh reads the version and replica count back from the control
+// plane: an edit out of band plans the revert (and the rollout warning)
+// instead of being re-applied silently by the next update.
+func TestClusterResource_ReadRefreshesDriftedInputs(t *testing.T) {
+	ctx := context.Background()
+	stubClusterManager(t, clusterStub{
+		spec: directClusterSpec("dev-control-plane", map[string]any{
+			"serviceDomain": "cluster.local",
+			"pods":          map[string]any{"cidrBlocks": []any{"10.244.0.0/16"}},
+		}),
+		controlPlane: kubeadmControlPlane("default", "dev-control-plane", "v1.32.0", 3),
+	})
+	state := storedExternalCluster(t)
+	var cp controlPlaneSpecModel
+	if d := state.ControlPlane.As(ctx, &cp, basetypes.ObjectAsOptions{}); d.HasError() {
+		t.Fatal(d)
+	}
+	cp.Replicas = types.Int64Value(1)
+	state.ControlPlane = mustObject(t, ctx, controlPlaneSpecAttrTypes(), cp)
+	server := newClusterServer(t)
+	resp := readCluster(t, server, &state, nil)
+	if errs := diagnosticsOf(resp.Diagnostics, tfprotov6.DiagnosticSeverityError); len(errs) != 0 {
+		t.Fatal(errs)
+	}
+	st, ok := server.state(t, resp.NewState)
+	if !ok {
+		t.Fatal("the resource must stay in state")
+	}
+	var got clusterResourceModel
+	if d := st.Get(ctx, &got); d.HasError() {
+		t.Fatal(d)
+	}
+	if got.KubernetesVersion.ValueString() != "v1.32.0" {
+		t.Errorf("kubernetes_version = %v, want the live v1.32.0", got.KubernetesVersion)
+	}
+	if d := got.ControlPlane.As(ctx, &cp, basetypes.ObjectAsOptions{}); d.HasError() {
+		t.Fatal(d)
+	}
+	if cp.Replicas.ValueInt64() != 3 {
+		t.Errorf("control_plane.replicas = %v, want the live 3", cp.Replicas)
+	}
+	// A network the configuration leaves out is the controller's default,
+	// never drift.
+	if !got.Network.IsNull() {
+		t.Errorf("network = %v, want null as configured", got.Network)
+	}
+
+	// An unconfigured replica count is the controller's default too, and a
+	// cluster whose create has not finished is not the truth yet.
+	state = storedExternalCluster(t)
+	var status statusModel
+	if d := state.Status.As(ctx, &status, basetypes.ObjectAsOptions{}); d.HasError() {
+		t.Fatal(d)
+	}
+	status.Phase = types.StringValue(string(capi.PhaseMoved))
+	state.Status = mustObject(t, ctx, statusAttrTypes(), status)
+	resp = readCluster(t, server, &state, nil)
+	st, _ = server.state(t, resp.NewState)
+	if d := st.Get(ctx, &got); d.HasError() {
+		t.Fatal(d)
+	}
+	if got.KubernetesVersion.ValueString() != "v1.31.0" {
+		t.Errorf("kubernetes_version = %v before the create finished, want the configured v1.31.0",
+			got.KubernetesVersion)
+	}
+}
+
+// The members of `network` and the topology variables the configuration
+// sets are refreshed one by one; what it leaves out stays out, and an
+// equal value keeps its spelling.
+func TestRefreshInputs_ProjectsOntoTheConfiguration(t *testing.T) {
+	ctx := context.Background()
+	network := func(pods []string, domain types.String) types.Object {
+		t.Helper()
+		var cidrs types.Object
+		if pods == nil {
+			cidrs = types.ObjectNull(networkRangesAttrTypes())
+		} else {
+			cidrs = mustObject(t, ctx, networkRangesAttrTypes(), networkRangesModel{
+				CIDRBlocks: types.ListValueMust(types.StringType, stringValues(pods)),
+			})
+		}
+		return mustObject(t, ctx, clusterNetworkAttrTypes(), clusterNetworkModel{
+			ControlPlaneEndpoint: types.ObjectNull(endpointAttrTypes()),
+			Pods:                 cidrs,
+			Services:             types.ObjectNull(networkRangesAttrTypes()),
+			ServiceDomain:        domain,
+		})
+	}
+	variables := func(m map[string]any) types.Dynamic {
+		t.Helper()
+		v, d := dynamicFromMap(m)
+		if d.HasError() {
+			t.Fatal(d)
+		}
+		return v
+	}
+	live := &capi.LiveInputs{
+		Topology:          true,
+		KubernetesVersion: "v1.31.0",
+		Network: capi.NetworkConfig{
+			PodCIDRs:      []string{"10.244.0.0/16"},
+			ServiceCIDRs:  []string{"10.96.0.0/12"},
+			ServiceDomain: "cluster.local",
+		},
+		Variables: map[string]any{"talosVersion": "v1.13", "defaulted": true},
+	}
+	data := storedExternalCluster(t)
+	data.Network = network([]string{"10.244.0.0/16"}, types.StringNull())
+	data.Variables = variables(map[string]any{"talosVersion": "v1.13"})
+	before := data
+	if d := refreshInputs(ctx, &data, live); d.HasError() {
+		t.Fatal(d)
+	}
+	if !data.Network.Equal(before.Network) || !data.Variables.Equal(before.Variables) ||
+		!data.KubernetesVersion.Equal(before.KubernetesVersion) {
+		t.Errorf("an equal configuration changed: network %v, variables %v",
+			data.Network, data.Variables)
+	}
+
+	// The pod range and the variable changed live; the service range and
+	// the defaulted variable stay out of the configuration.
+	live.Network.PodCIDRs = []string{"10.200.0.0/16"}
+	live.Variables["talosVersion"] = "v1.14"
+	if d := refreshInputs(ctx, &data, live); d.HasError() {
+		t.Fatal(d)
+	}
+	if want := network([]string{"10.200.0.0/16"}, types.StringNull()); !data.Network.Equal(want) {
+		t.Errorf("network = %v, want %v", data.Network, want)
+	}
+	if want := variables(
+		map[string]any{"talosVersion": "v1.14"},
+	); !sameInput(
+		data.Variables,
+		want,
+	) {
+		t.Errorf("variables = %v, want %v", data.Variables, want)
+	}
+
+	// A variable the Cluster lost is drift too: it leaves the state so the
+	// plan adds it back.
+	delete(live.Variables, "talosVersion")
+	if d := refreshInputs(ctx, &data, live); d.HasError() {
+		t.Fatal(d)
+	}
+	if want := variables(map[string]any{}); !sameInput(data.Variables, want) {
+		t.Errorf("variables = %v, want none", data.Variables)
+	}
+}
+
+func stringValues(in []string) []attr.Value {
+	out := make([]attr.Value, len(in))
+	for i, s := range in {
+		out[i] = types.StringValue(s)
+	}
+	return out
 }

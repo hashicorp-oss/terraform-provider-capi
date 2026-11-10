@@ -387,3 +387,75 @@ func TestReadLiveCluster_NotFound(t *testing.T) {
 		t.Errorf("err = %v, want ErrClusterNotFound", err)
 	}
 }
+
+// ReadLiveInputs reads what the Cluster carries: the topology's version,
+// replicas and variables in class mode; the control plane's version and
+// replicas, by its controlPlaneRef, in direct mode.
+func TestReadLiveInputs(t *testing.T) {
+	ctx := context.Background()
+	topology := liveCluster("capi", "test", "")
+	topology.Object["spec"] = map[string]any{
+		"topology": map[string]any{
+			"version":      "v1.31.0",
+			"controlPlane": map[string]any{"replicas": int64(3)},
+			"variables": []any{
+				map[string]any{"name": "talosVersion", "value": "v1.13"},
+				map[string]any{"name": "flags", "value": map[string]any{"a": true}},
+			},
+		},
+		"clusterNetwork": map[string]any{
+			"pods": map[string]any{"cidrBlocks": []any{"10.244.0.0/16"}},
+		},
+	}
+	client, _ := newFakeObjectClient(t, topology)
+	in, err := ReadLiveInputs(ctx, client, topology)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !in.Topology || in.KubernetesVersion != "v1.31.0" || in.ControlPlaneReplicas == nil ||
+		*in.ControlPlaneReplicas != 3 || in.Network.PodCIDRs[0] != "10.244.0.0/16" {
+		t.Errorf("inputs = %+v", in)
+	}
+	if in.Variables["talosVersion"] != "v1.13" {
+		t.Errorf("variables = %v", in.Variables)
+	}
+	if flags, ok := in.Variables["flags"].(map[string]any); !ok || flags["a"] != true {
+		t.Errorf("variables = %v, want the object value as is", in.Variables)
+	}
+
+	direct := liveCluster("default", "test", "")
+	direct.Object["spec"] = map[string]any{
+		"controlPlaneRef": map[string]any{
+			"apiGroup": "controlplane.cluster.x-k8s.io",
+			"kind":     "KubeadmControlPlane",
+			"name":     "test-control-plane",
+		},
+	}
+	cp := &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": "controlplane.cluster.x-k8s.io/v1beta2",
+		"kind":       "KubeadmControlPlane",
+		"metadata":   map[string]any{"name": "test-control-plane", "namespace": "default"},
+		"spec":       map[string]any{"version": "v1.30.0", "replicas": int64(1)},
+	}}
+	client, _ = newFakeObjectClient(t, direct, cp)
+	in, err = ReadLiveInputs(ctx, client, direct)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if in.Topology || in.KubernetesVersion != "v1.30.0" || in.ControlPlaneReplicas == nil ||
+		*in.ControlPlaneReplicas != 1 || in.Variables != nil {
+		t.Errorf("inputs = %+v", in)
+	}
+
+	// A control plane that cannot be read fails the inputs, not the refresh:
+	// GetClusterInfo leaves them nil.
+	client, _ = newFakeObjectClient(t, direct)
+	if _, err := ReadLiveInputs(ctx, client, direct); !errors.Is(err, ErrObjectNotFound) {
+		t.Errorf("err = %v, want not found", err)
+	}
+	mgr, _ := infoManager(t, direct)
+	result, err := mgr.GetClusterInfo(ctx, "/tmp/mgmt", "test", "default")
+	if err != nil || result.Inputs != nil {
+		t.Errorf("result.Inputs = %+v, err = %v; want nil inputs and no error", result.Inputs, err)
+	}
+}

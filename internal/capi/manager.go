@@ -1236,6 +1236,10 @@ func (m *Manager) GetClusterInfo(
 	}
 	result.Conditions = ClusterConditions(obj)
 	result.Phase = PhaseReady
+	if result.Inputs, err = ReadLiveInputs(ctx, client, obj); err != nil {
+		m.logger.Printf("Warning: could not read the inputs of cluster %s: %v", clusterName, err)
+		result.Inputs = nil
+	}
 
 	return result, nil
 }

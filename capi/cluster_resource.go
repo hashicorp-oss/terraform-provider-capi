@@ -905,6 +905,10 @@ func (r *clusterResource) Read(
 		phase = capi.Phase(prevStatus.Phase.ValueString())
 	}
 	resp.Diagnostics.Append(setStatusWithFallback(ctx, &data, result, prevStatus, phase)...)
+	if phase == capi.PhaseReady {
+		// The inputs the Cluster carries, once it is the truth (cluster_drift.go).
+		resp.Diagnostics.Append(refreshInputs(ctx, &data, result.Inputs)...)
+	}
 	resp.Diagnostics.Append(setRef(ctx, &data)...)
 	if resp.Diagnostics.HasError() {
 		return
