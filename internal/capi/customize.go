@@ -9,6 +9,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"maps"
+	"slices"
 	"strings"
 
 	jsonpatch "github.com/evanphx/json-patch/v5"
@@ -176,8 +178,8 @@ func customizeContainers(obj *unstructured.Unstructured, overrides []ContainerCo
 			}
 			if len(override.Args) > 0 {
 				args := containerArgs(cMap)
-				for k, v := range override.Args {
-					args = setArg(args, k, v)
+				for _, k := range slices.Sorted(maps.Keys(override.Args)) {
+					args = setArg(args, k, override.Args[k])
 				}
 				cMap["args"] = args
 			}
@@ -244,15 +246,18 @@ func customizeManager(
 			if cfg.Verbosity != nil {
 				args = setArg(args, "--v", fmt.Sprintf("%d", *cfg.Verbosity))
 			}
+			// Maps are emitted in key order: the rendered args are the same
+			// on every run, so an unrelated upgrade does not roll the
+			// controller for a reordered flag.
 			if len(cfg.FeatureGates) > 0 {
 				gates := make([]string, 0, len(cfg.FeatureGates))
-				for k, v := range cfg.FeatureGates {
-					gates = append(gates, fmt.Sprintf("%s=%t", k, v))
+				for _, k := range slices.Sorted(maps.Keys(cfg.FeatureGates)) {
+					gates = append(gates, fmt.Sprintf("%s=%t", k, cfg.FeatureGates[k]))
 				}
 				args = setArg(args, "--feature-gates", strings.Join(gates, ","))
 			}
-			for k, v := range cfg.AdditionalArgs {
-				args = setArg(args, k, v)
+			for _, k := range slices.Sorted(maps.Keys(cfg.AdditionalArgs)) {
+				args = setArg(args, k, cfg.AdditionalArgs[k])
 			}
 
 			cMap["args"] = args
