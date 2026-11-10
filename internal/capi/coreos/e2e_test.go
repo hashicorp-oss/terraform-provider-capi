@@ -45,7 +45,7 @@ import (
 //	podman run --rm -d --name coreos-e2e --device /dev/kvm -p 16443:16443 \
 //	  -v /tmp/e2e:/e2e:ro <an image with qemu-system-x86_64 and OVMF> \
 //	  qemu-system-x86_64 -enable-kvm -cpu host -machine q35 -m 4096 -smp 2 \
-//	    -bios /usr/share/OVMF/OVMF_CODE.fd -boot d -cdrom /e2e/custom.iso -nographic \
+//	    -bios <the image's OVMF.fd> -boot d -cdrom /e2e/custom.iso -nographic \
 //	    -nic user,model=virtio-net-pci,hostfwd=tcp::16443-:6443
 //
 //	COREOS_E2E_ISO=$PWD/fcos-live.iso COREOS_E2E_OUT=/tmp/e2e/custom.iso \
