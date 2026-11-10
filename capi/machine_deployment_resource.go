@@ -877,7 +877,7 @@ func (r *machineDeploymentResource) waitRealised(
 		topologyDeploymentLabel,
 		in.Name,
 	)
-	deadline := time.Now().Add(timeout)
+	deadline := capi.WaitDeadline(ctx, timeout)
 	md, err := waitTopologyDeployment(ctx, client, gvk, in, selector, deadline, timeout)
 	if err != nil {
 		return nil, err
@@ -933,7 +933,7 @@ func waitTopologyDeployment(
 		select {
 		case <-ctx.Done():
 			return nil, ctx.Err()
-		case <-time.After(5 * time.Second):
+		case <-time.After(capi.PollDelay(5*time.Second, deadline)):
 		}
 	}
 }
@@ -1361,7 +1361,7 @@ func (r *machineDeploymentResource) waitZero(
 	namespace, name string,
 	timeout time.Duration,
 ) error {
-	deadline := time.Now().Add(timeout)
+	deadline := capi.WaitDeadline(ctx, timeout)
 	for {
 		md, err := client.Get(ctx, gvk, namespace, name)
 		if errors.Is(err, capi.ErrObjectNotFound) {
@@ -1383,7 +1383,7 @@ func (r *machineDeploymentResource) waitZero(
 		select {
 		case <-ctx.Done():
 			return ctx.Err()
-		case <-time.After(5 * time.Second):
+		case <-time.After(capi.PollDelay(5*time.Second, deadline)):
 		}
 	}
 }

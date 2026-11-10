@@ -54,7 +54,7 @@ func (q *TinkerbellQuiescer) WaitForQuiescence(
 		return fmt.Errorf("connecting to %s: %w", mgmtCluster.Name, err)
 	}
 	namespace, timeout, pollInterval := waitDefaults(namespace, opts)
-	deadline := time.Now().Add(timeout)
+	deadline := WaitDeadline(ctx, timeout)
 	for {
 		active, err := activeWorkflows(ctx, dynClient, namespace)
 		if err != nil {
@@ -73,7 +73,7 @@ func (q *TinkerbellQuiescer) WaitForQuiescence(
 		select {
 		case <-ctx.Done():
 			return ctx.Err()
-		case <-time.After(pollInterval):
+		case <-time.After(PollDelay(pollInterval, deadline)):
 		}
 	}
 }

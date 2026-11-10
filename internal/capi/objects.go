@@ -301,7 +301,7 @@ func (c *ObjectClient) WaitForConditions(
 	wait := op.StartWait(target, conditions...)
 	defer func() { wait.Done(err) }()
 	_, timeout, poll := waitDefaults(namespace, opts)
-	deadline := time.Now().Add(timeout)
+	deadline := WaitDeadline(ctx, timeout)
 	var last *unstructured.Unstructured
 	for {
 		obj, err := c.Get(ctx, gvk, namespace, name)
@@ -330,7 +330,7 @@ func (c *ObjectClient) WaitForConditions(
 		select {
 		case <-ctx.Done():
 			return ctx.Err()
-		case <-time.After(poll):
+		case <-time.After(PollDelay(poll, deadline)):
 		}
 	}
 }
@@ -343,7 +343,7 @@ func (c *ObjectClient) WaitForDeletion(
 	opts WaitOptions,
 ) error {
 	_, timeout, poll := waitDefaults(namespace, opts)
-	deadline := time.Now().Add(timeout)
+	deadline := WaitDeadline(ctx, timeout)
 	for {
 		obj, err := c.Get(ctx, gvk, namespace, name)
 		if errors.Is(err, ErrObjectNotFound) {
@@ -366,7 +366,7 @@ func (c *ObjectClient) WaitForDeletion(
 		select {
 		case <-ctx.Done():
 			return ctx.Err()
-		case <-time.After(poll):
+		case <-time.After(PollDelay(poll, deadline)):
 		}
 	}
 }

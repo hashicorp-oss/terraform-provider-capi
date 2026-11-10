@@ -1389,7 +1389,7 @@ func (r *helmChartProxyResource) waitReleases(
 		)
 		defer func() { wait.Done(err) }()
 	}
-	deadline := time.Now().Add(timeout)
+	deadline := capi.WaitDeadline(ctx, timeout)
 	for {
 		obj, err := client.Get(ctx, proxyGVK, namespace, name)
 		if err != nil {
@@ -1438,7 +1438,7 @@ func (r *helmChartProxyResource) waitReleases(
 		select {
 		case <-ctx.Done():
 			return nil, nil, ctx.Err()
-		case <-time.After(5 * time.Second):
+		case <-time.After(capi.PollDelay(5*time.Second, deadline)):
 		}
 	}
 }

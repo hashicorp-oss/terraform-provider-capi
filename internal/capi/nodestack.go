@@ -267,7 +267,7 @@ func poll(
 	what string,
 ) error {
 	_, timeout, interval := waitDefaults("", opts)
-	deadline := time.Now().Add(timeout)
+	deadline := WaitDeadline(ctx, timeout)
 	for {
 		pending, err := check()
 		if err != nil {
@@ -288,7 +288,7 @@ func poll(
 		select {
 		case <-ctx.Done():
 			return ctx.Err()
-		case <-time.After(interval):
+		case <-time.After(PollDelay(interval, deadline)):
 		}
 	}
 }

@@ -870,7 +870,7 @@ func (r *clusterResourceSetResource) waitApplied(
 		select {
 		case <-ctx.Done():
 			return ctx.Err()
-		case <-time.After(5 * time.Second):
+		case <-time.After(capi.PollDelay(5*time.Second, deadline)):
 		}
 	}
 }
@@ -955,7 +955,7 @@ func (r *clusterResourceSetResource) waitReadyOn(
 		select {
 		case <-ctx.Done():
 			return ctx.Err()
-		case <-time.After(5 * time.Second):
+		case <-time.After(capi.PollDelay(5*time.Second, deadline)):
 		}
 	}
 }
@@ -1209,7 +1209,7 @@ func (r *clusterResourceSetResource) apply(
 			return
 		}
 	}
-	deadline := time.Now().Add(timeout)
+	deadline := capi.WaitDeadline(ctx, timeout)
 	if waitApplied {
 		if err := r.waitApplied(ctx, client, kinds, in, resourceRefs(crs), deadline); err != nil {
 			diags.AddError("Waiting for ClusterResourceSet", err.Error())

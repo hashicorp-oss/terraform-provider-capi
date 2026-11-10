@@ -1741,7 +1741,11 @@ func (r *clusterResource) run(
 			return
 		}
 		cp.LastError = err.Error()
-		diags.AddError("Cluster Creation Error", fmt.Sprintf("Failed to create cluster: %s", err))
+		title, verb := "Cluster Creation Error", "create"
+		if state != nil {
+			title, verb = "Cluster Update Error", "update"
+		}
+		diags.AddError(title, fmt.Sprintf("Failed to %s cluster: %s", verb, err))
 		return
 	}
 	secretsVal, hasRoot, d := finishedProviderSecrets(ctx, result, state, selfManaged)

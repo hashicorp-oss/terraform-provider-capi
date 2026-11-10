@@ -101,7 +101,7 @@ func (w *DynamicWaiter) WaitForWorkers(
 	}
 
 	// Poll for machine deployments to have the correct number of ready replicas
-	deadline := time.Now().Add(timeout)
+	deadline := WaitDeadline(ctx, timeout)
 	for time.Now().Before(deadline) {
 		ready, checkErr := w.areMachineDeploymentsReady(ctx, dynClient, gvr, clusterName, namespace)
 		if checkErr == nil && ready {
@@ -111,7 +111,7 @@ func (w *DynamicWaiter) WaitForWorkers(
 		select {
 		case <-ctx.Done():
 			return ctx.Err()
-		case <-time.After(pollInterval):
+		case <-time.After(PollDelay(pollInterval, deadline)):
 		}
 	}
 
@@ -216,7 +216,7 @@ func (w *DynamicWaiter) WaitForClusterDeleted(
 		}
 	}
 	clusters := dynClient.Resource(clustersGVR(coreVersion)).Namespace(namespace)
-	deadline := time.Now().Add(timeout)
+	deadline := WaitDeadline(ctx, timeout)
 	for time.Now().Before(deadline) {
 		_, getErr := clusters.Get(ctx, clusterName, meta_v1.GetOptions{})
 		if apierrors.IsNotFound(getErr) {
@@ -225,7 +225,7 @@ func (w *DynamicWaiter) WaitForClusterDeleted(
 		select {
 		case <-ctx.Done():
 			return ctx.Err()
-		case <-time.After(pollInterval):
+		case <-time.After(PollDelay(pollInterval, deadline)):
 		}
 	}
 	return &CAPIError{
@@ -277,7 +277,7 @@ func (w *DynamicWaiter) WaitForAddons(
 			Err:       fmt.Errorf("%w: %v", ErrClusterNotReady, err),
 		}
 	}
-	deadline := time.Now().Add(timeout)
+	deadline := WaitDeadline(ctx, timeout)
 	for {
 		pending, err := pendingAddons(ctx, dynClient, clusterName, namespace)
 		if err != nil {
@@ -301,7 +301,7 @@ func (w *DynamicWaiter) WaitForAddons(
 		select {
 		case <-ctx.Done():
 			return ctx.Err()
-		case <-time.After(pollInterval):
+		case <-time.After(PollDelay(pollInterval, deadline)):
 		}
 	}
 }
@@ -474,6 +474,41 @@ func waitDefaults(namespace string, opts WaitOptions) (string, time.Duration, ti
 	return namespace, timeout, pollInterval
 }
 
+// maxWaitReserve caps the part of what is left on an operation's context a
+// wait leaves unspent (WaitDeadline).
+const maxWaitReserve = 30 * time.Second
+
+// WaitDeadline is when a wait loop starting now gives up: after timeout, but
+// no later than ctx's deadline less a reserve (a tenth of what is left on
+// it, at most 30s). A wait's timeout is usually the operation's whole budget
+// (capi_cluster takes it before installing providers), so without the
+// reserve the context expires first and the wait returns a bare context
+// error. Ending on its own deadline it reads what it waited for once more,
+// records and reports what is missing, and leaves the operation time to read
+// more (a node group's machines) and to save state.
+func WaitDeadline(ctx context.Context, timeout time.Duration) time.Time {
+	deadline := time.Now().Add(timeout)
+	ctxDeadline, ok := ctx.Deadline()
+	if !ok {
+		return deadline
+	}
+	left := max(time.Until(ctxDeadline), 0)
+	if reserved := ctxDeadline.Add(-min(left/10, maxWaitReserve)); reserved.Before(deadline) {
+		return reserved
+	}
+	return deadline
+}
+
+// PollDelay is how long a wait loop sleeps before polling again: interval,
+// cut short at the loop's deadline, so the loop checks its deadline on time
+// instead of sleeping into the context's.
+func PollDelay(interval time.Duration, deadline time.Time) time.Duration {
+	if d := time.Until(deadline); d < interval {
+		return max(d, 0)
+	}
+	return interval
+}
+
 // waitForAnyCondition polls a resource until one of the condition types is
 // True. A timeout is marked ErrWaitTimeout and records, in the context's
 // Operation, the named conditions the object carries (all of them when it
@@ -486,7 +521,7 @@ func (w *DynamicWaiter) waitForAnyCondition(
 	conditionTypes []string,
 	timeout, pollInterval time.Duration,
 ) error {
-	deadline := time.Now().Add(timeout)
+	deadline := WaitDeadline(ctx, timeout)
 	var last *unstructured.Unstructured
 	for time.Now().Before(deadline) {
 		obj, getErr := dynClient.Resource(gvr).
@@ -504,7 +539,7 @@ func (w *DynamicWaiter) waitForAnyCondition(
 		select {
 		case <-ctx.Done():
 			return ctx.Err()
-		case <-time.After(pollInterval):
+		case <-time.After(PollDelay(pollInterval, deadline)):
 		}
 	}
 
@@ -527,10 +562,11 @@ func (w *DynamicWaiter) waitForAnyCondition(
 		carried,
 	)
 	return MarkTimedOut(fmt.Errorf(
-		"timed out waiting for %s/%s condition %v",
+		"timed out waiting for %s/%s condition %v: %s",
 		gvr.Resource,
 		resourceName,
 		conditionTypes,
+		ConditionSummary(last, carried),
 	))
 }
 
@@ -555,7 +591,7 @@ func (w *DynamicWaiter) waitForAllConditions(
 	conditionTypes []string,
 	timeout, pollInterval time.Duration,
 ) error {
-	deadline := time.Now().Add(timeout)
+	deadline := WaitDeadline(ctx, timeout)
 	var missing []string
 	var last *unstructured.Unstructured
 	for time.Now().Before(deadline) {
@@ -578,7 +614,7 @@ func (w *DynamicWaiter) waitForAllConditions(
 		select {
 		case <-ctx.Done():
 			return ctx.Err()
-		case <-time.After(pollInterval):
+		case <-time.After(PollDelay(pollInterval, deadline)):
 		}
 	}
 
@@ -587,12 +623,21 @@ func (w *DynamicWaiter) waitForAllConditions(
 		last,
 		conditionTypes,
 	)
+	notTrue := conditionTypes
+	if last != nil {
+		notTrue = nil
+		for _, c := range conditionTypes {
+			if !hasCondition(last, c, "True") {
+				notTrue = append(notTrue, c)
+			}
+		}
+	}
 	return MarkTimedOut(fmt.Errorf(
-		"timed out waiting for %s/%s conditions %v (not True: %v)",
+		"timed out waiting for %s/%s conditions %v: %s",
 		gvr.Resource,
 		resourceName,
 		conditionTypes,
-		missing,
+		ConditionSummary(last, notTrue),
 	))
 }
 

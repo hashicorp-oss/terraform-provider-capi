@@ -478,7 +478,10 @@ Structure and style follow terraform-provider-unifi.
   terraform-plugin-framework-timeouts; each operation reads
   `data.Timeouts.<Op>(ctx, default)` and wraps ctx in `context.WithTimeout`
   (defaults in `timeouts_helper.go`). `wait` blocks only name conditions;
-  the wait budget is `remaining(ctx, fallback)`. Models built outside
+  the wait budget is `remaining(ctx, fallback)`, and every wait loop ends at
+  `capi.WaitDeadline(ctx, timeout)` (a reserve of a tenth of what is left on the
+  context, at most 30s) and sleeps `capi.PollDelay(interval, deadline)`, so a
+  timeout is diagnosed and recorded before the context expires. Models built outside
   configuration (import) set `Timeouts: timeoutsNullValue()`.
 - **Identity**: every resource implements `ResourceWithIdentity`
   (`identity.go`: namespaced, node group, provider, object). Identity is set

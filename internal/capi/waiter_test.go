@@ -6,6 +6,7 @@ package capi
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
@@ -284,5 +285,89 @@ func TestDynamicWaiter_WaitForWorkers_UsesDiscoveredCoreVersion(t *testing.T) {
 		fastWait,
 	); err != nil {
 		t.Fatalf("expected the v1beta1 machine deployment to count as ready: %v", err)
+	}
+}
+
+func TestWaitDeadline(t *testing.T) {
+	// No deadline on the context: the timeout alone.
+	if d := time.Until(WaitDeadline(context.Background(), time.Minute)); d < 59*time.Second ||
+		d > time.Minute {
+		t.Errorf("without a context deadline: %v", d)
+	}
+	// The operation's whole budget: a tenth of it is left unspent.
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
+	if d := time.Until(WaitDeadline(ctx, time.Minute)); d < 53*time.Second ||
+		d > 54*time.Second {
+		t.Errorf("a minute's budget: the wait ends after %v, want 54s", d)
+	}
+	// At most 30s of a long budget.
+	long, cancelLong := context.WithTimeout(context.Background(), time.Hour)
+	defer cancelLong()
+	if d := time.Until(WaitDeadline(long, 2*time.Hour)); d < time.Hour-31*time.Second ||
+		d > time.Hour-30*time.Second+time.Second {
+		t.Errorf("an hour's budget: the wait ends after %v, want 59m30s", d)
+	}
+	// A shorter timeout than the budget is kept.
+	if d := time.Until(WaitDeadline(long, time.Minute)); d > time.Minute {
+		t.Errorf("a shorter timeout: %v", d)
+	}
+}
+
+func TestPollDelay(t *testing.T) {
+	deadline := time.Now().Add(time.Second)
+	if d := PollDelay(15*time.Second, deadline); d > time.Second {
+		t.Errorf("a sleep past the deadline is cut to it, got %v", d)
+	}
+	if d := PollDelay(5*time.Millisecond, deadline); d != 5*time.Millisecond {
+		t.Errorf("a sleep inside the deadline is kept, got %v", d)
+	}
+	if d := PollDelay(time.Second, time.Now().Add(-time.Second)); d != 0 {
+		t.Errorf("a passed deadline sleeps 0, got %v", d)
+	}
+}
+
+// A wait whose timeout is the operation's whole budget (what capi_cluster
+// passes) times out on its own deadline, before the context's: it reports
+// and records the conditions it waited for, with the controller's reason,
+// instead of a bare "context deadline exceeded", and the context is still
+// live for the caller to read more and save state.
+func TestDynamicWaiter_WaitForClusterReady_DiagnosesWhenTheBudgetRunsOut(t *testing.T) {
+	cluster := clusterObject("v1beta2", "acc", "capi")
+	cluster.Object["status"] = map[string]any{"conditions": []any{
+		map[string]any{
+			"type":    "ControlPlaneInitialized",
+			"status":  "False",
+			"reason":  "NotInitialized",
+			"message": "Control plane not yet initialized",
+		},
+	}}
+	w := fakeWaiter(t, "v1beta2", cluster)
+	op := NewOperation()
+	ctx, cancel := context.WithTimeout(
+		WithOperation(context.Background(), op),
+		500*time.Millisecond,
+	)
+	defer cancel()
+	err := w.WaitForClusterReady(ctx, &Cluster{}, "acc", "capi", WaitOptions{
+		Conditions:   []string{"ControlPlaneInitialized"},
+		Timeout:      500 * time.Millisecond,
+		PollInterval: time.Hour,
+	})
+	if ctx.Err() != nil {
+		t.Errorf("the wait spent the whole budget: %v", ctx.Err())
+	}
+	if !errors.Is(err, ErrWaitTimeout) || !errors.Is(err, ErrClusterNotReady) {
+		t.Fatalf("err = %v, want a wait timeout", err)
+	}
+	want := "ControlPlaneInitialized=False (NotInitialized): Control plane not yet initialized"
+	if !strings.Contains(err.Error(), want) {
+		t.Errorf("err = %v, want it to name %q", err, want)
+	}
+	rec := op.Record()
+	if len(rec.Failures) != 1 ||
+		rec.Failures[0].Reason != "ControlPlaneInitialized=False (NotInitialized)" ||
+		rec.Failures[0].Message != "Control plane not yet initialized" {
+		t.Errorf("failures = %+v", rec.Failures)
 	}
 }
