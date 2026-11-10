@@ -81,7 +81,7 @@ func connectKubernetes(
 			&k,
 			basetypes.ObjectAsOptions{UnhandledNullAsEmpty: true, UnhandledUnknownAsEmpty: true},
 		); d.HasError() {
-			return nil, fmt.Errorf("kubernetes block: %v", d)
+			return nil, diagsError("kubernetes block", d)
 		}
 	}
 	str := func(s basetypes.StringValue) string {
@@ -135,7 +135,7 @@ func connectKubernetes(
 	if !k.ConfigPaths.IsNull() && !k.ConfigPaths.IsUnknown() && len(k.ConfigPaths.Elements()) > 0 {
 		var paths []string
 		if d := k.ConfigPaths.ElementsAs(ctx, &paths, false); d.HasError() {
-			return nil, fmt.Errorf("kubernetes.config_paths: %v", d)
+			return nil, diagsError("kubernetes.config_paths", d)
 		}
 		for i, p := range paths {
 			if paths[i], err = expandHome(p); err != nil {

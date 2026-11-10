@@ -208,7 +208,7 @@ func attrFromGo(v any) (attr.Value, error) {
 		}
 		obj, d := types.ObjectValue(attrTypes, attrs)
 		if d.HasError() {
-			return nil, fmt.Errorf("building object: %v", d)
+			return nil, diagsError("building object", d)
 		}
 		return obj, nil
 	case []any:
@@ -224,7 +224,7 @@ func attrFromGo(v any) (attr.Value, error) {
 		}
 		tuple, d := types.TupleValue(elemTypes, elems)
 		if d.HasError() {
-			return nil, fmt.Errorf("building tuple: %v", d)
+			return nil, diagsError("building tuple", d)
 		}
 		return tuple, nil
 	}

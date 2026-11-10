@@ -25,7 +25,7 @@ func (r *clusterResource) externalConnection(
 	noop := func() {}
 	mgmt, d := extractManagement(ctx, data)
 	if d.HasError() {
-		return nil, noop, fmt.Errorf("management: %v", d)
+		return nil, noop, diagsError("management", d)
 	}
 	if mgmt == nil {
 		return nil, noop, fmt.Errorf(
@@ -38,7 +38,7 @@ func (r *clusterResource) externalConnection(
 	if !mgmt.Cluster.IsNull() {
 		ref, conn, d := readClusterRef(ctx, mgmt.Cluster)
 		if d.HasError() {
-			return nil, noop, fmt.Errorf("management.cluster: %v", d)
+			return nil, noop, diagsError("management.cluster", d)
 		}
 		return conn.open(ctx, ref.Name.ValueString(), ttl)
 	}
@@ -201,10 +201,8 @@ func previousManagementManifests(
 		// Not pruning is safer than failing the apply over the old state.
 		diags.AddWarning(
 			"Previous management manifests unavailable",
-			fmt.Sprintf(
-				"Nothing removed from manifests.management or inventory is deleted this run: %v",
-				d,
-			),
+			"Nothing removed from manifests.management or inventory is deleted this run: "+
+				previousStateProblem(d),
 		)
 		return nil, diags
 	}
@@ -218,4 +216,13 @@ func previousManagementManifests(
 		out = append(out, inventory)
 	}
 	return append(out, opts.ManagementManifests...), diags
+}
+
+// previousStateProblem explains why the previous state could not be read
+// back: its diagnostics, else that nothing was recorded.
+func previousStateProblem(d diag.Diagnostics) string {
+	if text := diagsText(d); text != "" {
+		return text + "."
+	}
+	return "the previous state renders nothing."
 }

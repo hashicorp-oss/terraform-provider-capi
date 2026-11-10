@@ -344,7 +344,7 @@ func (c connectionModel) open(
 	secrets := map[string]string{}
 	if !c.Secrets.IsNull() && !c.Secrets.IsUnknown() {
 		if d := c.Secrets.ElementsAs(ctx, &secrets, false); d.HasError() {
-			return nil, noop, fmt.Errorf("cluster.connection.secrets: %v", d)
+			return nil, noop, diagsError("cluster.connection.secrets", d)
 		}
 	}
 	if len(secrets) == 0 {
@@ -448,7 +448,7 @@ func splitImportConnection(id string) (string, connectionModel, error) {
 	}
 	kube, d := types.ObjectValue(kubernetesConfigAttrTypes(), attrs)
 	if d.HasError() {
-		return "", connectionModel{}, fmt.Errorf("building the import connection: %v", d)
+		return "", connectionModel{}, diagsError("building the import connection", d)
 	}
 	return rest, connectionModel{
 		Kubeconfig:     types.StringNull(),
