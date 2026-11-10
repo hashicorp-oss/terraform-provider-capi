@@ -89,6 +89,20 @@ type helmChartProxyResourceModel struct {
 // update returns as planned (observations.go).
 var helmChartProxyObservations = []string{"manifest", "status", "conditions"}
 
+// helmChartProxyLifecycle names the resource's parts for the shared Create/Update/Delete
+// sequence (lifecycle.go).
+var helmChartProxyLifecycle = lifecycle[helmChartProxyResourceModel]{
+	subject: func(_ context.Context, m *helmChartProxyResourceModel) string {
+		return "HelmChartProxy " + capi.ObjectKey(m.Namespace.ValueString(), m.Name.ValueString())
+	},
+	identity: func(_ context.Context, m *helmChartProxyResourceModel) any {
+		return namespacedIdentity(m.Namespace, m.Name)
+	},
+	observations:  helmChartProxyObservations,
+	timeouts:      func(m *helmChartProxyResourceModel) timeouts.Value { return m.Timeouts },
+	lastOperation: func(m *helmChartProxyResourceModel) *types.Object { return &m.LastOperation },
+}
+
 // helmChartProxyManifestInputs are the attributes the proxy renders from: a
 // plan that changes none of them carries `manifest`, `status` and
 // `conditions` over.
@@ -1471,34 +1485,15 @@ func (r *helmChartProxyResource) Create(
 	req resource.CreateRequest,
 	resp *resource.CreateResponse,
 ) {
-	var data helmChartProxyResourceModel
-	resp.Diagnostics.Append(req.Plan.Get(ctx, &data)...)
-	if resp.Diagnostics.HasError() {
-		return
-	}
-	ctx, op := startOperation(ctx, operationCreate)
-	op.subject = "HelmChartProxy " + capi.ObjectKey(
-		data.Namespace.ValueString(),
-		data.Name.ValueString(),
+	runCreate(
+		ctx,
+		req,
+		resp,
+		helmChartProxyLifecycle,
+		func(ctx context.Context, data *helmChartProxyResourceModel, diags *diag.Diagnostics) {
+			r.apply(ctx, data, nil, diags)
+		},
 	)
-
-	createTimeout, timeoutDiags := data.Timeouts.Create(ctx, defaultTimeout)
-	resp.Diagnostics.Append(timeoutDiags...)
-	if resp.Diagnostics.HasError() {
-		return
-	}
-	ctx, cancel := context.WithTimeout(ctx, createTimeout)
-	defer cancel()
-	r.apply(ctx, &data, nil, &resp.Diagnostics)
-	if resp.Diagnostics.HasError() {
-		return
-	}
-	lo, d := op.value(ctx, "", resp.Diagnostics)
-	resp.Diagnostics.Append(d...)
-	data.LastOperation = lo
-	resp.Diagnostics.Append(resp.State.Set(ctx, &data)...)
-	resp.Diagnostics.Append(
-		setIdentity(ctx, resp.Identity, namespacedIdentity(data.Namespace, data.Name))...)
 }
 
 func (r *helmChartProxyResource) Update(
@@ -1506,48 +1501,20 @@ func (r *helmChartProxyResource) Update(
 	req resource.UpdateRequest,
 	resp *resource.UpdateResponse,
 ) {
-	var data helmChartProxyResourceModel
-	resp.Diagnostics.Append(req.Plan.Get(ctx, &data)...)
-	if resp.Diagnostics.HasError() {
-		return
-	}
-	// The first update after an import takes the fields it applies over
-	// from the managers that applied them before (import_takeover.go).
-	takeOver, d := takeOverAfterImport(ctx, req.Private)
-	resp.Diagnostics.Append(d...)
-	if resp.Diagnostics.HasError() {
-		return
-	}
-	ctx, op := startOperation(ctx, updateAction(takeOver))
-	op.subject = "HelmChartProxy " + capi.ObjectKey(
-		data.Namespace.ValueString(),
-		data.Name.ValueString(),
+	runUpdate(
+		ctx,
+		req,
+		resp,
+		helmChartProxyLifecycle,
+		func(
+			ctx context.Context,
+			data *helmChartProxyResourceModel,
+			takeOver *capi.TakeOverReport,
+			diags *diag.Diagnostics,
+		) {
+			r.apply(ctx, data, takeOver, diags)
+		},
 	)
-	defer op.finishFailedUpdate(ctx, req, resp)
-
-	updateTimeout, timeoutDiags := data.Timeouts.Update(ctx, defaultTimeout)
-	resp.Diagnostics.Append(timeoutDiags...)
-	if resp.Diagnostics.HasError() {
-		return
-	}
-	ctx, cancel := context.WithTimeout(ctx, updateTimeout)
-	defer cancel()
-	r.apply(ctx, &data, takeOver, &resp.Diagnostics)
-	if resp.Diagnostics.HasError() {
-		return
-	}
-	if takeOver != nil {
-		addTakeOverWarning(ctx, &resp.Diagnostics, takeOver)
-		resp.Diagnostics.Append(clearImportMarker(ctx, resp.Private)...)
-	}
-	lo, d := op.value(ctx, "", resp.Diagnostics)
-	resp.Diagnostics.Append(d...)
-	data.LastOperation = lo
-	resp.Diagnostics.Append(resp.State.Set(ctx, &data)...)
-	resp.Diagnostics.Append(
-		keepPlannedObservations(ctx, req.Plan, &resp.State, helmChartProxyObservations...)...)
-	resp.Diagnostics.Append(
-		setIdentity(ctx, resp.Identity, namespacedIdentity(data.Namespace, data.Name))...)
 }
 
 func (r *helmChartProxyResource) apply(
@@ -1686,96 +1653,97 @@ func (r *helmChartProxyResource) Delete(
 	req resource.DeleteRequest,
 	resp *resource.DeleteResponse,
 ) {
-	var data helmChartProxyResourceModel
-	resp.Diagnostics.Append(req.State.Get(ctx, &data)...)
-	if resp.Diagnostics.HasError() {
-		return
-	}
-
-	deleteTimeout, timeoutDiags := data.Timeouts.Delete(ctx, defaultTimeout)
-	resp.Diagnostics.Append(timeoutDiags...)
-	if resp.Diagnostics.HasError() {
-		return
-	}
-	ctx, cancel := context.WithTimeout(ctx, deleteTimeout)
-	defer cancel()
-	client, cleanup, d := openObjectClient(ctx, data.Cluster)
-	defer cleanup()
-	resp.Diagnostics.Append(d...)
-	if d.HasError() {
-		return
-	}
-	_, timeout, d := objectWaitFromModel(ctx, data.Wait, helmChartProxyWaitDefaults)
-	resp.Diagnostics.Append(d...)
-	kinds, err := r.kinds(ctx, client)
-	if errors.Is(err, capi.ErrKindNotFound) {
-		return // CAAPH is gone, and its objects with it
-	}
-	if err != nil {
-		resp.Diagnostics.AddError("Resolving HelmChartProxy", err.Error())
-		return
-	}
-	proxyGVK, releaseGVK := kinds.proxy, kinds.release
-	namespace, name := data.Namespace.ValueString(), data.Name.ValueString()
-	if err := client.Delete(ctx, proxyGVK, namespace, name); err != nil {
-		resp.Diagnostics.AddError("Deleting HelmChartProxy", err.Error())
-		return
-	}
-	err = client.WaitForDeletion(ctx, proxyGVK, namespace, name, capi.WaitOptions{Timeout: timeout})
-	if err == nil {
-		return
-	}
-	// CAAPH uninstalls each release through its cluster's kubeconfig; a
-	// release whose cluster is gone can never finish.
-	orphans, orphanErr := r.orphanedReleases(ctx, client, kinds, namespace, name)
-	if orphanErr != nil || len(orphans) == 0 {
-		resp.Diagnostics.AddError("Deleting HelmChartProxy", err.Error())
-		return
-	}
-	if !data.ForceDelete.ValueBool() {
-		resp.Diagnostics.AddError(
-			"Deleting HelmChartProxy",
-			fmt.Sprintf(
-				"%s\nThe releases on %s cannot be uninstalled because those clusters no longer exist. Set force_delete = true to remove their finalizers.",
-				err.Error(),
-				strings.Join(orphanNames(orphans), ", "),
-			),
-		)
-		return
-	}
-	for i := range orphans {
-		if err := r.removeFinalizers(
-			ctx,
-			client,
-			releaseGVK,
-			namespace,
-			orphans[i].GetName(),
-		); err != nil {
-			resp.Diagnostics.AddError("Removing release finalizer", err.Error())
-			return
-		}
-	}
-	if err := client.WaitForDeletion(
+	runDelete(
 		ctx,
-		proxyGVK,
-		namespace,
-		name,
-		capi.WaitOptions{Timeout: 2 * time.Minute},
-	); err != nil {
-		if err := r.removeFinalizers(ctx, client, proxyGVK, namespace, name); err != nil {
-			resp.Diagnostics.AddError("Removing HelmChartProxy finalizer", err.Error())
-			return
-		}
-		if err := client.WaitForDeletion(
-			ctx,
-			proxyGVK,
-			namespace,
-			name,
-			capi.WaitOptions{Timeout: time.Minute},
-		); err != nil {
-			resp.Diagnostics.AddError("Deleting HelmChartProxy", err.Error())
-		}
-	}
+		req,
+		resp,
+		helmChartProxyLifecycle,
+		func(ctx context.Context, data *helmChartProxyResourceModel, diags *diag.Diagnostics) {
+			client, cleanup, d := openObjectClient(ctx, data.Cluster)
+			defer cleanup()
+			diags.Append(d...)
+			if d.HasError() {
+				return
+			}
+			_, timeout, d := objectWaitFromModel(ctx, data.Wait, helmChartProxyWaitDefaults)
+			diags.Append(d...)
+			kinds, err := r.kinds(ctx, client)
+			if errors.Is(err, capi.ErrKindNotFound) {
+				return // CAAPH is gone, and its objects with it
+			}
+			if err != nil {
+				diags.AddError("Resolving HelmChartProxy", err.Error())
+				return
+			}
+			proxyGVK, releaseGVK := kinds.proxy, kinds.release
+			namespace, name := data.Namespace.ValueString(), data.Name.ValueString()
+			if err := client.Delete(ctx, proxyGVK, namespace, name); err != nil {
+				diags.AddError("Deleting HelmChartProxy", err.Error())
+				return
+			}
+			err = client.WaitForDeletion(
+				ctx,
+				proxyGVK,
+				namespace,
+				name,
+				capi.WaitOptions{Timeout: timeout},
+			)
+			if err == nil {
+				return
+			}
+			// CAAPH uninstalls each release through its cluster's kubeconfig; a
+			// release whose cluster is gone can never finish.
+			orphans, orphanErr := r.orphanedReleases(ctx, client, kinds, namespace, name)
+			if orphanErr != nil || len(orphans) == 0 {
+				diags.AddError("Deleting HelmChartProxy", err.Error())
+				return
+			}
+			if !data.ForceDelete.ValueBool() {
+				diags.AddError(
+					"Deleting HelmChartProxy",
+					fmt.Sprintf(
+						"%s\nThe releases on %s cannot be uninstalled because those clusters no longer exist. Set force_delete = true to remove their finalizers.",
+						err.Error(),
+						strings.Join(orphanNames(orphans), ", "),
+					),
+				)
+				return
+			}
+			for i := range orphans {
+				if err := r.removeFinalizers(
+					ctx,
+					client,
+					releaseGVK,
+					namespace,
+					orphans[i].GetName(),
+				); err != nil {
+					diags.AddError("Removing release finalizer", err.Error())
+					return
+				}
+			}
+			if err := client.WaitForDeletion(
+				ctx,
+				proxyGVK,
+				namespace,
+				name,
+				capi.WaitOptions{Timeout: 2 * time.Minute},
+			); err != nil {
+				if err := r.removeFinalizers(ctx, client, proxyGVK, namespace, name); err != nil {
+					diags.AddError("Removing HelmChartProxy finalizer", err.Error())
+					return
+				}
+				if err := client.WaitForDeletion(
+					ctx,
+					proxyGVK,
+					namespace,
+					name,
+					capi.WaitOptions{Timeout: time.Minute},
+				); err != nil {
+					diags.AddError("Deleting HelmChartProxy", err.Error())
+				}
+			}
+		},
+	)
 }
 
 // orphanedReleases returns the proxy's releases whose Cluster no longer exists.

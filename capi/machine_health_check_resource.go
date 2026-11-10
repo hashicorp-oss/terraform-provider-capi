@@ -74,6 +74,18 @@ type machineHealthCheckResourceModel struct {
 // update returns as planned (observations.go).
 var healthCheckObservations = []string{"manifest", "status", "conditions"}
 
+// healthCheckLifecycle names the resource's parts for the shared Create/Update/Delete
+// sequence (lifecycle.go).
+var healthCheckLifecycle = lifecycle[machineHealthCheckResourceModel]{
+	subject: healthCheckSubject,
+	identity: func(_ context.Context, m *machineHealthCheckResourceModel) any {
+		return namespacedIdentity(m.Namespace, m.Name)
+	},
+	observations:  healthCheckObservations,
+	timeouts:      func(m *machineHealthCheckResourceModel) timeouts.Value { return m.Timeouts },
+	lastOperation: func(m *machineHealthCheckResourceModel) *types.Object { return &m.LastOperation },
+}
+
 // healthCheckManifestInputs are the attributes the check renders from: a
 // plan that changes none of them carries `manifest`, `status` and
 // `conditions` over.
@@ -952,31 +964,15 @@ func (r *machineHealthCheckResource) Create(
 	req resource.CreateRequest,
 	resp *resource.CreateResponse,
 ) {
-	var data machineHealthCheckResourceModel
-	resp.Diagnostics.Append(req.Plan.Get(ctx, &data)...)
-	if resp.Diagnostics.HasError() {
-		return
-	}
-	ctx, op := startOperation(ctx, operationCreate)
-	op.subject = healthCheckSubject(ctx, &data)
-
-	createTimeout, timeoutDiags := data.Timeouts.Create(ctx, defaultTimeout)
-	resp.Diagnostics.Append(timeoutDiags...)
-	if resp.Diagnostics.HasError() {
-		return
-	}
-	ctx, cancel := context.WithTimeout(ctx, createTimeout)
-	defer cancel()
-	r.apply(ctx, &data, nil, &resp.Diagnostics)
-	if resp.Diagnostics.HasError() {
-		return
-	}
-	lo, d := op.value(ctx, "", resp.Diagnostics)
-	resp.Diagnostics.Append(d...)
-	data.LastOperation = lo
-	resp.Diagnostics.Append(resp.State.Set(ctx, &data)...)
-	resp.Diagnostics.Append(
-		setIdentity(ctx, resp.Identity, namespacedIdentity(data.Namespace, data.Name))...)
+	runCreate(
+		ctx,
+		req,
+		resp,
+		healthCheckLifecycle,
+		func(ctx context.Context, data *machineHealthCheckResourceModel, diags *diag.Diagnostics) {
+			r.apply(ctx, data, nil, diags)
+		},
+	)
 }
 
 // healthCheckSubject names a MachineHealthCheck for its last_operation.
@@ -990,45 +986,20 @@ func (r *machineHealthCheckResource) Update(
 	req resource.UpdateRequest,
 	resp *resource.UpdateResponse,
 ) {
-	var data machineHealthCheckResourceModel
-	resp.Diagnostics.Append(req.Plan.Get(ctx, &data)...)
-	if resp.Diagnostics.HasError() {
-		return
-	}
-	// The first update after an import takes the fields it applies over
-	// from the managers that applied them before (import_takeover.go).
-	takeOver, d := takeOverAfterImport(ctx, req.Private)
-	resp.Diagnostics.Append(d...)
-	if resp.Diagnostics.HasError() {
-		return
-	}
-	ctx, op := startOperation(ctx, updateAction(takeOver))
-	op.subject = healthCheckSubject(ctx, &data)
-	defer op.finishFailedUpdate(ctx, req, resp)
-
-	updateTimeout, timeoutDiags := data.Timeouts.Update(ctx, defaultTimeout)
-	resp.Diagnostics.Append(timeoutDiags...)
-	if resp.Diagnostics.HasError() {
-		return
-	}
-	ctx, cancel := context.WithTimeout(ctx, updateTimeout)
-	defer cancel()
-	r.apply(ctx, &data, takeOver, &resp.Diagnostics)
-	if resp.Diagnostics.HasError() {
-		return
-	}
-	if takeOver != nil {
-		addTakeOverWarning(ctx, &resp.Diagnostics, takeOver)
-		resp.Diagnostics.Append(clearImportMarker(ctx, resp.Private)...)
-	}
-	lo, d := op.value(ctx, "", resp.Diagnostics)
-	resp.Diagnostics.Append(d...)
-	data.LastOperation = lo
-	resp.Diagnostics.Append(resp.State.Set(ctx, &data)...)
-	resp.Diagnostics.Append(
-		keepPlannedObservations(ctx, req.Plan, &resp.State, healthCheckObservations...)...)
-	resp.Diagnostics.Append(
-		setIdentity(ctx, resp.Identity, namespacedIdentity(data.Namespace, data.Name))...)
+	runUpdate(
+		ctx,
+		req,
+		resp,
+		healthCheckLifecycle,
+		func(
+			ctx context.Context,
+			data *machineHealthCheckResourceModel,
+			takeOver *capi.TakeOverReport,
+			diags *diag.Diagnostics,
+		) {
+			r.apply(ctx, data, takeOver, diags)
+		},
+	)
 }
 
 func (r *machineHealthCheckResource) apply(
@@ -1179,41 +1150,36 @@ func (r *machineHealthCheckResource) Delete(
 	req resource.DeleteRequest,
 	resp *resource.DeleteResponse,
 ) {
-	var data machineHealthCheckResourceModel
-	resp.Diagnostics.Append(req.State.Get(ctx, &data)...)
-	if resp.Diagnostics.HasError() {
-		return
-	}
-
-	deleteTimeout, timeoutDiags := data.Timeouts.Delete(ctx, defaultTimeout)
-	resp.Diagnostics.Append(timeoutDiags...)
-	if resp.Diagnostics.HasError() {
-		return
-	}
-	ctx, cancel := context.WithTimeout(ctx, deleteTimeout)
-	defer cancel()
-	client, cleanup, d := openObjectClient(ctx, data.Cluster)
-	defer cleanup()
-	resp.Diagnostics.Append(d...)
-	if d.HasError() {
-		return
-	}
-	_, timeout, d := objectWaitFromModel(ctx, data.Wait, healthCheckWaitDefaults)
-	resp.Diagnostics.Append(d...)
-	gvk, err := coreGVK(ctx, client, "MachineHealthCheck")
-	if err != nil {
-		resp.Diagnostics.AddError("Reading management cluster", err.Error())
-		return
-	}
-	resp.Diagnostics.Append(
-		deleteAndWait(
-			ctx,
-			client,
-			gvk,
-			data.Namespace.ValueString(),
-			data.Name.ValueString(),
-			timeout,
-		)...)
+	runDelete(
+		ctx,
+		req,
+		resp,
+		healthCheckLifecycle,
+		func(ctx context.Context, data *machineHealthCheckResourceModel, diags *diag.Diagnostics) {
+			client, cleanup, d := openObjectClient(ctx, data.Cluster)
+			defer cleanup()
+			diags.Append(d...)
+			if d.HasError() {
+				return
+			}
+			_, timeout, d := objectWaitFromModel(ctx, data.Wait, healthCheckWaitDefaults)
+			diags.Append(d...)
+			gvk, err := coreGVK(ctx, client, "MachineHealthCheck")
+			if err != nil {
+				diags.AddError("Reading management cluster", err.Error())
+				return
+			}
+			diags.Append(
+				deleteAndWait(
+					ctx,
+					client,
+					gvk,
+					data.Namespace.ValueString(),
+					data.Name.ValueString(),
+					timeout,
+				)...)
+		},
+	)
 }
 
 // ImportState takes `namespace/name`.

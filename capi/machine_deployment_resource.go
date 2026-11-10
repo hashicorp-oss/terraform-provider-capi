@@ -84,6 +84,22 @@ type machineDeploymentResourceModel struct {
 // update returns as planned (observations.go).
 var nodeGroupObservations = []string{"object_name", "manifest", "status", "conditions"}
 
+// nodeGroupLifecycle names the resource's parts for the shared Create/Update/Delete
+// sequence (lifecycle.go).
+var nodeGroupLifecycle = lifecycle[machineDeploymentResourceModel]{
+	subject: nodeGroupSubject,
+	identity: func(ctx context.Context, m *machineDeploymentResourceModel) any {
+		return nodeGroupIdentity(
+			m.Namespace,
+			types.StringValue(clusterRefName(ctx, m.Cluster)),
+			m.Name,
+		)
+	},
+	observations:  nodeGroupObservations,
+	timeouts:      func(m *machineDeploymentResourceModel) timeouts.Value { return m.Timeouts },
+	lastOperation: func(m *machineDeploymentResourceModel) *types.Object { return &m.LastOperation },
+}
+
 // nodeGroupManifestInputs are what a node group's manifest renders from:
 // `version` only without a class (a topology entry carries none; the
 // Cluster's topology version applies).
@@ -605,39 +621,15 @@ func (r *machineDeploymentResource) Create(
 	req resource.CreateRequest,
 	resp *resource.CreateResponse,
 ) {
-	var data machineDeploymentResourceModel
-	resp.Diagnostics.Append(req.Plan.Get(ctx, &data)...)
-	if resp.Diagnostics.HasError() {
-		return
-	}
-	ctx, op := startOperation(ctx, operationCreate)
-	op.subject = nodeGroupSubject(ctx, &data)
-
-	createTimeout, timeoutDiags := data.Timeouts.Create(ctx, defaultTimeout)
-	resp.Diagnostics.Append(timeoutDiags...)
-	if resp.Diagnostics.HasError() {
-		return
-	}
-	ctx, cancel := context.WithTimeout(ctx, createTimeout)
-	defer cancel()
-	r.apply(ctx, &data, resp.Private, nil, &resp.Diagnostics)
-	if resp.Diagnostics.HasError() {
-		return
-	}
-	lo, d := op.value(ctx, "", resp.Diagnostics)
-	resp.Diagnostics.Append(d...)
-	data.LastOperation = lo
-	resp.Diagnostics.Append(resp.State.Set(ctx, &data)...)
-	resp.Diagnostics.Append(
-		setIdentity(
-			ctx,
-			resp.Identity,
-			nodeGroupIdentity(
-				data.Namespace,
-				types.StringValue(clusterRefName(ctx, data.Cluster)),
-				data.Name,
-			),
-		)...)
+	runCreate(
+		ctx,
+		req,
+		resp,
+		nodeGroupLifecycle,
+		func(ctx context.Context, data *machineDeploymentResourceModel, diags *diag.Diagnostics) {
+			r.apply(ctx, data, resp.Private, nil, diags)
+		},
+	)
 }
 
 func (r *machineDeploymentResource) Update(
@@ -645,64 +637,31 @@ func (r *machineDeploymentResource) Update(
 	req resource.UpdateRequest,
 	resp *resource.UpdateResponse,
 ) {
-	var data machineDeploymentResourceModel
-	resp.Diagnostics.Append(req.Plan.Get(ctx, &data)...)
-	if resp.Diagnostics.HasError() {
-		return
-	}
-	// The first update after an import takes the group's fields over from
-	// the manager that applied it before (import_takeover.go).
-	takeOver, d := takeOverAfterImport(ctx, req.Private)
-	resp.Diagnostics.Append(d...)
-	if resp.Diagnostics.HasError() {
-		return
-	}
-	ctx, op := startOperation(ctx, updateAction(takeOver))
-	op.subject = nodeGroupSubject(ctx, &data)
-	defer op.finishFailedUpdate(ctx, req, resp)
-
-	updateTimeout, timeoutDiags := data.Timeouts.Update(ctx, defaultTimeout)
-	resp.Diagnostics.Append(timeoutDiags...)
-	if resp.Diagnostics.HasError() {
-		return
-	}
-	ctx, cancel := context.WithTimeout(ctx, updateTimeout)
-	defer cancel()
-	if takeOver != nil {
-		var state machineDeploymentResourceModel
-		resp.Diagnostics.Append(req.State.Get(ctx, &state)...)
-		if resp.Diagnostics.HasError() {
-			return
-		}
-		r.adoptImported(ctx, &state, req.Private, takeOver, &resp.Diagnostics)
-	}
-	if resp.Diagnostics.HasError() {
-		return
-	}
-	r.apply(ctx, &data, resp.Private, takeOver, &resp.Diagnostics)
-	if resp.Diagnostics.HasError() {
-		return
-	}
-	if takeOver != nil {
-		addTakeOverWarning(ctx, &resp.Diagnostics, takeOver)
-		resp.Diagnostics.Append(clearImportMarker(ctx, resp.Private)...)
-	}
-	lo, d := op.value(ctx, "", resp.Diagnostics)
-	resp.Diagnostics.Append(d...)
-	data.LastOperation = lo
-	resp.Diagnostics.Append(resp.State.Set(ctx, &data)...)
-	resp.Diagnostics.Append(
-		keepPlannedObservations(ctx, req.Plan, &resp.State, nodeGroupObservations...)...)
-	resp.Diagnostics.Append(
-		setIdentity(
-			ctx,
-			resp.Identity,
-			nodeGroupIdentity(
-				data.Namespace,
-				types.StringValue(clusterRefName(ctx, data.Cluster)),
-				data.Name,
-			),
-		)...)
+	runUpdate(
+		ctx,
+		req,
+		resp,
+		nodeGroupLifecycle,
+		func(
+			ctx context.Context,
+			data *machineDeploymentResourceModel,
+			takeOver *capi.TakeOverReport,
+			diags *diag.Diagnostics,
+		) {
+			if takeOver != nil {
+				var state machineDeploymentResourceModel
+				diags.Append(req.State.Get(ctx, &state)...)
+				if diags.HasError() {
+					return
+				}
+				r.adoptImported(ctx, &state, req.Private, takeOver, diags)
+				if diags.HasError() {
+					return
+				}
+			}
+			r.apply(ctx, data, resp.Private, takeOver, diags)
+		},
+	)
 }
 
 // nodeGroupSubject names a node group for its last_operation.
@@ -1224,131 +1183,126 @@ func (r *machineDeploymentResource) Delete(
 	req resource.DeleteRequest,
 	resp *resource.DeleteResponse,
 ) {
-	var data machineDeploymentResourceModel
-	resp.Diagnostics.Append(req.State.Get(ctx, &data)...)
-	if resp.Diagnostics.HasError() {
-		return
-	}
-
-	deleteTimeout, timeoutDiags := data.Timeouts.Delete(ctx, defaultTimeout)
-	resp.Diagnostics.Append(timeoutDiags...)
-	if resp.Diagnostics.HasError() {
-		return
-	}
-	ctx, cancel := context.WithTimeout(ctx, deleteTimeout)
-	defer cancel()
-	// Deleting a group no update touched since its import: the old manager
-	// still owns the topology entry, and removing it would leave it there.
-	takeOver, d := takeOverAfterImport(ctx, req.Private)
-	resp.Diagnostics.Append(d...)
-	if takeOver != nil {
-		r.adoptImported(ctx, &data, req.Private, takeOver, &resp.Diagnostics)
-	}
-	if resp.Diagnostics.HasError() {
-		return
-	}
-	client, cleanup, d := openObjectClient(ctx, data.Cluster)
-	defer cleanup()
-	resp.Diagnostics.Append(d...)
-	if d.HasError() {
-		return
-	}
-	_, timeout, d := objectWaitFromModel(ctx, data.Wait, nodeGroupWaitDefaults)
-	resp.Diagnostics.Append(d...)
-	facts, _, err := r.facts(
+	runDelete(
 		ctx,
-		client,
-		data.Namespace.ValueString(),
-		clusterRefName(ctx, data.Cluster),
-	)
-	if errors.Is(err, capi.ErrObjectNotFound) {
-		return // the cluster is gone, and the group with it
-	}
-	if err != nil {
-		resp.Diagnostics.AddError("Reading cluster", err.Error())
-		return
-	}
-	in, d := r.inputs(ctx, &data, facts)
-	resp.Diagnostics.Append(d...)
-	mdGVK := k8sschema.GroupVersionKind{
-		Group:   "cluster.x-k8s.io",
-		Version: facts.CoreVersion,
-		Kind:    "MachineDeployment",
-	}
-	name := data.Name.ValueString()
-	if in.topologyMode() {
-		name = data.ObjectName.ValueString()
-	}
-	if data.ScaleToZero.ValueBool() && name != "" {
-		zero := int64(0)
-		scaled := in
-		scaled.Replicas = &zero
-		scaled.AutoscalingMin, scaled.AutoscalingMax = nil, nil
-		if in.topologyMode() {
-			_, patch := renderTopologyEntry(scaled)
-			if _, err := client.WithFieldManager(nodeGroupFieldManager(in.Name)).
-				Apply(ctx, patch, true); err != nil {
-				resp.Diagnostics.AddError("Scaling to zero", err.Error())
+		req,
+		resp,
+		nodeGroupLifecycle,
+		func(ctx context.Context, data *machineDeploymentResourceModel, diags *diag.Diagnostics) {
+			// Deleting a group no update touched since its import: the old manager
+			// still owns the topology entry, and removing it would leave it there.
+			takeOver, d := takeOverAfterImport(ctx, req.Private)
+			diags.Append(d...)
+			if takeOver != nil {
+				r.adoptImported(ctx, data, req.Private, takeOver, diags)
+			}
+			if diags.HasError() {
 				return
 			}
-		} else if _, err := client.Apply(ctx, renderMachineDeployment(scaled), false); err != nil {
-			resp.Diagnostics.AddError("Scaling to zero", err.Error())
-			return
-		}
-		if err := r.waitZero(ctx, client, mdGVK, in.Namespace, name, timeout); err != nil {
-			resp.Diagnostics.AddError("Scaling to zero", err.Error())
-			return
-		}
-	}
-	if in.topologyMode() {
-		// The topology controller owns the realised MachineDeployment and
-		// deletes it once the entry is gone; deleting it here would race a
-		// re-creation.
-		if _, err := client.WithFieldManager(nodeGroupFieldManager(in.Name)).
-			Apply(ctx, renderTopologyRemoval(in), true); err != nil {
-			resp.Diagnostics.AddError("Removing topology entry", err.Error())
-			return
-		}
-		if name == "" {
-			return
-		}
-		if err := client.WaitForDeletion(
-			ctx,
-			mdGVK,
-			in.Namespace,
-			name,
-			capi.WaitOptions{Timeout: timeout},
-		); err != nil {
-			resp.Diagnostics.AddError("Waiting for machine deployment deletion", err.Error())
-		}
-		return
-	}
-	resp.Diagnostics.Append(deleteAndWait(ctx, client, mdGVK, in.Namespace, name, timeout)...)
-	if resp.Diagnostics.HasError() {
-		return
-	}
-	// The group's own templates go with it, unless something else still
-	// references one (an imported group may share live templates).
-	rec, d := loadTemplateRecord(ctx, req.Private)
-	resp.Diagnostics.Append(d...)
-	templates := append(recordedTemplates(rec.Current), rec.Retired...)
-	if len(templates) == 0 {
-		return
-	}
-	kept, err := capi.CollectRetiredTemplates(
-		ctx,
-		client,
-		facts.Catalog,
-		in.Namespace,
-		templates,
+			client, cleanup, d := openObjectClient(ctx, data.Cluster)
+			defer cleanup()
+			diags.Append(d...)
+			if d.HasError() {
+				return
+			}
+			_, timeout, d := objectWaitFromModel(ctx, data.Wait, nodeGroupWaitDefaults)
+			diags.Append(d...)
+			facts, _, err := r.facts(
+				ctx,
+				client,
+				data.Namespace.ValueString(),
+				clusterRefName(ctx, data.Cluster),
+			)
+			if errors.Is(err, capi.ErrObjectNotFound) {
+				return // the cluster is gone, and the group with it
+			}
+			if err != nil {
+				diags.AddError("Reading cluster", err.Error())
+				return
+			}
+			in, d := r.inputs(ctx, data, facts)
+			diags.Append(d...)
+			mdGVK := k8sschema.GroupVersionKind{
+				Group:   "cluster.x-k8s.io",
+				Version: facts.CoreVersion,
+				Kind:    "MachineDeployment",
+			}
+			name := data.Name.ValueString()
+			if in.topologyMode() {
+				name = data.ObjectName.ValueString()
+			}
+			if data.ScaleToZero.ValueBool() && name != "" {
+				zero := int64(0)
+				scaled := in
+				scaled.Replicas = &zero
+				scaled.AutoscalingMin, scaled.AutoscalingMax = nil, nil
+				if in.topologyMode() {
+					_, patch := renderTopologyEntry(scaled)
+					if _, err := client.WithFieldManager(nodeGroupFieldManager(in.Name)).
+						Apply(ctx, patch, true); err != nil {
+						diags.AddError("Scaling to zero", err.Error())
+						return
+					}
+				} else if _, err := client.Apply(ctx, renderMachineDeployment(scaled), false); err != nil {
+					diags.AddError("Scaling to zero", err.Error())
+					return
+				}
+				if err := r.waitZero(ctx, client, mdGVK, in.Namespace, name, timeout); err != nil {
+					diags.AddError("Scaling to zero", err.Error())
+					return
+				}
+			}
+			if in.topologyMode() {
+				// The topology controller owns the realised MachineDeployment and
+				// deletes it once the entry is gone; deleting it here would race a
+				// re-creation.
+				if _, err := client.WithFieldManager(nodeGroupFieldManager(in.Name)).
+					Apply(ctx, renderTopologyRemoval(in), true); err != nil {
+					diags.AddError("Removing topology entry", err.Error())
+					return
+				}
+				if name == "" {
+					return
+				}
+				if err := client.WaitForDeletion(
+					ctx,
+					mdGVK,
+					in.Namespace,
+					name,
+					capi.WaitOptions{Timeout: timeout},
+				); err != nil {
+					diags.AddError("Waiting for machine deployment deletion", err.Error())
+				}
+				return
+			}
+			diags.Append(deleteAndWait(ctx, client, mdGVK, in.Namespace, name, timeout)...)
+			if diags.HasError() {
+				return
+			}
+			// The group's own templates go with it, unless something else still
+			// references one (an imported group may share live templates).
+			rec, d := loadTemplateRecord(ctx, req.Private)
+			diags.Append(d...)
+			templates := append(recordedTemplates(rec.Current), rec.Retired...)
+			if len(templates) == 0 {
+				return
+			}
+			kept, err := capi.CollectRetiredTemplates(
+				ctx,
+				client,
+				facts.Catalog,
+				in.Namespace,
+				templates,
+			)
+			for _, t := range kept {
+				diags.AddWarning("Template left in place", fmt.Sprintf(
+					"%s %s is still referenced by another object.", t.Kind, t.Name))
+			}
+			if err != nil {
+				diags.AddWarning("Templates left in place", err.Error())
+			}
+		},
 	)
-	for _, t := range kept {
-		resp.Diagnostics.AddWarning("Template left in place", fmt.Sprintf(
-			"%s %s is still referenced by another object.", t.Kind, t.Name))
-	}
-	if err != nil {
-		resp.Diagnostics.AddWarning("Templates left in place", err.Error())
-	}
 }
 
 // recordedTemplates lists a record's templates in role order.

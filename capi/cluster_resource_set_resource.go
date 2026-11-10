@@ -91,6 +91,23 @@ type clusterResourceSetResourceModel struct {
 // update returns as planned (observations.go).
 var resourceSetObservations = []string{"manifest", "objects", "status", "conditions"}
 
+// resourceSetLifecycle names the resource's parts for the shared Create/Update/Delete
+// sequence (lifecycle.go).
+var resourceSetLifecycle = lifecycle[clusterResourceSetResourceModel]{
+	subject: func(_ context.Context, m *clusterResourceSetResourceModel) string {
+		return "ClusterResourceSet " + capi.ObjectKey(
+			m.Namespace.ValueString(),
+			m.Name.ValueString(),
+		)
+	},
+	identity: func(_ context.Context, m *clusterResourceSetResourceModel) any {
+		return namespacedIdentity(m.Namespace, m.Name)
+	},
+	observations:  resourceSetObservations,
+	timeouts:      func(m *clusterResourceSetResourceModel) timeouts.Value { return m.Timeouts },
+	lastOperation: func(m *clusterResourceSetResourceModel) *types.Object { return &m.LastOperation },
+}
+
 // resourceSetManifestInputs are the attributes the set renders from: a plan
 // that changes none of them carries `manifest`, `status` and `conditions`
 // over.
@@ -1044,32 +1061,15 @@ func (r *clusterResourceSetResource) Create(
 	req resource.CreateRequest,
 	resp *resource.CreateResponse,
 ) {
-	var data clusterResourceSetResourceModel
-	resp.Diagnostics.Append(req.Plan.Get(ctx, &data)...)
-	if resp.Diagnostics.HasError() {
-		return
-	}
-	ctx, op := startOperation(ctx, operationCreate)
-	op.subject = "ClusterResourceSet " +
-		capi.ObjectKey(data.Namespace.ValueString(), data.Name.ValueString())
-
-	createTimeout, timeoutDiags := data.Timeouts.Create(ctx, defaultTimeout)
-	resp.Diagnostics.Append(timeoutDiags...)
-	if resp.Diagnostics.HasError() {
-		return
-	}
-	ctx, cancel := context.WithTimeout(ctx, createTimeout)
-	defer cancel()
-	r.apply(ctx, &data, nil, nil, &resp.Diagnostics)
-	if resp.Diagnostics.HasError() {
-		return
-	}
-	lo, d := op.value(ctx, "", resp.Diagnostics)
-	resp.Diagnostics.Append(d...)
-	data.LastOperation = lo
-	resp.Diagnostics.Append(resp.State.Set(ctx, &data)...)
-	resp.Diagnostics.Append(
-		setIdentity(ctx, resp.Identity, namespacedIdentity(data.Namespace, data.Name))...)
+	runCreate(
+		ctx,
+		req,
+		resp,
+		resourceSetLifecycle,
+		func(ctx context.Context, data *clusterResourceSetResourceModel, diags *diag.Diagnostics) {
+			r.apply(ctx, data, nil, nil, diags)
+		},
+	)
 }
 
 func (r *clusterResourceSetResource) Update(
@@ -1077,47 +1077,25 @@ func (r *clusterResourceSetResource) Update(
 	req resource.UpdateRequest,
 	resp *resource.UpdateResponse,
 ) {
-	var data, prior clusterResourceSetResourceModel
-	resp.Diagnostics.Append(req.Plan.Get(ctx, &data)...)
-	resp.Diagnostics.Append(req.State.Get(ctx, &prior)...)
-	if resp.Diagnostics.HasError() {
-		return
-	}
-	// The first update after an import takes the fields it applies over
-	// from the managers that applied them before (import_takeover.go).
-	takeOver, d := takeOverAfterImport(ctx, req.Private)
-	resp.Diagnostics.Append(d...)
-	if resp.Diagnostics.HasError() {
-		return
-	}
-	ctx, op := startOperation(ctx, updateAction(takeOver))
-	op.subject = "ClusterResourceSet " +
-		capi.ObjectKey(data.Namespace.ValueString(), data.Name.ValueString())
-	defer op.finishFailedUpdate(ctx, req, resp)
-
-	updateTimeout, timeoutDiags := data.Timeouts.Update(ctx, defaultTimeout)
-	resp.Diagnostics.Append(timeoutDiags...)
-	if resp.Diagnostics.HasError() {
-		return
-	}
-	ctx, cancel := context.WithTimeout(ctx, updateTimeout)
-	defer cancel()
-	r.apply(ctx, &data, &prior, takeOver, &resp.Diagnostics)
-	if resp.Diagnostics.HasError() {
-		return
-	}
-	if takeOver != nil {
-		addTakeOverWarning(ctx, &resp.Diagnostics, takeOver)
-		resp.Diagnostics.Append(clearImportMarker(ctx, resp.Private)...)
-	}
-	lo, d := op.value(ctx, "", resp.Diagnostics)
-	resp.Diagnostics.Append(d...)
-	data.LastOperation = lo
-	resp.Diagnostics.Append(resp.State.Set(ctx, &data)...)
-	resp.Diagnostics.Append(
-		keepPlannedObservations(ctx, req.Plan, &resp.State, resourceSetObservations...)...)
-	resp.Diagnostics.Append(
-		setIdentity(ctx, resp.Identity, namespacedIdentity(data.Namespace, data.Name))...)
+	runUpdate(
+		ctx,
+		req,
+		resp,
+		resourceSetLifecycle,
+		func(
+			ctx context.Context,
+			data *clusterResourceSetResourceModel,
+			takeOver *capi.TakeOverReport,
+			diags *diag.Diagnostics,
+		) {
+			var prior clusterResourceSetResourceModel
+			diags.Append(req.State.Get(ctx, &prior)...)
+			if diags.HasError() {
+				return
+			}
+			r.apply(ctx, data, &prior, takeOver, diags)
+		},
+	)
 }
 
 // apply renders and applies the holders and the set, removes holders and
@@ -1449,70 +1427,65 @@ func (r *clusterResourceSetResource) Delete(
 	req resource.DeleteRequest,
 	resp *resource.DeleteResponse,
 ) {
-	var data clusterResourceSetResourceModel
-	resp.Diagnostics.Append(req.State.Get(ctx, &data)...)
-	if resp.Diagnostics.HasError() {
-		return
-	}
-
-	deleteTimeout, timeoutDiags := data.Timeouts.Delete(ctx, defaultTimeout)
-	resp.Diagnostics.Append(timeoutDiags...)
-	if resp.Diagnostics.HasError() {
-		return
-	}
-	ctx, cancel := context.WithTimeout(ctx, deleteTimeout)
-	defer cancel()
-	client, cleanup, d := openObjectClient(ctx, data.Cluster)
-	defer cleanup()
-	resp.Diagnostics.Append(d...)
-	if d.HasError() {
-		return
-	}
-	_, _, timeout := r.waitSettings(ctx, &data, &resp.Diagnostics)
-	kinds, err := r.kinds(ctx, client)
-	if errors.Is(err, capi.ErrKindNotFound) {
-		return
-	}
-	if err != nil {
-		resp.Diagnostics.AddError("Resolving ClusterResourceSet", err.Error())
-		return
-	}
-	namespace, name := data.Namespace.ValueString(), data.Name.ValueString()
-	if data.Prune.ValueBool() {
-		selector, d := stringMap(ctx, data.ClusterSelector)
-		resp.Diagnostics.Append(d...)
-		r.prune(
-			ctx,
-			client,
-			kinds,
-			namespace,
-			addonClusterSelector(clusterRefName(ctx, data.Cluster), selector),
-			objectsFromState(ctx, data.Objects, &resp.Diagnostics),
-			&resp.Diagnostics,
-		)
-		if resp.Diagnostics.HasError() {
-			return
-		}
-	}
-	resp.Diagnostics.Append(deleteAndWait(ctx, client, kinds.Set, namespace, name, timeout)...)
-	if resp.Diagnostics.HasError() {
-		return
-	}
-	for _, gvk := range []k8sschema.GroupVersionKind{{Version: "v1", Kind: "ConfigMap"}, capi.SecretGVK} {
-		holders, err := client.List(ctx, gvk, namespace, resourceSetLabel+"="+name)
-		if err != nil {
-			resp.Diagnostics.AddError("Listing "+gvk.Kind+"s", err.Error())
-			return
-		}
-		for i := range holders {
-			if err := client.Delete(ctx, gvk, namespace, holders[i].GetName()); err != nil {
-				resp.Diagnostics.AddError(
-					"Deleting "+gvk.Kind+" "+holders[i].GetName(),
-					err.Error(),
-				)
+	runDelete(
+		ctx,
+		req,
+		resp,
+		resourceSetLifecycle,
+		func(ctx context.Context, data *clusterResourceSetResourceModel, diags *diag.Diagnostics) {
+			client, cleanup, d := openObjectClient(ctx, data.Cluster)
+			defer cleanup()
+			diags.Append(d...)
+			if d.HasError() {
+				return
 			}
-		}
-	}
+			_, _, timeout := r.waitSettings(ctx, data, diags)
+			kinds, err := r.kinds(ctx, client)
+			if errors.Is(err, capi.ErrKindNotFound) {
+				return
+			}
+			if err != nil {
+				diags.AddError("Resolving ClusterResourceSet", err.Error())
+				return
+			}
+			namespace, name := data.Namespace.ValueString(), data.Name.ValueString()
+			if data.Prune.ValueBool() {
+				selector, d := stringMap(ctx, data.ClusterSelector)
+				diags.Append(d...)
+				r.prune(
+					ctx,
+					client,
+					kinds,
+					namespace,
+					addonClusterSelector(clusterRefName(ctx, data.Cluster), selector),
+					objectsFromState(ctx, data.Objects, diags),
+					diags,
+				)
+				if diags.HasError() {
+					return
+				}
+			}
+			diags.Append(deleteAndWait(ctx, client, kinds.Set, namespace, name, timeout)...)
+			if diags.HasError() {
+				return
+			}
+			for _, gvk := range []k8sschema.GroupVersionKind{{Version: "v1", Kind: "ConfigMap"}, capi.SecretGVK} {
+				holders, err := client.List(ctx, gvk, namespace, resourceSetLabel+"="+name)
+				if err != nil {
+					diags.AddError("Listing "+gvk.Kind+"s", err.Error())
+					return
+				}
+				for i := range holders {
+					if err := client.Delete(ctx, gvk, namespace, holders[i].GetName()); err != nil {
+						diags.AddError(
+							"Deleting "+gvk.Kind+" "+holders[i].GetName(),
+							err.Error(),
+						)
+					}
+				}
+			}
+		},
+	)
 }
 
 // ImportState takes `namespace/name`.

@@ -80,6 +80,20 @@ type hardwareResourceModel struct {
 // as planned (observations.go).
 var hardwareObservations = []string{"manifest", "status"}
 
+// hardwareLifecycle names the resource's parts for the shared Create/Update/Delete
+// sequence (lifecycle.go).
+var hardwareLifecycle = lifecycle[hardwareResourceModel]{
+	subject: func(_ context.Context, m *hardwareResourceModel) string {
+		return "Hardware " + capi.ObjectKey(m.Namespace.ValueString(), m.Name.ValueString())
+	},
+	identity: func(_ context.Context, m *hardwareResourceModel) any {
+		return namespacedIdentity(m.Namespace, m.Name)
+	},
+	observations:  hardwareObservations,
+	timeouts:      func(m *hardwareResourceModel) timeouts.Value { return m.Timeouts },
+	lastOperation: func(m *hardwareResourceModel) *types.Object { return &m.LastOperation },
+}
+
 // hardwareStatusModel is the status block.
 type hardwareStatusModel struct {
 	Owner          types.String `tfsdk:"owner"`
@@ -517,31 +531,15 @@ func (r *hardwareResource) Create(
 	req resource.CreateRequest,
 	resp *resource.CreateResponse,
 ) {
-	var data hardwareResourceModel
-	resp.Diagnostics.Append(req.Plan.Get(ctx, &data)...)
-	if resp.Diagnostics.HasError() {
-		return
-	}
-	ctx, op := startOperation(ctx, operationCreate)
-	op.subject = "Hardware " + capi.ObjectKey(data.Namespace.ValueString(), data.Name.ValueString())
-
-	createTimeout, timeoutDiags := data.Timeouts.Create(ctx, defaultTimeout)
-	resp.Diagnostics.Append(timeoutDiags...)
-	if resp.Diagnostics.HasError() {
-		return
-	}
-	ctx, cancel := context.WithTimeout(ctx, createTimeout)
-	defer cancel()
-	r.apply(ctx, &data, nil, &resp.Diagnostics)
-	if resp.Diagnostics.HasError() {
-		return
-	}
-	lo, d := op.value(ctx, "", resp.Diagnostics)
-	resp.Diagnostics.Append(d...)
-	data.LastOperation = lo
-	resp.Diagnostics.Append(resp.State.Set(ctx, &data)...)
-	resp.Diagnostics.Append(
-		setIdentity(ctx, resp.Identity, namespacedIdentity(data.Namespace, data.Name))...)
+	runCreate(
+		ctx,
+		req,
+		resp,
+		hardwareLifecycle,
+		func(ctx context.Context, data *hardwareResourceModel, diags *diag.Diagnostics) {
+			r.apply(ctx, data, nil, diags)
+		},
+	)
 }
 
 func (r *hardwareResource) Update(
@@ -549,74 +547,49 @@ func (r *hardwareResource) Update(
 	req resource.UpdateRequest,
 	resp *resource.UpdateResponse,
 ) {
-	var data, prior hardwareResourceModel
-	resp.Diagnostics.Append(req.Plan.Get(ctx, &data)...)
-	resp.Diagnostics.Append(req.State.Get(ctx, &prior)...)
-	if resp.Diagnostics.HasError() {
-		return
-	}
-	// The first update after an import takes the fields it applies over
-	// from the managers that applied them before (import_takeover.go).
-	takeOver, d := takeOverAfterImport(ctx, req.Private)
-	resp.Diagnostics.Append(d...)
-	if resp.Diagnostics.HasError() {
-		return
-	}
-	ctx, op := startOperation(ctx, updateAction(takeOver))
-	op.subject = "Hardware " + capi.ObjectKey(data.Namespace.ValueString(), data.Name.ValueString())
-	defer op.finishFailedUpdate(ctx, req, resp)
-
-	updateTimeout, timeoutDiags := data.Timeouts.Update(ctx, defaultTimeout)
-	resp.Diagnostics.Append(timeoutDiags...)
-	if resp.Diagnostics.HasError() {
-		return
-	}
-	ctx, cancel := context.WithTimeout(ctx, updateTimeout)
-	defer cancel()
-	r.apply(ctx, &data, takeOver, &resp.Diagnostics)
-	if resp.Diagnostics.HasError() {
-		return
-	}
-	if takeOver != nil {
-		addTakeOverWarning(ctx, &resp.Diagnostics, takeOver)
-		resp.Diagnostics.Append(clearImportMarker(ctx, resp.Private)...)
-	}
-	// A BMC removed from the configuration takes its objects with it.
-	if data.BMC.IsNull() && !prior.BMC.IsNull() {
-		client, cleanup, d := openObjectClient(ctx, data.Cluster)
-		defer cleanup()
-		resp.Diagnostics.Append(d...)
-		if !d.HasError() {
-			r.deleteBMC(
-				ctx,
-				client,
-				data.Namespace.ValueString(),
-				data.Name.ValueString(),
-				&resp.Diagnostics,
-			)
-			if !resp.Diagnostics.HasError() {
-				capi.OperationFrom(ctx).Eventf(
-					capi.EventNormal,
-					"BMCRemoved",
-					"bmc left the configuration: rufio Machine %s and Secret %s deleted",
-					data.Name.ValueString(),
-					capi.BMCSecretName(data.Name.ValueString()),
-				)
+	runUpdate(
+		ctx,
+		req,
+		resp,
+		hardwareLifecycle,
+		func(
+			ctx context.Context,
+			data *hardwareResourceModel,
+			takeOver *capi.TakeOverReport,
+			diags *diag.Diagnostics,
+		) {
+			var prior hardwareResourceModel
+			diags.Append(req.State.Get(ctx, &prior)...)
+			if diags.HasError() {
+				return
 			}
-		}
-	}
-	if resp.Diagnostics.HasError() {
-		// finishFailedUpdate records the failure into the prior state.
-		return
-	}
-	lo, d := op.value(ctx, "", resp.Diagnostics)
-	resp.Diagnostics.Append(d...)
-	data.LastOperation = lo
-	resp.Diagnostics.Append(resp.State.Set(ctx, &data)...)
-	resp.Diagnostics.Append(
-		keepPlannedObservations(ctx, req.Plan, &resp.State, hardwareObservations...)...)
-	resp.Diagnostics.Append(
-		setIdentity(ctx, resp.Identity, namespacedIdentity(data.Namespace, data.Name))...)
+			r.apply(ctx, data, takeOver, diags)
+			if diags.HasError() {
+				return
+			}
+			// A BMC removed from the configuration takes its objects with it.
+			if !data.BMC.IsNull() || prior.BMC.IsNull() {
+				return
+			}
+			client, cleanup, d := openObjectClient(ctx, data.Cluster)
+			defer cleanup()
+			diags.Append(d...)
+			if d.HasError() {
+				return
+			}
+			r.deleteBMC(ctx, client, data.Namespace.ValueString(), data.Name.ValueString(), diags)
+			if diags.HasError() {
+				return
+			}
+			capi.OperationFrom(ctx).Eventf(
+				capi.EventNormal,
+				"BMCRemoved",
+				"bmc left the configuration: rufio Machine %s and Secret %s deleted",
+				data.Name.ValueString(),
+				capi.BMCSecretName(data.Name.ValueString()),
+			)
+		},
+	)
 }
 
 func (r *hardwareResource) apply(
@@ -792,65 +765,60 @@ func (r *hardwareResource) Delete(
 	req resource.DeleteRequest,
 	resp *resource.DeleteResponse,
 ) {
-	var data hardwareResourceModel
-	resp.Diagnostics.Append(req.State.Get(ctx, &data)...)
-	if resp.Diagnostics.HasError() {
-		return
-	}
-
-	deleteTimeout, timeoutDiags := data.Timeouts.Delete(ctx, defaultTimeout)
-	resp.Diagnostics.Append(timeoutDiags...)
-	if resp.Diagnostics.HasError() {
-		return
-	}
-	ctx, cancel := context.WithTimeout(ctx, deleteTimeout)
-	defer cancel()
-	client, cleanup, d := openObjectClient(ctx, data.Cluster)
-	defer cleanup()
-	resp.Diagnostics.Append(d...)
-	if d.HasError() {
-		return
-	}
-	namespace, name := data.Namespace.ValueString(), data.Name.ValueString()
-	hwGVK := gvkFor(capi.HardwareAPIVersion, capi.HardwareKind)
-	hw, found, d := readLive(ctx, client, hwGVK, namespace, name)
-	resp.Diagnostics.Append(d...)
-	if d.HasError() {
-		return
-	}
-	if found {
-		f := readHardware(hw)
-		if f.Owner != "" {
-			if !data.Force.ValueBool() {
-				resp.Diagnostics.AddError(
-					"Hardware in use",
-					fmt.Sprintf(
-						"Hardware %s/%s is owned by TinkerbellMachine %s/%s. Delete that machine's node group first, or set force = true to power the machine off and delete anyway.",
-						namespace,
-						name,
-						f.OwnerNamespace,
-						f.Owner,
-					),
-				)
+	runDelete(
+		ctx,
+		req,
+		resp,
+		hardwareLifecycle,
+		func(ctx context.Context, data *hardwareResourceModel, diags *diag.Diagnostics) {
+			client, cleanup, d := openObjectClient(ctx, data.Cluster)
+			defer cleanup()
+			diags.Append(d...)
+			if d.HasError() {
 				return
 			}
-			if !data.BMC.IsNull() {
-				var b bmcModel
-				resp.Diagnostics.Append(data.BMC.As(ctx, &b, basetypes.ObjectAsOptions{})...)
-				if err := r.power(bmc.Credentials{Address: b.Address.ValueString(), Username: b.Username.ValueString(), Password: b.Password.ValueString()}).
-					PowerOff(ctx); err != nil {
-					resp.Diagnostics.AddError("Powering off "+name, err.Error())
+			namespace, name := data.Namespace.ValueString(), data.Name.ValueString()
+			hwGVK := gvkFor(capi.HardwareAPIVersion, capi.HardwareKind)
+			hw, found, d := readLive(ctx, client, hwGVK, namespace, name)
+			diags.Append(d...)
+			if d.HasError() {
+				return
+			}
+			if found {
+				f := readHardware(hw)
+				if f.Owner != "" {
+					if !data.Force.ValueBool() {
+						diags.AddError(
+							"Hardware in use",
+							fmt.Sprintf(
+								"Hardware %s/%s is owned by TinkerbellMachine %s/%s. Delete that machine's node group first, or set force = true to power the machine off and delete anyway.",
+								namespace,
+								name,
+								f.OwnerNamespace,
+								f.Owner,
+							),
+						)
+						return
+					}
+					if !data.BMC.IsNull() {
+						var b bmcModel
+						diags.Append(data.BMC.As(ctx, &b, basetypes.ObjectAsOptions{})...)
+						if err := r.power(bmc.Credentials{Address: b.Address.ValueString(), Username: b.Username.ValueString(), Password: b.Password.ValueString()}).
+							PowerOff(ctx); err != nil {
+							diags.AddError("Powering off "+name, err.Error())
+							return
+						}
+					}
+				}
+				diags.Append(
+					deleteAndWait(ctx, client, hwGVK, namespace, name, 2*time.Minute)...)
+				if diags.HasError() {
 					return
 				}
 			}
-		}
-		resp.Diagnostics.Append(
-			deleteAndWait(ctx, client, hwGVK, namespace, name, 2*time.Minute)...)
-		if resp.Diagnostics.HasError() {
-			return
-		}
-	}
-	r.deleteBMC(ctx, client, namespace, name, &resp.Diagnostics)
+			r.deleteBMC(ctx, client, namespace, name, diags)
+		},
+	)
 }
 
 // deleteBMC removes the rufio Machine and the credentials Secret.
