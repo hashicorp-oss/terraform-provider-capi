@@ -7,6 +7,7 @@ import (
 	"context"
 	"fmt"
 	"sort"
+	"strings"
 
 	"github.com/hashicorp/terraform-plugin-framework/diag"
 	"github.com/tinkerbell-community/terraform-provider-capi/internal/capi"
@@ -156,13 +157,24 @@ func (r *clusterResource) adoptProviders(
 		diags.AddError("Reading installed providers", err.Error())
 		return diags
 	}
+	var newlyAdopted []string
 	for _, p := range installed {
 		key := providerKey(p.Type, p.Name)
 		if _, listed := planned[key]; listed {
 			if _, before := previous[key]; !before {
 				adopted[key] = true
+				newlyAdopted = append(newlyAdopted, key)
 			}
 		}
+	}
+	if len(newlyAdopted) > 0 {
+		sort.Strings(newlyAdopted)
+		capi.OperationFrom(ctx).Eventf(
+			capi.EventNormal,
+			"ProvidersAdopted",
+			"already installed, adopted and never uninstalled by this cluster: %s",
+			strings.Join(newlyAdopted, ", "),
+		)
 	}
 	diags.Append(saveAdoptedProviders(ctx, private, adopted)...)
 	return diags

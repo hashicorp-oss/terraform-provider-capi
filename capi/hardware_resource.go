@@ -599,6 +599,15 @@ func (r *hardwareResource) Update(
 				data.Name.ValueString(),
 				&resp.Diagnostics,
 			)
+			if !resp.Diagnostics.HasError() {
+				capi.OperationFrom(ctx).Eventf(
+					capi.EventNormal,
+					"BMCRemoved",
+					"bmc left the configuration: rufio Machine %s and Secret %s deleted",
+					data.Name.ValueString(),
+					capi.BMCSecretName(data.Name.ValueString()),
+				)
+			}
 		}
 	}
 	if resp.Diagnostics.HasError() {

@@ -735,3 +735,61 @@ func TestApplyOperation_Value(t *testing.T) {
 		t.Errorf("outcome %v, failures %+v", m.Outcome, failures)
 	}
 }
+
+// Every input an unless-changed modifier names exists in its resource's
+// schema: a path that does not would read as unknown and leave the value
+// unknown on every update, silently.
+func TestUnlessChangedInputsExist(t *testing.T) {
+	ctx := context.Background()
+	found := 0
+	for _, r := range []resource.Resource{
+		NewClusterResource(),
+		NewMachineDeploymentResource(),
+		NewObjectResource(),
+		NewHelmChartProxyResource(),
+		NewClusterResourceSetResource(),
+		NewMachineHealthCheckResource(),
+		NewHardwareResource(),
+	} {
+		resp := resource.SchemaResponse{}
+		r.Schema(ctx, resource.SchemaRequest{}, &resp)
+		s := resp.Schema
+		null := tfsdk.Plan{Schema: s, Raw: tftypes.NewValue(s.Type().TerraformType(ctx), nil)}
+		for name, a := range s.Attributes {
+			var mods []any
+			switch a := a.(type) {
+			case schema.StringAttribute:
+				for _, m := range a.PlanModifiers {
+					mods = append(mods, m)
+				}
+			case schema.SingleNestedAttribute:
+				for _, m := range a.PlanModifiers {
+					mods = append(mods, m)
+				}
+			case schema.ListNestedAttribute:
+				for _, m := range a.PlanModifiers {
+					mods = append(mods, m)
+				}
+			case schema.DynamicAttribute:
+				for _, m := range a.PlanModifiers {
+					mods = append(mods, m)
+				}
+			}
+			for _, m := range mods {
+				u, ok := m.(unlessChanged)
+				if !ok {
+					continue
+				}
+				found++
+				for _, p := range u.inputs(ctx, null) {
+					if _, d := s.AttributeAtPath(ctx, p); d.HasError() {
+						t.Errorf("%s: input %s is not in the schema: %v", name, p, d)
+					}
+				}
+			}
+		}
+	}
+	if found < 8 {
+		t.Errorf("found %d unless-changed modifiers, want every manifest and the rest", found)
+	}
+}
