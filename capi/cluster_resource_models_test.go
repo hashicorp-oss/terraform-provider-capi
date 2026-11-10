@@ -1085,7 +1085,7 @@ func TestValidateInventory_SourceAndMachineMutuallyExclusive(t *testing.T) {
 		),
 	}
 	var diags diag.Diagnostics
-	validateInventory(ctx, inv, 0, 0, &diags)
+	validateInventory(ctx, inv, 0, &diags)
 	if !hasErrorContaining(diags, "not both") {
 		t.Errorf("source and machine must be exclusive: %v", diags)
 	}
@@ -1104,7 +1104,7 @@ func TestValidateInventory_Duplicates(t *testing.T) {
 			Machine: buildTestMachineList(ctx, t, machines),
 		}
 		var diags diag.Diagnostics
-		validateInventory(ctx, inv, 0, 0, &diags)
+		validateInventory(ctx, inv, 0, &diags)
 		if !hasErrorContaining(diags, "Duplicate") {
 			t.Errorf("duplicate %s must be rejected: %v", name, diags)
 		}
@@ -1136,6 +1136,27 @@ func TestValidateInventory_ControlPlaneSeats(t *testing.T) {
 	})
 	if diags.HasError() {
 		t.Errorf("one replica on one cp machine is fine: %v", diags)
+	}
+}
+
+// An inventory that labels no machine cp makes no claim about the control
+// plane: in the talos example's pivot it holds only the bootstrap machine,
+// and the seed control plane's Hardware is a manifests.management object.
+func TestValidateInventory_NoControlPlaneMachinesClaimsNothing(t *testing.T) {
+	ctx := context.Background()
+	inv := &inventoryModel{
+		Manage: types.BoolValue(true),
+		Source: types.StringNull(),
+		Machine: buildTestMachineList(
+			ctx,
+			t,
+			[]testMachine{{hostname: "bootstrap", ip: "10.0.0.22", mac: "aa"}},
+		),
+	}
+	var diags diag.Diagnostics
+	validateInventory(ctx, inv, 1, &diags)
+	if diags.HasError() {
+		t.Errorf("hardware from elsewhere must not be refused: %v", diags)
 	}
 }
 

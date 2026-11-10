@@ -2511,7 +2511,7 @@ func (r *clusterResource) validateLifecycleConfig(
 		if cp != nil && !cp.Replicas.IsNull() && !cp.Replicas.IsUnknown() {
 			replicas = cp.Replicas.ValueInt64()
 		}
-		validateInventory(ctx, inv, replicas, 0, diags)
+		validateInventory(ctx, inv, replicas, diags)
 	}
 
 	// Validate the bootstrap cluster configuration

@@ -1931,7 +1931,7 @@ func buildProviderConfig(
 func validateInventory(
 	ctx context.Context,
 	inv *inventoryModel,
-	cpCount, workerCount int64,
+	cpCount int64,
 	diags *diag.Diagnostics,
 ) {
 	if inv == nil {
@@ -1993,20 +1993,21 @@ func validateInventory(
 
 	// Role counting
 	cpMachines := 0
-	workerMachines := 0
 	for _, m := range machines {
 		labels := map[string]string{}
 		if !m.Labels.IsNull() {
 			diags.Append(m.Labels.ElementsAs(ctx, &labels, false)...)
 		}
-		switch labels["type"] {
-		case "cp":
+		if labels["type"] == "cp" {
 			cpMachines++
-		default:
-			workerMachines++
 		}
 	}
-	if int64(cpMachines) < cpCount {
+	// Only an inventory that seats control planes is held to the count: one
+	// that labels none leaves them to Hardware from elsewhere (a
+	// manifests.management object, as the talos example's pivot seeds its
+	// control plane, capi_hardware or capi_object), which CAPT checks as the
+	// machines come.
+	if cpMachines > 0 && int64(cpMachines) < cpCount {
 		diags.AddError(
 			"Insufficient hardware",
 			fmt.Sprintf(
@@ -2015,10 +2016,6 @@ func validateInventory(
 				cpMachines,
 			),
 		)
-	}
-	if int64(workerMachines) < workerCount {
-		diags.AddError("Insufficient hardware",
-			fmt.Sprintf("Need %d worker machines, have %d", workerCount, workerMachines))
 	}
 }
 
