@@ -21,13 +21,16 @@ var (
 	_ action.ActionWithConfigure = &moveAction{}
 )
 
+// moveAction moves CAPI objects between management clusters.
 type moveAction struct {
 	actionBase
 	mover capi.Mover
 }
 
+// NewMoveAction returns the capi_move action.
 func NewMoveAction() action.Action { return &moveAction{} }
 
+// moveActionModel is the capi_move configuration.
 type moveActionModel struct {
 	Cluster      types.Object `tfsdk:"cluster"` // clusterRefModel
 	ToKubeconfig types.String `tfsdk:"to_kubeconfig"`

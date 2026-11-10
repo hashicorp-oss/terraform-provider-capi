@@ -19,8 +19,11 @@ var (
 	_ action.ActionWithConfigure = &remediateMachineAction{}
 )
 
+// remediateMachineAnnotation asks the MachineHealthCheck controller to
+// remediate a Machine first.
 const remediateMachineAnnotation = "cluster.x-k8s.io/remediate-machine"
 
+// remediatePatch marks a Machine for remediation.
 func remediatePatch() []byte {
 	b, _ := json.Marshal(
 		map[string]any{
@@ -32,10 +35,13 @@ func remediatePatch() []byte {
 	return b
 }
 
+// remediateMachineAction marks a Machine for remediation.
 type remediateMachineAction struct{ actionBase }
 
+// NewRemediateMachineAction returns the capi_remediate_machine action.
 func NewRemediateMachineAction() action.Action { return &remediateMachineAction{} }
 
+// remediateMachineActionModel is the capi_remediate_machine configuration.
 type remediateMachineActionModel struct {
 	Machine types.String `tfsdk:"machine"`
 	Cluster types.Object `tfsdk:"cluster"` // clusterRefModel

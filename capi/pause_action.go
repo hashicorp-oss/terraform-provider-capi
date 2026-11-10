@@ -18,6 +18,7 @@ var (
 	_ action.ActionWithConfigure = &pauseAction{}
 )
 
+// pausePatch sets or clears Cluster.spec.paused.
 func pausePatch(paused bool) []byte {
 	if paused {
 		return []byte(`{"spec":{"paused":true}}`)
@@ -25,15 +26,19 @@ func pausePatch(paused bool) []byte {
 	return []byte(`{"spec":{"paused":null}}`)
 }
 
+// pauseAction pauses or resumes a Cluster's reconciliation.
 type pauseAction struct {
 	actionBase
 	resume bool
 }
 
+// NewPauseAction returns the capi_pause action.
 func NewPauseAction() action.Action { return &pauseAction{} }
 
+// NewResumeAction returns the capi_resume action.
 func NewResumeAction() action.Action { return &pauseAction{resume: true} }
 
+// pauseActionModel is the capi_pause and capi_resume configuration.
 type pauseActionModel struct {
 	Cluster types.Object `tfsdk:"cluster"` // clusterRefModel
 }
