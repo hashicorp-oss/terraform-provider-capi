@@ -12,7 +12,6 @@ import (
 	"time"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/apimachinery/pkg/util/duration"
 	"sigs.k8s.io/cluster-api/cmd/clusterctl/client/tree"
 	ctrlclient "sigs.k8s.io/controller-runtime/pkg/client"
 )
@@ -25,17 +24,21 @@ const (
 
 // RenderObjectTree renders a clusterctl describe tree as text, one row per
 // object: its summary condition (Available when the object has one, else
-// Ready), the reason, how long the condition has held, and the message. It
+// Ready), the reason, when the condition last changed, and the message. It
 // is modeled on clusterctl's own printer without colors and replica
 // counters, so status.description reads like `clusterctl describe cluster`.
-func RenderObjectTree(t *tree.ObjectTree, now time.Time) string {
+// The SINCE column is the condition's last transition time (RFC 3339, UTC)
+// rather than clusterctl's age, so the rendering only changes when the
+// cluster does: it is stored in state, and a refresh that re-rendered an
+// age would rewrite the state on every plan.
+func RenderObjectTree(t *tree.ObjectTree) string {
 	if t == nil || t.GetRoot() == nil {
 		return ""
 	}
 	var b strings.Builder
 	w := tabwriter.NewWriter(&b, 0, 0, 2, ' ', 0)
 	fmt.Fprintln(w, "NAME\tSTATUS\tREASON\tSINCE\tMESSAGE")
-	addTreeRows(w, t, t.GetRoot(), "", now)
+	addTreeRows(w, t, t.GetRoot(), "")
 	_ = w.Flush()
 	return strings.TrimRight(b.String(), "\n")
 }
@@ -47,9 +50,8 @@ func addTreeRows(
 	t *tree.ObjectTree,
 	obj ctrlclient.Object,
 	prefix string,
-	now time.Time,
 ) {
-	status, reason, since, message := treeRowCondition(obj, now)
+	status, reason, since, message := treeRowCondition(obj)
 	if tree.IsGroupObject(obj) {
 		items := strings.Split(tree.GetGroupItems(obj), tree.GroupItemsSeparator)
 		if len(items) > 2 {
@@ -87,7 +89,7 @@ func addTreeRows(
 		return zi > zj
 	})
 	for i, child := range children {
-		addTreeRows(w, t, child, childPrefix(prefix, i, len(children)), now)
+		addTreeRows(w, t, child, childPrefix(prefix, i, len(children)))
 	}
 }
 
@@ -130,10 +132,8 @@ func treeRowName(obj ctrlclient.Object) string {
 
 // treeRowCondition picks the condition that summarizes an object: Available
 // where it exists (Cluster, MachineDeployment, control planes), else Ready.
-func treeRowCondition(
-	obj ctrlclient.Object,
-	now time.Time,
-) (status, reason, since, message string) {
+// since is the condition's last transition time, RFC 3339 in UTC, or "".
+func treeRowCondition(obj ctrlclient.Object) (status, reason, since, message string) {
 	var c *metav1.Condition
 	if available := tree.GetAvailableCondition(obj); available != nil {
 		c = available
@@ -145,7 +145,7 @@ func treeRowCondition(
 	}
 	since = ""
 	if !c.LastTransitionTime.IsZero() {
-		since = duration.HumanDuration(now.Sub(c.LastTransitionTime.Time))
+		since = c.LastTransitionTime.UTC().Format(time.RFC3339)
 	}
 	return string(c.Status), c.Reason, since, c.Message
 }

@@ -412,10 +412,15 @@ func (m *MockAddonInstaller) Uninstall(
 }
 
 // MockSecretReader is a test double for SecretReader: Secrets maps
-// "namespace/name" to decoded data; anything else is not found.
+// "namespace/name" to decoded data; Errors maps "namespace/name" to the
+// error a read returns instead, every time, or only the first Failures
+// times when Failures is set; anything else is not found.
 type MockSecretReader struct {
-	Secrets map[string]map[string]string
-	Calls   []string
+	Secrets  map[string]map[string]string
+	Errors   map[string]error
+	Failures int
+	Calls    []string
+	failed   int
 }
 
 func (m *MockSecretReader) ReadSecret(
@@ -424,6 +429,10 @@ func (m *MockSecretReader) ReadSecret(
 	namespace, name string,
 ) (map[string]string, error) {
 	m.Calls = append(m.Calls, cluster.Name+":"+namespace+"/"+name)
+	if err, ok := m.Errors[namespace+"/"+name]; ok && (m.Failures == 0 || m.failed < m.Failures) {
+		m.failed++
+		return nil, err
+	}
 	if data, ok := m.Secrets[namespace+"/"+name]; ok {
 		return data, nil
 	}

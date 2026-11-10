@@ -1781,6 +1781,21 @@ func (r *clusterResource) run(
 			title, verb = "Cluster Update Error", "update"
 		}
 		diags.AddError(title, fmt.Sprintf("Failed to %s cluster: %s", verb, err))
+		if pe != nil && pe.CleanupErr != nil {
+			// Nothing is saved on this path, so the bootstrap that is still
+			// running is recorded nowhere but here.
+			diags.AddWarning(
+				"Bootstrap cluster left running",
+				fmt.Sprintf(
+					"The bootstrap cluster of %s could not be removed after the failure: %s. "+
+						"A kind cluster is deleted with `kind delete cluster --name <name>` on this machine; "+
+						"a CoreOS or Kairos node is powered off by hand (the ISO it booted holds the cluster's CA keys). "+
+						"The next apply reuses a kind cluster that still exists and boots a live node again.",
+					data.Name.ValueString(),
+					pe.CleanupErr,
+				),
+			)
+		}
 		return
 	}
 	secretsVal, hasRoot, d := finishedProviderSecrets(ctx, result, state, selfManaged)

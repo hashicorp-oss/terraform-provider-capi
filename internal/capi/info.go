@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"time"
 
 	clusterctlclient "sigs.k8s.io/cluster-api/cmd/clusterctl/client"
 )
@@ -103,7 +102,7 @@ func (r *ClusterctlInfoRetriever) Describe(
 		}
 	}
 
-	return RenderObjectTree(tree, time.Now()), nil
+	return RenderObjectTree(tree), nil
 }
 
 // WriteKubeconfig retrieves the workload cluster kubeconfig and writes it to disk.

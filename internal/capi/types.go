@@ -32,7 +32,11 @@ type BootstrapOptions struct {
 	// Name is the name for the bootstrap cluster. Auto-generated if empty.
 	Name string
 
-	// KubernetesVersion is the Kubernetes version for the bootstrap cluster.
+	// KubernetesVersion is the Kubernetes version a bootstrapper may run. The
+	// kind bootstrapper ignores it: a bootstrap cluster only runs the CAPI
+	// providers, so it uses the node image the vendored kind release is
+	// tested with (or the image the bootstrapper was built with), never the
+	// workload cluster's version, which kind may not have published.
 	KubernetesVersion string
 
 	// ExtraPortMappings adds port mappings to the bootstrap cluster nodes.
@@ -483,6 +487,12 @@ type PhaseError struct {
 	// resumed run can connect to it; nil before that.
 	Result *ClusterResult
 	Err    error
+	// CleanupErr is set when the failure was not kept for a resume and the
+	// bootstrap cluster could not be deleted afterwards: it is still running
+	// (a kind cluster on this machine, or a live node serving k3s from an ISO
+	// that holds the cluster's CA keys) and nothing in state records it. The
+	// message names the bootstrap cluster. Err stays the original failure.
+	CleanupErr error
 }
 
 func (e *PhaseError) Error() string { return fmt.Sprintf("%s (phase %s)", e.Err, e.Phase) }

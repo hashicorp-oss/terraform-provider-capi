@@ -5,6 +5,7 @@ package capi
 
 import (
 	"context"
+	"encoding/base64"
 	"errors"
 	"fmt"
 	"strings"
@@ -13,7 +14,10 @@ import (
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
+	dynamicfake "k8s.io/client-go/dynamic/fake"
+	k8stesting "k8s.io/client-go/testing"
 	clusterctlv1 "sigs.k8s.io/cluster-api/cmd/clusterctl/api/v1alpha3"
 	"sigs.k8s.io/cluster-api/cmd/clusterctl/client/tree"
 )
@@ -521,81 +525,125 @@ func TestManager_DeleteCluster_SelfManagedLeavesBootstrapAfterFailedMove(t *test
 	}
 }
 
-func TestManager_GetClusterInfo_ReportsAMissingCluster(t *testing.T) {
-	applier := &MockApplier{
-		GetFunc: func(_ context.Context, _ *Cluster, name, _ string) (*unstructured.Unstructured, error) {
-			return nil, notFound(name)
-		},
+// liveCluster is a core Cluster object as a fake management cluster serves
+// it, with spec.controlPlaneEndpoint when host is set.
+func liveCluster(namespace, name, host string) *unstructured.Unstructured {
+	obj := &unstructured.Unstructured{Object: map[string]any{}}
+	obj.SetAPIVersion("cluster.x-k8s.io/v1beta2")
+	obj.SetKind("Cluster")
+	obj.SetNamespace(namespace)
+	obj.SetName(name)
+	obj.SetUID(types.UID("uid-" + name))
+	if host != "" {
+		_ = unstructured.SetNestedField(obj.Object, host, "spec", "controlPlaneEndpoint", "host")
+		_ = unstructured.SetNestedField(
+			obj.Object,
+			int64(443),
+			"spec",
+			"controlPlaneEndpoint",
+			"port",
+		)
 	}
+	_ = unstructured.SetNestedSlice(obj.Object, []any{
+		map[string]any{"type": "Available", "status": "True", "reason": "Available"},
+	}, "status", "conditions")
+	return obj
+}
+
+// kubeconfigSecret is the `<cluster>-kubeconfig` Secret CAPI writes.
+func kubeconfigSecret(namespace, cluster, kubeconfig string) *unstructured.Unstructured {
+	obj := &unstructured.Unstructured{Object: map[string]any{}}
+	obj.SetAPIVersion("v1")
+	obj.SetKind("Secret")
+	obj.SetNamespace(namespace)
+	obj.SetName(cluster + "-kubeconfig")
+	obj.Object["data"] = map[string]any{
+		"value": base64.StdEncoding.EncodeToString([]byte(kubeconfig)),
+	}
+	return obj
+}
+
+// infoManager serves GetClusterInfo from one fake object client holding
+// objs, with a describer that always answers.
+func infoManager(t *testing.T, objs ...runtime.Object) (*Manager, *dynamicfake.FakeDynamicClient) {
+	t.Helper()
+	client, fake := newFakeObjectClient(t, objs...)
 	mgr := NewManager(
-		WithApplier(applier),
-		WithInfoRetriever(&MockKubeconfigRetriever{}),
+		WithObjectClients(func(*Cluster) (*ObjectClient, error) { return client, nil }),
 		WithDescriber(&MockClusterDescriber{}),
 	)
+	return mgr, fake
+}
+
+func TestManager_GetClusterInfo_ReportsAMissingCluster(t *testing.T) {
+	mgr, fake := infoManager(t)
 	_, err := mgr.GetClusterInfo(context.Background(), "/tmp/mgmt", "test", "default")
 	if !errors.Is(err, ErrClusterNotFound) {
 		t.Fatalf("err = %v", err)
 	}
 
 	// Any other failure is not a missing cluster.
-	applier.GetFunc = func(context.Context, *Cluster, string, string) (*unstructured.Unstructured, error) {
-		return nil, errors.New("connection refused")
+	fake.PrependReactor("get", "clusters", func(k8stesting.Action) (bool, runtime.Object, error) {
+		return true, nil, errors.New("connection refused")
+	})
+	_, err = mgr.GetClusterInfo(context.Background(), "/tmp/mgmt", "test", "default")
+	if err == nil || errors.Is(err, ErrClusterNotFound) {
+		t.Fatalf("err = %v", err)
 	}
+
+	// Nor is a management cluster that cannot be connected to.
+	mgr = NewManager(
+		WithObjectClients(func(*Cluster) (*ObjectClient, error) {
+			return nil, errors.New("loading kubeconfig: no such file")
+		}),
+		WithDescriber(&MockClusterDescriber{}),
+	)
 	_, err = mgr.GetClusterInfo(context.Background(), "/tmp/mgmt", "test", "default")
 	if err == nil || errors.Is(err, ErrClusterNotFound) {
 		t.Fatalf("err = %v", err)
 	}
 }
 
+// One connection serves the Cluster object, its conditions and the
+// kubeconfig Secret the endpoint and CA come from: no clusterctl client and
+// no CRD read for a refresh.
 func TestManager_GetClusterInfo_Endpoint(t *testing.T) {
-	retriever := &MockKubeconfigRetriever{
-		GetKubeconfigFunc: func(context.Context, *Cluster, string, string) (string, error) {
-			return testKubeconfig, nil
-		},
-	}
-	mgr := NewManager(
-		WithApplier(&MockApplier{}),
-		WithInfoRetriever(retriever),
-		WithDescriber(&MockClusterDescriber{}),
+	mgr, fake := infoManager(
+		t,
+		liveCluster("default", "test", ""),
+		kubeconfigSecret("default", "test", testKubeconfig),
 	)
 	result, err := mgr.GetClusterInfo(context.Background(), "/tmp/mgmt", "test", "default")
 	if err != nil {
 		t.Fatal(err)
 	}
 	if result.Endpoint != "https://10.0.0.160:6443" ||
-		!strings.Contains(result.CACertificate, "fake") {
-		t.Errorf("endpoint %q ca %q", result.Endpoint, result.CACertificate)
+		!strings.Contains(result.CACertificate, "fake") || result.Kubeconfig != testKubeconfig {
+		t.Errorf(
+			"endpoint %q ca %q kubeconfig %q",
+			result.Endpoint,
+			result.CACertificate,
+			result.Kubeconfig,
+		)
+	}
+	if len(result.Conditions) != 1 || result.Conditions[0].Type != "Available" {
+		t.Errorf("conditions = %+v", result.Conditions)
+	}
+	if result.ClusterDescription == "" {
+		t.Error("the description still comes from the describer")
+	}
+	var gets []string
+	for _, a := range fake.Actions() {
+		if a.GetVerb() == "get" {
+			gets = append(gets, a.GetResource().Resource)
+		}
+	}
+	if strings.Join(gets, ",") != "clusters,secrets" {
+		t.Errorf("reads = %v, want one Cluster and one Secret", gets)
 	}
 
-	// Without a kubeconfig the endpoint comes from the Cluster object.
-	retriever.GetKubeconfigFunc = func(context.Context, *Cluster, string, string) (string, error) {
-		return "", errors.New("no secret yet")
-	}
-	applier := &MockApplier{
-		GetFunc: func(_ context.Context, c *Cluster, name, ns string) (*unstructured.Unstructured, error) {
-			obj, _ := (&MockApplier{}).Get(context.Background(), c, name, ns)
-			_ = unstructured.SetNestedField(
-				obj.Object,
-				"192.168.1.100",
-				"spec",
-				"controlPlaneEndpoint",
-				"host",
-			)
-			_ = unstructured.SetNestedField(
-				obj.Object,
-				int64(443),
-				"spec",
-				"controlPlaneEndpoint",
-				"port",
-			)
-			return obj, nil
-		},
-	}
-	mgr = NewManager(
-		WithApplier(applier),
-		WithInfoRetriever(retriever),
-		WithDescriber(&MockClusterDescriber{}),
-	)
+	// Without a kubeconfig Secret the endpoint comes from the Cluster object.
+	mgr, _ = infoManager(t, liveCluster("default", "test", "192.168.1.100"))
 	result, err = mgr.GetClusterInfo(context.Background(), "/tmp/mgmt", "test", "default")
 	if err != nil {
 		t.Fatal(err)
@@ -755,7 +803,9 @@ func TestRenderObjectTree(t *testing.T) {
 		t.Fatalf("row name = %q", treeRowName(md))
 	}
 
-	got := RenderObjectTree(tr, now)
+	got := RenderObjectTree(tr)
+	// SINCE is the transition time itself, not an age: the rendering is
+	// stored in state and must not change between refreshes.
 	want := []string{
 		"NAME",
 		"STATUS",
@@ -765,13 +815,13 @@ func TestRenderObjectTree(t *testing.T) {
 		"Cluster/dev",
 		"True",
 		"Available",
-		"90m",
+		"2026-11-03T10:30:00Z",
 		"ClusterInfrastructure - DockerCluster/dev",
-		"60m",
+		"2026-11-03T11:00:00Z",
 		"ControlPlane - KubeadmControlPlane/dev-control-plane",
 		"False",
 		"NotAvailable",
-		"5m",
+		"2026-11-03T11:55:00Z",
 		"waiting for etcd",
 		"member 2 is down",
 		"Machine/dev-cp-x",
@@ -787,7 +837,13 @@ func TestRenderObjectTree(t *testing.T) {
 			t.Errorf("rendering lacks %q:\n%s", w, got)
 		}
 	}
-	if RenderObjectTree(nil, now) != "" {
+	if RenderObjectTree(nil) != "" {
 		t.Error("nil tree renders empty")
+	}
+	if again := RenderObjectTree(tr); again != got {
+		t.Error("the rendering must not depend on when it runs")
+	}
+	if strings.Contains(got, "90m") || strings.Contains(got, "5m") {
+		t.Errorf("no relative ages in a rendering kept in state:\n%s", got)
 	}
 }

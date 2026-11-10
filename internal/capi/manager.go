@@ -33,6 +33,7 @@ import (
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/client-go/tools/clientcmd"
 )
 
@@ -55,7 +56,36 @@ type Manager struct {
 	secrets       SecretReader
 	objects       func(*Cluster) (*ObjectClient, error)
 	logger        *log.Logger
+	// retryBackoff is the base wait between the attempts of a step that is
+	// retried on a transient failure (the move, the root credential read),
+	// doubled each attempt. Tests shorten it.
+	retryBackoff time.Duration
 }
+
+// defaultRetryBackoff is the production base wait between retries.
+const defaultRetryBackoff = 5 * time.Second
+
+// Budgets for what runs on a context of its own, detached from the
+// operation's cancellation, when the operation itself has failed or ended:
+//
+//   - bootstrapCleanupTimeout bounds a bootstrap cluster's teardown (a kind
+//     delete, or a live node's media eject and power-off through its BMC);
+//   - failedCreateTeardownTimeout bounds the deletion of the Cluster a failed
+//     create had applied to its bootstrap, so Cluster API powers off the
+//     machines it provisioned and releases their Hardware before the
+//     bootstrap goes away with the objects;
+//   - rootSecretsTimeout bounds the read of the root credential after the
+//     move, retried rootSecretsAttempts times.
+const (
+	bootstrapCleanupTimeout     = 2 * time.Minute
+	failedCreateTeardownTimeout = 5 * time.Minute
+	rootSecretsTimeout          = 2 * time.Minute
+	rootSecretsAttempts         = 3
+)
+
+// coreClusterGVK names the core Cluster kind at the version the API server
+// prefers (the REST mapper fills the version in).
+var coreClusterGVK = schema.GroupVersionKind{Group: "cluster.x-k8s.io", Kind: "Cluster"}
 
 // ManagerOption is a functional option for configuring a Manager.
 type ManagerOption func(*Manager)
@@ -152,7 +182,8 @@ func NewManager(opts ...ManagerOption) *Manager {
 		objects: func(c *Cluster) (*ObjectClient, error) {
 			return NewObjectClient(c, DefaultFieldManager)
 		},
-		logger: log.New(os.Stderr, "[capi] ", log.LstdFlags),
+		logger:       log.New(os.Stderr, "[capi] ", log.LstdFlags),
+		retryBackoff: defaultRetryBackoff,
 	}
 
 	for _, opt := range opts {
@@ -206,14 +237,6 @@ func (m *Manager) CreateCluster(
 			opts.OnPhase(p)
 		}
 	}
-	fail := func(err error) (*ClusterResult, error) {
-		if !opts.KeepBootstrapOnFailure {
-			m.cleanupOnError(ctx, bootstrapCluster)
-			return nil, &PhaseError{Phase: phase, Err: err}
-		}
-		return nil, &PhaseError{Phase: phase, Bootstrap: bootstrapCluster, Err: err}
-	}
-
 	cp := opts.Checkpoint
 	if cp == nil {
 		cp = &Checkpoint{}
@@ -225,6 +248,26 @@ func (m *Manager) CreateCluster(
 	waitOpts := opts.Wait
 	if waitOpts.Timeout == 0 {
 		waitOpts = DefaultWaitOptions()
+	}
+	// applied: the cluster objects reached the management cluster. A failure
+	// that is not kept for a resume then deletes the Cluster from a bootstrap
+	// cluster before deleting the bootstrap, the way an explicit destroy of an
+	// unpivoted cluster does, or Cluster API's machines would stay powered on
+	// with nothing recording them.
+	applied := false
+	fail := func(err error) (*ClusterResult, error) {
+		if opts.KeepBootstrapOnFailure {
+			return nil, &PhaseError{Phase: phase, Bootstrap: bootstrapCluster, Err: err}
+		}
+		pe := &PhaseError{Phase: phase, Err: err}
+		if bootstrapCluster == nil {
+			return nil, pe
+		}
+		if applied {
+			m.releaseAppliedCluster(ctx, bootstrapCluster, opts.Name, namespace, waitOpts)
+		}
+		pe.CleanupErr = m.cleanupOnError(ctx, bootstrapCluster)
+		return nil, pe
 	}
 
 	// A self-managed create that already moved management: the bootstrap
@@ -248,10 +291,11 @@ func (m *Manager) CreateCluster(
 		advance(PhaseBootstrapping)
 		m.logger.Printf("Creating bootstrap cluster for %s", opts.Name)
 		var err error
+		// The bootstrap cluster runs the CAPI providers and nothing else; its
+		// Kubernetes version has no relation to the workload cluster's.
 		bootstrapCluster, err = m.bootstrapper.Create(ctx, BootstrapOptions{
-			Name:              fmt.Sprintf("%s-bootstrap", opts.Name),
-			KubernetesVersion: opts.KubernetesVersion,
-			ProviderSecrets:   opts.ProviderSecrets,
+			Name:            fmt.Sprintf("%s-bootstrap", opts.Name),
+			ProviderSecrets: opts.ProviderSecrets,
 		})
 		if err != nil {
 			// A bootstrapper that got as far as starting a node returns it
@@ -350,6 +394,7 @@ func (m *Manager) CreateCluster(
 	if err := m.applier.Apply(ctx, mgmtCluster, generated.Manifest); err != nil {
 		return fail(fmt.Errorf("applying cluster manifest: %w", err))
 	}
+	applied = true
 	if err := m.takeOverApplied(ctx, mgmtCluster, opts.TakeOver, generated.Manifest); err != nil {
 		return fail(fmt.Errorf("cluster manifest: %w", err))
 	}
@@ -438,13 +483,11 @@ func (m *Manager) CreateCluster(
 		}
 		m.logger.Printf("Pivoting CAPI management to workload cluster %s", opts.Name)
 
-		workloadKubeconfigPath := filepath.Join(
-			os.TempDir(),
-			fmt.Sprintf("%s-workload-kubeconfig", opts.Name),
-		)
-		if err := os.WriteFile(workloadKubeconfigPath, []byte(kubeconfig), 0o600); err != nil {
-			return fail(fmt.Errorf("writing workload kubeconfig: %w", err))
+		workloadKubeconfigPath, cleanup, err := writeWorkloadKubeconfig(opts.Name, kubeconfig)
+		if err != nil {
+			return fail(err)
 		}
+		defer cleanup()
 		workloadCluster := &Cluster{
 			Name:           opts.Name,
 			KubeconfigPath: workloadKubeconfigPath,
@@ -541,13 +584,11 @@ func (m *Manager) resumeAfterMove(
 		}
 	}
 	m.logger.Printf("Resuming cluster %s on itself: management already moved there", opts.Name)
-	path := filepath.Join(os.TempDir(), fmt.Sprintf("%s-workload-kubeconfig", opts.Name))
-	if err := os.WriteFile(path, []byte(cp.WorkloadKubeconfig), 0o600); err != nil {
-		return nil, &PhaseError{
-			Phase: phase(),
-			Err:   fmt.Errorf("writing workload kubeconfig: %w", err),
-		}
+	path, cleanup, err := writeWorkloadKubeconfig(opts.Name, cp.WorkloadKubeconfig)
+	if err != nil {
+		return nil, &PhaseError{Phase: phase(), Err: err}
 	}
+	defer cleanup()
 	workload := &Cluster{Name: opts.Name, KubeconfigPath: path, Namespace: namespace}
 	var bootstrap *Cluster
 	if !cp.Done(StepBootstrapDeleted) && cp.Bootstrap != nil && cp.Bootstrap.Name != "" {
@@ -621,40 +662,32 @@ func (m *Manager) finishPivot(
 
 	// Step 8: Clean up the bootstrap cluster; its provisioning stack goes
 	// with it. Once done it is never attempted again: a Kairos bootstrap
-	// node is provisioned as a cluster member from here on.
+	// node is provisioned as a cluster member from here on. A failure is
+	// kept for the resume (the phase is moved): the workload cluster runs,
+	// and the next apply deletes the bootstrap again instead of leaving a
+	// stale kind cluster, with its providers of the day, for the reverse
+	// pivot to find by name.
 	if bootstrap != nil && !cp.Done(StepBootstrapDeleted) {
-		m.logger.Printf("Deleting bootstrap cluster %s", bootstrap.Name)
-		if err := m.bootstrapper.Delete(ctx, bootstrap); err != nil {
-			// Not fatal: the workload cluster runs; a resume retries.
-			m.logger.Printf(
-				"Warning: failed to delete bootstrap cluster %s: %v",
-				bootstrap.Name,
-				err,
-			)
-			OperationFrom(ctx).Eventf(
-				EventWarning,
-				"BootstrapDeleteFailed",
-				"bootstrap cluster %s left in place (a resume retries): %v",
-				bootstrap.Name,
-				err,
-			)
-		} else {
-			OperationFrom(ctx).Eventf(
-				EventNormal,
-				"BootstrapDeleted",
-				"bootstrap cluster %s deleted",
-				bootstrap.Name,
-			)
-			cp.Mark(StepBootstrapDeleted)
-			bootstrap = nil
-			result.BootstrapCluster = nil
+		if err := m.deleteBootstrap(ctx, bootstrap); err != nil {
+			return failed(fmt.Errorf("%w after the move (a resume retries)", err))
 		}
+		cp.Mark(StepBootstrapDeleted)
+		bootstrap = nil
+		result.BootstrapCluster = nil
 	}
 
 	// Step 8b: the root credential of a cluster that now manages itself:
 	// the secrets bundle its providers generated, which is all a later
-	// run needs to derive a kubeconfig when nothing else holds one.
-	if secrets := m.rootSecrets(ctx, workload, opts.Name, namespace); len(secrets) > 0 {
+	// run needs to derive a kubeconfig when nothing else holds one. A read
+	// that fails (the API server was reachable moments ago for the
+	// manifests; the bootstrap teardown is all that sat in between) is a
+	// failure kept for the resume, never "no credential": nothing reads it
+	// again once the create finishes.
+	secrets, err := m.readRootSecrets(ctx, workload, opts.Name, namespace)
+	if err != nil {
+		return failed(fmt.Errorf("reading the root credential of %s: %w", opts.Name, err))
+	}
+	if len(secrets) > 0 {
 		result.ProviderSecrets = secrets
 	}
 	advance(PhasePivoted)
@@ -860,13 +893,8 @@ func (m *Manager) DeleteCluster(ctx context.Context, opts DeleteClusterOptions) 
 			Name:            opts.BootstrapName,
 			ProviderSecrets: opts.ProviderSecrets,
 		}
-		if err := m.bootstrapper.Delete(ctx, bootstrapCluster); err != nil {
-			m.logger.Printf(
-				"Warning: failed to delete bootstrap cluster %s: %v",
-				opts.BootstrapName,
-				err,
-			)
-		}
+		// Logged by deleteBootstrap; the cluster itself is gone.
+		_ = m.deleteBootstrap(ctx, bootstrapCluster)
 	}
 
 	m.logger.Printf("Cluster %s deleted", opts.Name)
@@ -909,7 +937,10 @@ func (m *Manager) deleteClusterObject(
 // paused and nothing is mid-provision, the Cluster object is deleted there
 // and waited for, and the bootstrap cluster is torn down. A failure after
 // the move started leaves the bootstrap cluster in place, since it may hold
-// the only copy of the management objects; the next deletion resumes from it.
+// the only copy of the management objects; the next deletion resumes from
+// it, decided on the checkpoint alone: deleting the Cluster there tears the
+// control plane down, so the workload API the first attempt reached may not
+// answer any more.
 func (m *Manager) deleteSelfManaged(
 	ctx context.Context,
 	opts DeleteClusterOptions,
@@ -922,84 +953,51 @@ func (m *Manager) deleteSelfManaged(
 		Namespace:      namespace,
 	}
 	bootstrapName := fmt.Sprintf("%s-bootstrap", opts.Name)
+	if opts.Checkpoint != nil && opts.Checkpoint.MovedTo != nil &&
+		opts.Checkpoint.MovedTo.Name != "" {
+		return m.resumeDeleteFromBootstrap(
+			ctx,
+			opts,
+			namespace,
+			waitOpts,
+			opts.Checkpoint.MovedTo.Name,
+			true,
+		)
+	}
 	if _, err := m.applier.Get(ctx, workload, opts.Name, namespace); err != nil {
 		if !errors.Is(err, ErrClusterNotFound) {
 			return fmt.Errorf("reading cluster %s before deletion: %w", opts.Name, err)
 		}
 		// Gone from the workload cluster: deleted out of band, or moved by
-		// an earlier deletion to a bootstrap cluster that outlived a failure.
-		if opts.Checkpoint != nil && opts.Checkpoint.MovedTo != nil &&
-			opts.Checkpoint.MovedTo.Name != "" {
-			bootstrapName = opts.Checkpoint.MovedTo.Name
-		}
-		exists, err := m.bootstrapper.Exists(ctx, bootstrapName)
-		if err != nil {
-			return fmt.Errorf(
-				"checking for a bootstrap cluster left by an earlier deletion of %s: %w",
-				opts.Name,
-				err,
-			)
-		}
-		if !exists {
-			if opts.Checkpoint != nil && opts.Checkpoint.MovedTo != nil {
-				// An earlier deletion moved the objects there: they are lost
-				// with it, and the machines may still be provisioned.
-				return fmt.Errorf(
-					"an earlier deletion of %s moved its CAPI objects to bootstrap cluster %s, which no longer exists: the machines may still be provisioned and powered on; release them by hand, then remove the resource from state",
-					opts.Name,
-					bootstrapName,
-				)
-			}
-			m.logger.Printf(
-				"Cluster %s/%s no longer exists on itself; nothing to move",
-				namespace,
-				opts.Name,
-			)
-			return nil
-		}
-		m.logger.Printf(
-			"Resuming the deletion of %s from bootstrap cluster %s",
-			opts.Name,
-			bootstrapName,
-		)
-		bootstrap, err := m.bootstrapper.Create(
-			ctx,
-			BootstrapOptions{Name: bootstrapName, ProviderSecrets: opts.ProviderSecrets},
-		)
-		if err != nil {
-			return fmt.Errorf("reconnecting to bootstrap cluster %s: %w", bootstrapName, err)
-		}
-		if err := m.deleteClusterObject(
-			ctx,
-			bootstrap,
-			opts.Name,
-			namespace,
-			waitOpts,
-		); err != nil {
-			return fmt.Errorf(
-				"%w (bootstrap cluster %s left in place for recovery)",
-				err,
-				bootstrap.Name,
-			)
-		}
-		if err := m.bootstrapper.Delete(ctx, bootstrap); err != nil {
-			m.logger.Printf(
-				"Warning: failed to delete bootstrap cluster %s: %v",
-				bootstrap.Name,
-				err,
-			)
-		}
-		return nil
+		// an earlier deletion whose checkpoint was not saved.
+		return m.resumeDeleteFromBootstrap(ctx, opts, namespace, waitOpts, bootstrapName, false)
 	}
 
+	// The reverse pivot starts on a fresh bootstrap cluster: one of that name
+	// left by an earlier run (a destroy that failed before its move, a create
+	// whose teardown failed) holds nothing the workload cluster does not, and
+	// carries the providers of its day.
+	exists, err := m.bootstrapper.Exists(ctx, bootstrapName)
+	if err != nil {
+		return fmt.Errorf("checking for an earlier bootstrap cluster %s: %w", bootstrapName, err)
+	}
+	if exists {
+		m.logger.Printf(
+			"Replacing bootstrap cluster %s left by an earlier run before the reverse pivot",
+			bootstrapName,
+		)
+		stale := &Cluster{Name: bootstrapName, ProviderSecrets: opts.ProviderSecrets}
+		if err := m.deleteBootstrap(ctx, stale); err != nil {
+			return fmt.Errorf("replacing the bootstrap cluster of an earlier run: %w", err)
+		}
+	}
 	m.logger.Printf(
 		"Creating bootstrap cluster to take over management of %s for deletion",
 		opts.Name,
 	)
 	bootstrap, err := m.bootstrapper.Create(ctx, BootstrapOptions{
-		Name:              bootstrapName,
-		KubernetesVersion: opts.Spec.KubernetesVersion,
-		ProviderSecrets:   opts.ProviderSecrets,
+		Name:            bootstrapName,
+		ProviderSecrets: opts.ProviderSecrets,
 	})
 	if err != nil {
 		return fmt.Errorf("creating bootstrap cluster for deletion: %w", err)
@@ -1046,7 +1044,9 @@ func (m *Manager) deleteSelfManaged(
 		return nil
 	}
 	if err := prepare(); err != nil {
-		m.cleanupOnError(ctx, bootstrap)
+		if cerr := m.cleanupOnError(ctx, bootstrap); cerr != nil {
+			return fmt.Errorf("%w (%v)", err, cerr)
+		}
 		return err
 	}
 
@@ -1079,10 +1079,72 @@ func (m *Manager) deleteSelfManaged(
 		)
 	}
 
-	m.logger.Printf("Deleting bootstrap cluster %s", bootstrap.Name)
-	if err := m.bootstrapper.Delete(ctx, bootstrap); err != nil {
-		m.logger.Printf("Warning: failed to delete bootstrap cluster %s: %v", bootstrap.Name, err)
+	// Logged by deleteBootstrap; the cluster itself is gone.
+	_ = m.deleteBootstrap(ctx, bootstrap)
+	return nil
+}
+
+// resumeDeleteFromBootstrap finishes a self-managed deletion whose objects
+// are on a bootstrap cluster: one an earlier deletion moved them to
+// (recorded, so a missing bootstrap means the objects are lost with it) or,
+// with nothing recorded and the Cluster gone from the workload cluster, one
+// that may have outlived an earlier deletion (a missing bootstrap then means
+// there is nothing left to delete). The bootstrap is reconnected, the
+// Cluster deleted there and waited for, and the bootstrap torn down.
+func (m *Manager) resumeDeleteFromBootstrap(
+	ctx context.Context,
+	opts DeleteClusterOptions,
+	namespace string,
+	waitOpts WaitOptions,
+	bootstrapName string,
+	recorded bool,
+) error {
+	exists, err := m.bootstrapper.Exists(ctx, bootstrapName)
+	if err != nil {
+		return fmt.Errorf(
+			"checking for a bootstrap cluster left by an earlier deletion of %s: %w",
+			opts.Name,
+			err,
+		)
 	}
+	if !exists {
+		if recorded {
+			// An earlier deletion moved the objects there: they are lost
+			// with it, and the machines may still be provisioned.
+			return fmt.Errorf(
+				"an earlier deletion of %s moved its CAPI objects to bootstrap cluster %s, which no longer exists: the machines may still be provisioned and powered on; release them by hand, then remove the resource from state",
+				opts.Name,
+				bootstrapName,
+			)
+		}
+		m.logger.Printf(
+			"Cluster %s/%s no longer exists on itself; nothing to move",
+			namespace,
+			opts.Name,
+		)
+		return nil
+	}
+	m.logger.Printf(
+		"Resuming the deletion of %s from bootstrap cluster %s",
+		opts.Name,
+		bootstrapName,
+	)
+	bootstrap, err := m.bootstrapper.Create(
+		ctx,
+		BootstrapOptions{Name: bootstrapName, ProviderSecrets: opts.ProviderSecrets},
+	)
+	if err != nil {
+		return fmt.Errorf("reconnecting to bootstrap cluster %s: %w", bootstrapName, err)
+	}
+	if err := m.deleteClusterObject(ctx, bootstrap, opts.Name, namespace, waitOpts); err != nil {
+		return fmt.Errorf(
+			"%w (bootstrap cluster %s left in place for recovery)",
+			err,
+			bootstrap.Name,
+		)
+	}
+	// Logged by deleteBootstrap; the cluster itself is gone.
+	_ = m.deleteBootstrap(ctx, bootstrap)
 	return nil
 }
 
@@ -1099,7 +1161,9 @@ func (m *Manager) DeleteBootstrapCluster(
 // GetClusterInfo retrieves current information about a cluster. A cluster
 // whose Cluster object is gone returns an error wrapping ErrClusterNotFound;
 // an unreachable management cluster returns its error unchanged, so the
-// caller can tell the two apart.
+// caller can tell the two apart. One connection serves the Cluster object
+// and its kubeconfig Secret (a refresh runs this on every plan); only the
+// description still goes through clusterctl.
 func (m *Manager) GetClusterInfo(
 	ctx context.Context,
 	mgmtKubeconfig, clusterName, namespace string,
@@ -1113,7 +1177,20 @@ func (m *Manager) GetClusterInfo(
 		namespace = "default"
 	}
 
-	obj, err := m.applier.Get(ctx, mgmtCluster, clusterName, namespace)
+	client, err := m.objects(mgmtCluster)
+	if err != nil {
+		return nil, fmt.Errorf("reading cluster %s: %w", clusterName, err)
+	}
+	obj, err := client.Get(ctx, coreClusterGVK, namespace, clusterName)
+	if errors.Is(err, ErrObjectNotFound) {
+		return nil, fmt.Errorf(
+			"reading cluster %s: %w: %s/%s",
+			clusterName,
+			ErrClusterNotFound,
+			namespace,
+			clusterName,
+		)
+	}
 	if err != nil {
 		return nil, fmt.Errorf("reading cluster %s: %w", clusterName, err)
 	}
@@ -1125,13 +1202,13 @@ func (m *Manager) GetClusterInfo(
 		},
 	}
 
-	// Get kubeconfig
-	kubeconfig, err := m.infoRetriever.GetKubeconfig(ctx, mgmtCluster, clusterName, namespace)
+	// The kubeconfig Secret, for the endpoint and the CA certificate.
+	kubeconfig, err := client.ClusterKubeconfig(ctx, namespace, clusterName)
 	if err != nil {
 		m.logger.Printf("Warning: could not retrieve kubeconfig: %v", err)
 	} else {
-		result.Kubeconfig = kubeconfig
-		result.Endpoint, result.CACertificate = kubeconfigEndpoint(kubeconfig)
+		result.Kubeconfig = string(kubeconfig)
+		result.Endpoint, result.CACertificate = kubeconfigEndpoint(result.Kubeconfig)
 	}
 	if result.Endpoint == "" {
 		result.Endpoint = controlPlaneEndpoint(obj)
@@ -1308,14 +1385,16 @@ func (m *Manager) handOver(
 // the Talos machine secrets (<name>-talos) when CABPT is in use, else the
 // kubeadm CA key pair (<name>-ca). Keys are prefixed with the Secret name.
 // Nothing found is not an error: the caller then has no root credential to
-// persist, which is the case for clusters whose providers keep none.
+// persist, which is the case for clusters whose providers keep none. Any
+// other failure to read (an API server that does not answer, a refused
+// request) is returned: it says nothing about whether a credential exists.
 func (m *Manager) rootSecrets(
 	ctx context.Context,
 	cluster *Cluster,
 	name, namespace string,
-) map[string]string {
+) (map[string]string, error) {
 	if m.secrets == nil {
-		return nil
+		return nil, nil
 	}
 	for _, secret := range []string{name + "-talos", name + "-ca"} {
 		data, err := m.secrets.ReadSecret(ctx, cluster, namespace, secret)
@@ -1323,16 +1402,92 @@ func (m *Manager) rootSecrets(
 			continue
 		}
 		if err != nil {
-			m.logger.Printf("Warning: could not read %s/%s: %v", namespace, secret, err)
-			return nil
+			return nil, fmt.Errorf("reading %s/%s: %w", namespace, secret, err)
 		}
 		out := make(map[string]string, len(data))
 		for k, v := range data {
 			out[secret+"/"+k] = v
 		}
-		return out
+		return out, nil
 	}
-	return nil
+	return nil, nil
+}
+
+// readRootSecrets is rootSecrets retried on a failure, rootSecretsAttempts
+// times within rootSecretsTimeout of what is left on the context, since the
+// cluster's API server answered moments before and only the bootstrap
+// teardown sat in between. Each retry is an event of the operation.
+func (m *Manager) readRootSecrets(
+	ctx context.Context,
+	cluster *Cluster,
+	name, namespace string,
+) (map[string]string, error) {
+	deadline := WaitDeadline(ctx, rootSecretsTimeout)
+	var lastErr error
+	for attempt := 1; attempt <= rootSecretsAttempts; attempt++ {
+		secrets, err := m.rootSecrets(ctx, cluster, name, namespace)
+		if err == nil {
+			return secrets, nil
+		}
+		lastErr = err
+		if attempt == rootSecretsAttempts || !time.Now().Before(deadline) {
+			break
+		}
+		wait := PollDelay(m.retryBackoff*time.Duration(1<<(attempt-1)), deadline)
+		m.logger.Printf(
+			"Retrying the read of the root credential of %s (attempt %d/%d, wait=%s): %v",
+			name,
+			attempt,
+			rootSecretsAttempts,
+			wait,
+			err,
+		)
+		OperationFrom(ctx).Eventf(
+			EventWarning,
+			"RootSecretRetry",
+			"reading the root credential of cluster %s failed (attempt %d of %d): %v",
+			name,
+			attempt,
+			rootSecretsAttempts,
+			err,
+		)
+		if err := sleepRetry(ctx, wait); err != nil {
+			return nil, err
+		}
+	}
+	return nil, lastErr
+}
+
+// sleepRetry waits before another attempt, or returns ctx's error when it
+// ends first.
+func sleepRetry(ctx context.Context, wait time.Duration) error {
+	timer := time.NewTimer(wait)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-timer.C:
+		return nil
+	}
+}
+
+// writeWorkloadKubeconfig writes the pivoted cluster's admin kubeconfig to
+// a private directory of its own under the temp dir (never a predictable,
+// name-keyed path a symlink could redirect) for clusterctl and the applier,
+// and returns the path with the cleanup that removes it. The content lives
+// on in the checkpoint; nothing reads the file after the run.
+func writeWorkloadKubeconfig(name, content string) (string, func(), error) {
+	dir, err := os.MkdirTemp("", "capi-tf-"+name+"-")
+	if err != nil {
+		return "", nil, fmt.Errorf("writing workload kubeconfig: %w", err)
+	}
+	cleanup := func() { _ = os.RemoveAll(dir) }
+	path := filepath.Join(dir, "kubeconfig")
+	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+		cleanup()
+		return "", nil, fmt.Errorf("writing workload kubeconfig: %w", err)
+	}
+	return path, cleanup, nil
 }
 
 // inventoryManifest renders the Tinkerbell inventory for the create options,
@@ -1399,19 +1554,92 @@ func initVariables(opts CreateClusterOptions) map[string]string {
 	return vars
 }
 
-// cleanupOnError deletes the bootstrap cluster if creation fails partway through.
-func (m *Manager) cleanupOnError(ctx context.Context, bootstrapCluster *Cluster) {
+// cleanupOnError deletes the bootstrap cluster when a run fails partway
+// through and the failure is not kept for a resume. The error names the
+// bootstrap cluster: the caller carries it out, since nothing in state will
+// record a bootstrap that is still running.
+func (m *Manager) cleanupOnError(ctx context.Context, bootstrapCluster *Cluster) error {
 	if bootstrapCluster == nil {
-		return
+		return nil
 	}
 	m.logger.Printf("Cleaning up bootstrap cluster %s after error", bootstrapCluster.Name)
-	if err := m.bootstrapper.Delete(ctx, bootstrapCluster); err != nil {
-		m.logger.Printf(
-			"Warning: failed to cleanup bootstrap cluster %s: %v",
-			bootstrapCluster.Name,
+	return m.deleteBootstrap(ctx, bootstrapCluster)
+}
+
+// deleteBootstrap tears a bootstrap cluster down on a context of its own:
+// the operation's values (its Operation) without its cancellation, bounded
+// by bootstrapCleanupTimeout, so an interrupt or a spent budget still deletes
+// the kind cluster or powers the live node off (its BMC retries give up at
+// once on a context that is done). The outcome is logged and recorded as an
+// event of the operation; the error names the bootstrap cluster.
+func (m *Manager) deleteBootstrap(ctx context.Context, bootstrap *Cluster) error {
+	cctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), bootstrapCleanupTimeout)
+	defer cancel()
+	m.logger.Printf("Deleting bootstrap cluster %s", bootstrap.Name)
+	if err := m.bootstrapper.Delete(cctx, bootstrap); err != nil {
+		m.logger.Printf("Warning: failed to delete bootstrap cluster %s: %v", bootstrap.Name, err)
+		OperationFrom(ctx).Eventf(
+			EventWarning,
+			"BootstrapDeleteFailed",
+			"bootstrap cluster %s is still running: %v",
+			bootstrap.Name,
 			err,
 		)
+		return fmt.Errorf("deleting bootstrap cluster %s: %w", bootstrap.Name, err)
 	}
+	OperationFrom(ctx).Eventf(
+		EventNormal,
+		"BootstrapDeleted",
+		"bootstrap cluster %s deleted",
+		bootstrap.Name,
+	)
+	return nil
+}
+
+// releaseAppliedCluster deletes the Cluster a failed create had applied to
+// its bootstrap cluster, before the bootstrap goes away with the objects:
+// Cluster API then powers off the machines it provisioned and releases
+// their Hardware, as the explicit destroy of an unpivoted cluster does.
+// Best effort, on a context of its own bounded by
+// failedCreateTeardownTimeout: after the handover the bootstrap's own
+// provisioning stack may be gone already, and the bootstrap is deleted
+// either way, since nothing in state will record it.
+func (m *Manager) releaseAppliedCluster(
+	ctx context.Context,
+	bootstrap *Cluster,
+	name, namespace string,
+	waitOpts WaitOptions,
+) {
+	cctx, cancel := context.WithTimeout(
+		context.WithoutCancel(ctx),
+		failedCreateTeardownTimeout,
+	)
+	defer cancel()
+	m.logger.Printf(
+		"Deleting cluster %s/%s from bootstrap cluster %s after the failure",
+		namespace,
+		name,
+		bootstrap.Name,
+	)
+	if err := m.deleteClusterObject(cctx, bootstrap, name, namespace, waitOpts); err != nil {
+		m.logger.Printf("Warning: %v", err)
+		OperationFrom(ctx).Eventf(
+			EventWarning,
+			"ClusterNotReleased",
+			"Cluster %s could not be deleted before bootstrap cluster %s was removed; its machines may still be running: %v",
+			ObjectKey(namespace, name),
+			bootstrap.Name,
+			err,
+		)
+		return
+	}
+	OperationFrom(ctx).Eventf(
+		EventNormal,
+		"ClusterReleased",
+		"Cluster %s deleted from bootstrap cluster %s after the failure",
+		ObjectKey(namespace, name),
+		bootstrap.Name,
+	)
 }
 
 // Each attempt first lifts the Cluster's pause: clusterctl move refuses a
@@ -1426,7 +1654,6 @@ func (m *Manager) moveWithRetry(
 	opts MoveOptions,
 ) error {
 	const maxAttempts = 4
-	baseWait := 5 * time.Second
 
 	var lastErr error
 	for attempt := 1; attempt <= maxAttempts; attempt++ {
@@ -1444,7 +1671,7 @@ func (m *Manager) moveWithRetry(
 			break
 		}
 
-		wait := baseWait * time.Duration(1<<(attempt-1))
+		wait := m.retryBackoff * time.Duration(1<<(attempt-1))
 		m.logger.Printf(
 			"Retrying CAPI move after transient error (attempt %d/%d, wait=%s): %v",
 			attempt,
@@ -1452,13 +1679,8 @@ func (m *Manager) moveWithRetry(
 			wait,
 			err,
 		)
-
-		timer := time.NewTimer(wait)
-		select {
-		case <-ctx.Done():
-			timer.Stop()
-			return ctx.Err()
-		case <-timer.C:
+		if err := sleepRetry(ctx, wait); err != nil {
+			return err
 		}
 	}
 
