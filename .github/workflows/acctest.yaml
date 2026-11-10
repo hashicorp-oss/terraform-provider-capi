@@ -1,14 +1,15 @@
 # Acceptance tests: the provider against a real management cluster, in a
 # matrix of Terraform CLI versions.
+#
+# Run by hand only: the tests need a management cluster with the docker and
+# kubeadm providers installed, which this workflow does not stand up yet, and
+# they skip when KUBE_CONFIG_PATH names no kubeconfig (capi/provider_test.go
+# testAccPreCheck). Add the pull_request trigger back once the job creates
+# that cluster (kind, `clusterctl init --infrastructure docker`) and exports
+# KUBE_CONFIG_PATH before `make testacc`.
 name: Acceptance Tests
 
 on:
-  pull_request:
-    paths:
-    - "**.go"
-    - "go.mod"
-    - "go.sum"
-    - ".github/workflows/acctest.yaml"
   workflow_dispatch:
 
 permissions:

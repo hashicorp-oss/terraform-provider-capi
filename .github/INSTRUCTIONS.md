@@ -166,7 +166,7 @@ func TestKindBootstrapper_Create_RealCluster(t *testing.T) {
 
 ### 3.1 Add Schema Attribute
 
-In `internal/provider/cluster_resource.go`, add to the Schema:
+In `capi/cluster_resource.go`, add to the Schema:
 
 ```go
 "my_attribute": schema.StringAttribute{
@@ -212,8 +212,9 @@ go test ./internal/capi/... -v
 # Integration tests (creates real kind clusters)
 go test ./internal/capi/... -v -tags=integration -timeout=30m
 
-# Terraform acceptance tests
-TF_ACC=1 go test ./internal/provider/... -v -timeout=60m
+# Terraform acceptance tests, against the management cluster KUBE_CONFIG_PATH
+# names (skipped without one)
+KUBE_CONFIG_PATH=~/.kube/config TF_ACC=1 go test ./capi/ -v -timeout=60m
 ```
 
 ## EKS Anywhere Reference

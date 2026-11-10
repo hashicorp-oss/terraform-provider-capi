@@ -1,6 +1,6 @@
 ---
-description: Design guide for implementing the CAPI cluster resource with lifecycle patterns derived from EKS Anywhere and capi-utils (Talos/Sidero). Load when modifying cluster_resource.go, manager.go, interfaces.go, types.go, or any file under internal/capi/ or internal/provider/.
-applyTo: 'internal/capi/**,internal/provider/cluster_resource*,**'
+description: Design guide for implementing the CAPI cluster resource with lifecycle patterns derived from EKS Anywhere and capi-utils (Talos/Sidero). Load when modifying cluster_resource.go, manager.go, interfaces.go, types.go, or any file under internal/capi/ or capi/.
+applyTo: 'internal/capi/**,capi/cluster_resource*,**'
 ---
 
 # Terraform-Provider-CAPI: Design & Implementation Guide
