@@ -61,14 +61,18 @@ func TestAddTakeOverWarning(t *testing.T) {
 }
 
 // fakeObjectClient is an object client on client-go's fake dynamic client
-// serving kinds (namespaced), with server-side apply reduced to create or
-// replace.
+// serving kinds (namespaced, their versions preferred for a lookup by group
+// and kind), with server-side apply reduced to create or replace.
 func fakeObjectClient(
 	t *testing.T,
 	kinds ...schema.GroupVersionKind,
 ) (*capi.ObjectClient, *dynamicfake.FakeDynamicClient) {
 	t.Helper()
-	mapper := meta.NewDefaultRESTMapper(nil)
+	var versions []schema.GroupVersion
+	for _, gvk := range kinds {
+		versions = append(versions, gvk.GroupVersion())
+	}
+	mapper := meta.NewDefaultRESTMapper(versions)
 	listKinds := map[schema.GroupVersionResource]string{}
 	for _, gvk := range kinds {
 		gvr := gvk.GroupVersion().WithResource(strings.ToLower(gvk.Kind) + "s")

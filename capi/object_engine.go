@@ -381,23 +381,37 @@ func applyAndWait(
 		diags.AddError("Applying "+obj.GetKind(), err.Error())
 		return nil, diags
 	}
-	if len(conditions) > 0 {
-		if err := client.WaitForConditions(
-			ctx,
-			obj.GroupVersionKind(),
-			obj.GetNamespace(),
-			obj.GetName(),
-			conditions,
-			capi.WaitOptions{Timeout: timeout},
-		); err != nil {
-			diags.AddError("Waiting for "+obj.GetKind(), err.Error())
-			return live, diags
-		}
-		live, err = client.Get(ctx, obj.GroupVersionKind(), obj.GetNamespace(), obj.GetName())
-		if err != nil {
-			diags.AddError("Reading "+obj.GetKind(), err.Error())
-			return nil, diags
-		}
+	return waitForObject(ctx, client, obj, live, conditions, timeout)
+}
+
+// waitForObject waits for obj's conditions and returns the object as read
+// after them; with no conditions it returns live as it is.
+func waitForObject(
+	ctx context.Context,
+	client *capi.ObjectClient,
+	obj, live *unstructured.Unstructured,
+	conditions []string,
+	timeout time.Duration,
+) (*unstructured.Unstructured, diag.Diagnostics) {
+	var diags diag.Diagnostics
+	if len(conditions) == 0 {
+		return live, diags
+	}
+	if err := client.WaitForConditions(
+		ctx,
+		obj.GroupVersionKind(),
+		obj.GetNamespace(),
+		obj.GetName(),
+		conditions,
+		capi.WaitOptions{Timeout: timeout},
+	); err != nil {
+		diags.AddError("Waiting for "+obj.GetKind(), err.Error())
+		return live, diags
+	}
+	live, err := client.Get(ctx, obj.GroupVersionKind(), obj.GetNamespace(), obj.GetName())
+	if err != nil {
+		diags.AddError("Reading "+obj.GetKind(), err.Error())
+		return nil, diags
 	}
 	return live, diags
 }

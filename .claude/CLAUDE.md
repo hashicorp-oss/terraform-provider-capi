@@ -50,7 +50,7 @@ contract label for the core contract in use; `ByKind` for a kind name;
 | `capi_helm_chart_proxy` | CAAPH `HelmChartProxy` + per-cluster `HelmReleaseProxy` wait; `force_delete` | `aws_eks_addon` |
 | `capi_cluster_resource_set` | `ClusterResourceSet` + its ConfigMaps/Secrets; `prune`, `wait.applied`/`ready` | `aws_eks_addon` |
 | `capi_hardware` | Tinkerbell `Hardware`, rufio `Machine`, BMC `Secret`; `adopted`, `force` | `aws_ec2_host` |
-| `capi_object` | any CR of an installed provider | `kubernetes_manifest` |
+| `capi_object` | any CR of an installed provider; `seed.spec` applied once at create under `terraform-provider-capi/seed` | `kubernetes_manifest` |
 | ephemeral `capi_kubeconfig` | `<name>-kubeconfig` Secret, or derived from the ref's root secrets | `aws_eks_cluster_auth` |
 
 Every resource except `capi_cluster` (and data `capi_provider_components`)
@@ -335,6 +335,14 @@ duration moves to the configuration's `timeouts`), `status.phase = ready`,
   JSON patch with the resourceVersion. capi_cluster and node groups (also on
   delete) first re-apply the state (`AdoptCluster`, `adoptNodeGroup`) so a
   removal in that update takes effect.
+- **`capi_object.seed`**: Create applies the object, then `seed.spec` (spec
+  only, no metadata) through `WithFieldManager(<manager>/seed)` without
+  forcing (`applySeed`), then waits (`waitForObject`); Update, Read and
+  import never apply or compare it, and import leaves it null. The `/seed`
+  manager is one of this provider's own, so takeover never strips it.
+  `ValidateConfig` refuses a field in both `spec` and `seed.spec`
+  (`overlappingFields`). Tests stub `objectResourceClient` /
+  `objectImportClient` with a merging SSA fake (`object_resource_test.go`).
 - **Ephemeral `capi_kubeconfig`**: no `RenewAt` (the resource has no Renew,
   and a renewed certificate cannot reach configured provider blocks); a
   derived certificate defaults to 8h; `cluster` is a reference. `capi_cluster`'s own derived

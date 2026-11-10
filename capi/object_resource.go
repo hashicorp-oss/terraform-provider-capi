@@ -7,10 +7,13 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/hashicorp/terraform-plugin-framework-timeouts/resource/timeouts"
+	"github.com/hashicorp/terraform-plugin-framework/attr"
 	"github.com/hashicorp/terraform-plugin-framework/diag"
+	"github.com/hashicorp/terraform-plugin-framework/path"
 	"github.com/hashicorp/terraform-plugin-framework/resource"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/booldefault"
@@ -18,18 +21,32 @@ import (
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/stringdefault"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/stringplanmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/types"
+	"github.com/hashicorp/terraform-plugin-framework/types/basetypes"
 	"github.com/tinkerbell-community/terraform-provider-capi/internal/capi"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	k8sschema "k8s.io/apimachinery/pkg/runtime/schema"
 )
 
 var (
-	_ resource.Resource                 = &objectResource{}
-	_ resource.ResourceWithIdentity     = &objectResource{}
-	_ resource.ResourceWithUpgradeState = &objectResource{}
-	_ resource.ResourceWithConfigure    = &objectResource{}
-	_ resource.ResourceWithImportState  = &objectResource{}
+	_ resource.Resource                   = &objectResource{}
+	_ resource.ResourceWithIdentity       = &objectResource{}
+	_ resource.ResourceWithUpgradeState   = &objectResource{}
+	_ resource.ResourceWithConfigure      = &objectResource{}
+	_ resource.ResourceWithImportState    = &objectResource{}
+	_ resource.ResourceWithValidateConfig = &objectResource{}
 )
+
+// The connections capi_object opens, as variables so tests can serve them
+// from a fake cluster.
+var (
+	objectResourceClient = objectClientFor
+	objectImportClient   = importClient
+)
+
+// objectSeedFieldManagerSuffix names the field manager `seed` is applied
+// under: this provider's manager with the suffix, so takeover never strips
+// it (capi.ownManager).
+const objectSeedFieldManagerSuffix = "/seed"
 
 // NewObjectResource returns the capi_object resource.
 func NewObjectResource() resource.Resource {
@@ -57,12 +74,22 @@ type objectResourceModel struct {
 	Labels         types.Map      `tfsdk:"labels"`
 	Annotations    types.Map      `tfsdk:"annotations"`
 	Spec           types.Dynamic  `tfsdk:"spec"`
+	Seed           types.Object   `tfsdk:"seed"` // objectSeedModel
 	ForceConflicts types.Bool     `tfsdk:"force_conflicts"`
 	Wait           types.Object   `tfsdk:"wait"`
 	Manifest       types.String   `tfsdk:"manifest"`
 	UID            types.String   `tfsdk:"uid"`
 	Status         types.Dynamic  `tfsdk:"status"`
 	Timeouts       timeouts.Value `tfsdk:"timeouts"`
+}
+
+// objectSeedModel is capi_object's `seed`.
+type objectSeedModel struct {
+	Spec types.Dynamic `tfsdk:"spec"`
+}
+
+func objectSeedAttrTypes() map[string]attr.Type {
+	return map[string]attr.Type{"spec": types.DynamicType}
 }
 
 func (r *objectResource) Metadata(
@@ -138,6 +165,16 @@ func (r *objectResource) Schema(
 			"spec": schema.DynamicAttribute{
 				MarkdownDescription: "The object's `spec`, as an object with the CRD's camelCase keys.",
 				Optional:            true,
+			},
+			"seed": schema.SingleNestedAttribute{
+				MarkdownDescription: "Fields applied once, when the object is created, under their own field manager (`" + capi.DefaultFieldManager + objectSeedFieldManagerSuffix + "`, without forcing), and never compared, re-applied or removed afterwards: for fields a controller takes over after create, such as a Tinkerbell Hardware's `networkInterfaces`. Changing `seed` later plans an update that writes nothing; an imported object never receives it. A field cannot be set in both `spec` and `seed.spec`.",
+				Optional:            true,
+				Attributes: map[string]schema.Attribute{
+					"spec": schema.DynamicAttribute{
+						MarkdownDescription: "Fields of the object's `spec` to write at create, as an object with the CRD's camelCase keys.",
+						Optional:            true,
+					},
+				},
 			},
 			"force_conflicts": schema.BoolAttribute{
 				MarkdownDescription: "Take ownership of fields another field manager holds instead of failing on the conflict.",
@@ -277,7 +314,7 @@ func (r *objectResource) Create(
 	}
 	ctx, cancel := context.WithTimeout(ctx, createTimeout)
 	defer cancel()
-	r.apply(ctx, &data, nil, &resp.Diagnostics)
+	r.apply(ctx, &data, nil, true, &resp.Diagnostics)
 	if resp.Diagnostics.HasError() {
 		return
 	}
@@ -311,7 +348,7 @@ func (r *objectResource) Update(
 	if resp.Diagnostics.HasError() {
 		return
 	}
-	r.apply(ctx, &data, takeOver, &resp.Diagnostics)
+	r.apply(ctx, &data, takeOver, false, &resp.Diagnostics)
 	if resp.Diagnostics.HasError() {
 		return
 	}
@@ -324,14 +361,17 @@ func (r *objectResource) Update(
 		setIdentity(ctx, resp.Identity, objectIdentity(data.Kind, data.Namespace, data.Name))...)
 }
 
-// apply renders, applies and waits, then fills the computed attributes.
+// apply renders, applies and waits, then fills the computed attributes. On
+// create the seed is applied between the object and the wait, so the wait
+// sees the object as created; an update never touches it.
 func (r *objectResource) apply(
 	ctx context.Context,
 	data *objectResourceModel,
 	takeOver *capi.TakeOverReport,
+	create bool,
 	diags *diag.Diagnostics,
 ) {
-	client, cleanup, d := objectClientFor(ctx, data.Cluster)
+	client, cleanup, d := objectResourceClient(ctx, data.Cluster)
 	defer cleanup()
 	diags.Append(d...)
 	if diags.HasError() {
@@ -356,7 +396,19 @@ func (r *objectResource) apply(
 	if diags.HasError() {
 		return
 	}
-	live, d := applyAndWait(ctx, client, obj, data.ForceConflicts.ValueBool(), conditions, timeout)
+	live, d := applyAndWait(ctx, client, obj, data.ForceConflicts.ValueBool(), nil, timeout)
+	diags.Append(d...)
+	if diags.HasError() {
+		return
+	}
+	if create {
+		live, d = applySeed(ctx, client, obj, data.Seed, live)
+		diags.Append(d...)
+		if diags.HasError() {
+			return
+		}
+	}
+	live, d = waitForObject(ctx, client, obj, live, conditions, timeout)
 	diags.Append(d...)
 	if diags.HasError() {
 		return
@@ -367,6 +419,128 @@ func (r *objectResource) apply(
 	)
 	data.Manifest = types.StringValue(manifestYAML(obj))
 	diags.Append(r.readInto(data, live)...)
+}
+
+// applySeed server-side-applies seed.spec onto obj's object under the seed's
+// own field manager, without forcing: the fields it writes stay that
+// manager's (shared with a controller that later writes the same value,
+// lost to one that writes another), and no later apply of `spec` removes
+// them. It returns the live object after it, or live when there is no seed.
+func applySeed(
+	ctx context.Context,
+	client *capi.ObjectClient,
+	obj *unstructured.Unstructured,
+	seed types.Object,
+	live *unstructured.Unstructured,
+) (*unstructured.Unstructured, diag.Diagnostics) {
+	spec, diags := seedSpec(ctx, seed)
+	if diags.HasError() || spec == nil {
+		return live, diags
+	}
+	seedObj := newObject(obj.GroupVersionKind(), obj.GetNamespace(), obj.GetName(), nil, nil)
+	seedObj.Object["spec"] = spec
+	manager := client.FieldManager() + objectSeedFieldManagerSuffix
+	seeded, err := client.WithFieldManager(manager).Apply(ctx, seedObj, false)
+	if err != nil {
+		diags.AddError(
+			"Seeding "+obj.GetKind(),
+			fmt.Sprintf(
+				"seed.spec is applied once under %s, never forced (force_conflicts covers spec only): %s",
+				manager,
+				err,
+			),
+		)
+		return live, diags
+	}
+	return seeded, diags
+}
+
+// seedSpec reads seed.spec as an object; nil when unset.
+func seedSpec(ctx context.Context, seed types.Object) (map[string]any, diag.Diagnostics) {
+	var diags diag.Diagnostics
+	if seed.IsNull() || seed.IsUnknown() {
+		return nil, diags
+	}
+	var m objectSeedModel
+	diags.Append(seed.As(ctx, &m, basetypes.ObjectAsOptions{})...)
+	if diags.HasError() {
+		return nil, diags
+	}
+	v, d := dynamicToGo(m.Spec, "seed.spec")
+	diags.Append(d...)
+	if diags.HasError() || v == nil {
+		return nil, diags
+	}
+	spec, ok := v.(map[string]any)
+	if !ok {
+		diags.AddAttributeError(
+			path.Root("seed").AtName("spec"),
+			"Invalid seed.spec",
+			"seed.spec must be an object with the CRD's camelCase keys.",
+		)
+		return nil, diags
+	}
+	return spec, diags
+}
+
+// ValidateConfig refuses a field set in both spec and seed.spec: the two
+// field managers would share it, and the next change to it in spec would
+// conflict with the seed's manager.
+func (r *objectResource) ValidateConfig(
+	ctx context.Context,
+	req resource.ValidateConfigRequest,
+	resp *resource.ValidateConfigResponse,
+) {
+	var data objectResourceModel
+	resp.Diagnostics.Append(req.Config.Get(ctx, &data)...)
+	if resp.Diagnostics.HasError() || data.Seed.IsNull() || data.Seed.IsUnknown() {
+		return
+	}
+	var seed objectSeedModel
+	if d := data.Seed.As(ctx, &seed, basetypes.ObjectAsOptions{}); d.HasError() {
+		return
+	}
+	// Unknown values are checked at apply, once known.
+	spec, specErr := goFromAttr(data.Spec)
+	seeded, seedErr := goFromAttr(seed.Spec)
+	specMap, specOK := spec.(map[string]any)
+	seedMap, seedOK := seeded.(map[string]any)
+	if specErr != nil || seedErr != nil || !specOK || !seedOK {
+		return
+	}
+	if both := overlappingFields(specMap, seedMap, "spec"); len(both) > 0 {
+		resp.Diagnostics.AddAttributeError(
+			path.Root("seed").AtName("spec"),
+			"Field set in both spec and seed.spec",
+			fmt.Sprintf(
+				"%s: a field is either applied on every update (spec) or written once at create (seed.spec), not both.",
+				strings.Join(both, ", "),
+			),
+		)
+	}
+}
+
+// overlappingFields lists, sorted, the paths under prefix that both a and b
+// set: objects are compared key by key, anything else at a path both set
+// (a scalar, a list) is an overlap.
+func overlappingFields(a, b map[string]any, prefix string) []string {
+	var out []string
+	for k, av := range a {
+		bv, ok := b[k]
+		if !ok {
+			continue
+		}
+		p := prefix + "." + k
+		am, aMap := av.(map[string]any)
+		bm, bMap := bv.(map[string]any)
+		if aMap && bMap {
+			out = append(out, overlappingFields(am, bm, p)...)
+			continue
+		}
+		out = append(out, p)
+	}
+	slices.Sort(out)
+	return out
 }
 
 // readInto fills the computed attributes from a live object and, when the
@@ -419,7 +593,7 @@ func (r *objectResource) Read(
 		resp.Diagnostics.Append(resp.State.Set(ctx, &data)...)
 		return
 	}
-	client, cleanup, d := objectClientFor(ctx, data.Cluster)
+	client, cleanup, d := objectResourceClient(ctx, data.Cluster)
 	defer cleanup()
 	resp.Diagnostics.Append(d...)
 	if d.HasError() {
@@ -465,7 +639,7 @@ func (r *objectResource) Delete(
 	}
 	ctx, cancel := context.WithTimeout(ctx, deleteTimeout)
 	defer cancel()
-	client, cleanup, d := objectClientFor(ctx, data.Cluster)
+	client, cleanup, d := objectResourceClient(ctx, data.Cluster)
 	defer cleanup()
 	resp.Diagnostics.Append(d...)
 	if d.HasError() {
@@ -511,7 +685,7 @@ func (r *objectResource) ImportState(
 	if namespace == "" {
 		namespace = "default"
 	}
-	client, cleanup, d := importClient(ctx, conn, "")
+	client, cleanup, d := objectImportClient(ctx, conn, "")
 	defer cleanup()
 	resp.Diagnostics.Append(d...)
 	if d.HasError() {
@@ -573,7 +747,8 @@ func (r *objectResource) UpgradeState(context.Context) map[int64]resource.StateU
 // the configuration's to state (the first plan adopts them, and Read then
 // compares only what the configuration sets); copying the live spec or the
 // whole object would put controller-written fields, secrets included, into
-// state and into the plan.
+// state and into the plan. The seed stays null: it is written at create
+// only, and an imported object was created by something else.
 func importedObjectModel(
 	ref types.Object,
 	kind string,
@@ -595,6 +770,7 @@ func importedObjectModel(
 		Labels:         types.MapNull(types.StringType),
 		Annotations:    types.MapNull(types.StringType),
 		Spec:           types.DynamicNull(),
+		Seed:           types.ObjectNull(objectSeedAttrTypes()),
 		ForceConflicts: types.BoolValue(false),
 		Wait:           types.ObjectNull(objectWaitAttrTypes()),
 		Manifest:       types.StringNull(),

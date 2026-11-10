@@ -29,15 +29,41 @@ resource "capi_object" "pool" {
   timeouts = { create = "5m", update = "5m" }
 }
 
-# With an explicit API version.
+# With an explicit API version, and a seed: fields written once at create
+# under their own field manager and then left to the controllers (CAPT writes
+# the IPAM address from its claim, Tinkerbell turns netboot off), so their
+# live values never plan a change.
 resource "capi_object" "hardware" {
   cluster     = capi_cluster.prod.ref
-  api_version = "tinkerbell.org/v1alpha1"
+  api_version = "tinkerbell.org/v1alpha2"
   kind        = "Hardware"
   name        = "worker-1"
   namespace   = "capi"
   spec = {
-    metadata = { instance = { hostname = "worker-1" } }
+    agentID  = "3c:ec:ef:00:00:01"
+    instance = { lookupID = "3c:ec:ef:00:00:01" }
+  }
+  seed = {
+    spec = {
+      networkInterfaces = {
+        "3c:ec:ef:00:00:01" = {
+          dhcp = { ipv4 = { leaseTimeSeconds = 86400 } }
+          ipam = {
+            ipv4 = {
+              address     = "10.0.80.21"
+              gateway     = "10.0.80.1"
+              prefix      = 24
+              hostname    = "worker-1"
+              nameservers = ["10.0.80.1", "1.1.1.1"]
+              classlessStaticRoutes = [
+                { destinationDescriptor = "10.0.80.10/32", router = "10.0.80.1" },
+              ]
+            }
+          }
+          netboot = { disabled = false }
+        }
+      }
+    }
   }
 }
 ```
@@ -60,6 +86,7 @@ resource "capi_object" "hardware" {
 - `namespace` (String) Namespace. Default `default`; ignored for cluster-scoped kinds.
 - `provider_name` (String) Provider name as clusterctl knows it.
 - `provider_type` (String) With `provider_name`, the provider whose CRDs serve `kind`: `core`, `infrastructure`, `bootstrap`, `control_plane`, `ipam` or `addon`. Only needed when `api_version` is unset.
+- `seed` (Attributes) Fields applied once, when the object is created, under their own field manager (`terraform-provider-capi/seed`, without forcing), and never compared, re-applied or removed afterwards: for fields a controller takes over after create, such as a Tinkerbell Hardware's `networkInterfaces`. Changing `seed` later plans an update that writes nothing; an imported object never receives it. A field cannot be set in both `spec` and `seed.spec`. (see [below for nested schema](#nestedatt--seed))
 - `spec` (Dynamic) The object's `spec`, as an object with the CRD's camelCase keys.
 - `timeouts` (Attributes) (see [below for nested schema](#nestedatt--timeouts))
 - `wait` (Attributes) What to wait for after the object is applied. By default nothing is waited for. (see [below for nested schema](#nestedatt--wait))
@@ -116,6 +143,14 @@ Optional:
 - `username` (String) The username for HTTP basic authentication.
 
 
+
+
+<a id="nestedatt--seed"></a>
+### Nested Schema for `seed`
+
+Optional:
+
+- `spec` (Dynamic) Fields of the object's `spec` to write at create, as an object with the CRD's camelCase keys.
 
 
 <a id="nestedatt--timeouts"></a>

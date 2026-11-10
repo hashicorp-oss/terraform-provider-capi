@@ -138,6 +138,15 @@ func TestTakeOverEntries_LeavesOtherOwnersAlone(t *testing.T) {
 			clusterV1beta2,
 			overlap,
 		),
+		// capi_object's seed manager: fields written once at create, which
+		// a takeover must never strip.
+		fieldsEntry(
+			t,
+			DefaultFieldManager+"/seed",
+			meta_v1.ManagedFieldsOperationApply,
+			clusterV1beta2,
+			overlap,
+		),
 	}
 	status := fieldsEntry(t, "other", meta_v1.ManagedFieldsOperationApply, clusterV1beta2, overlap)
 	status.Subresource = "status"
