@@ -5,6 +5,7 @@ package capi
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"testing"
@@ -378,6 +379,75 @@ func TestManager_CreateCluster_WaitFailure_CleansUpBootstrap(t *testing.T) {
 		t.Fatalf(
 			"expected 1 bootstrap delete call (cleanup), got %d",
 			len(bootstrapper.DeleteCalls),
+		)
+	}
+}
+
+// A bootstrapper that started a node and then failed returns the node: a
+// resumable create keeps it (with the secrets it was started with), any
+// other create deletes it, and one that started nothing has nothing to keep.
+func TestManager_CreateCluster_BootstrapFailureKeepsAStartedNode(t *testing.T) {
+	newMgr := func(b Bootstrapper) *Manager {
+		return NewManager(
+			WithBootstrapper(b),
+			WithInstaller(&MockInstaller{}),
+			WithManifestGenerator(&MockManifestGenerator{}),
+			WithApplier(&MockApplier{}),
+			WithWaiter(&MockWaiter{}),
+			WithInfoRetriever(&MockKubeconfigRetriever{}),
+			WithDescriber(&MockClusterDescriber{}),
+		)
+	}
+	started := func(_ context.Context, opts BootstrapOptions) (*Cluster, error) {
+		return &Cluster{Name: opts.Name, ProviderSecrets: map[string]string{"coreos/ca": "x"}},
+			fmt.Errorf("kubernetes API did not become ready")
+	}
+
+	b := &MockBootstrapper{CreateFunc: started}
+	cp := &Checkpoint{}
+	_, err := newMgr(b).CreateCluster(context.Background(), CreateClusterOptions{
+		Name:                   "bm",
+		Providers:              dockerProviders(),
+		SelfManaged:            true,
+		KeepBootstrapOnFailure: true,
+		Checkpoint:             cp,
+	})
+	var pe *PhaseError
+	if !errors.As(err, &pe) || pe.Phase != PhaseBootstrapping || pe.Bootstrap == nil ||
+		pe.Bootstrap.Name != "bm-bootstrap" || pe.Bootstrap.ProviderSecrets["coreos/ca"] != "x" {
+		t.Fatalf("err = %#v", err)
+	}
+	if len(b.DeleteCalls) != 0 || cp.Bootstrap == nil || cp.Bootstrap.Name != "bm-bootstrap" {
+		t.Errorf("kept for the resume: deletes=%d checkpoint=%+v", len(b.DeleteCalls), cp.Bootstrap)
+	}
+
+	b = &MockBootstrapper{CreateFunc: started}
+	if _, err := newMgr(b).CreateCluster(context.Background(), CreateClusterOptions{
+		Name:      "bm",
+		Providers: dockerProviders(),
+	}); err == nil {
+		t.Fatal("expected error")
+	}
+	if len(b.DeleteCalls) != 1 || b.DeleteCalls[0].Name != "bm-bootstrap" {
+		t.Errorf("not resumable: the started node is deleted, calls = %+v", b.DeleteCalls)
+	}
+
+	b = &MockBootstrapper{
+		CreateFunc: func(context.Context, BootstrapOptions) (*Cluster, error) {
+			return nil, fmt.Errorf("invalid configuration")
+		},
+	}
+	_, err = newMgr(b).CreateCluster(context.Background(), CreateClusterOptions{
+		Name:                   "bm",
+		Providers:              dockerProviders(),
+		SelfManaged:            true,
+		KeepBootstrapOnFailure: true,
+	})
+	if !errors.As(err, &pe) || pe.Bootstrap != nil || len(b.DeleteCalls) != 0 {
+		t.Errorf(
+			"nothing started, nothing kept or deleted: %#v, deletes=%d",
+			err,
+			len(b.DeleteCalls),
 		)
 	}
 }

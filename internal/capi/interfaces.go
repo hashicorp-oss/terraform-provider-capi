@@ -13,6 +13,9 @@ import (
 // Modeled after EKS Anywhere's Bootstrapper interface.
 type Bootstrapper interface {
 	// Create creates a new bootstrap cluster and returns its connection info.
+	// A failure after a node was started may return that cluster with the
+	// error (its name and ProviderSecrets at least), so the caller can keep
+	// it for a resume or delete it; otherwise the cluster is nil.
 	Create(ctx context.Context, opts BootstrapOptions) (*Cluster, error)
 
 	// Delete tears down a bootstrap cluster.

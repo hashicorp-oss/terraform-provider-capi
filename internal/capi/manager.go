@@ -249,6 +249,12 @@ func (m *Manager) CreateCluster(
 			ProviderSecrets:   opts.ProviderSecrets,
 		})
 		if err != nil {
+			// A bootstrapper that got as far as starting a node returns it
+			// with the error (with the secrets it was started with): fail
+			// keeps it for a resume, or deletes it, like any other.
+			if bootstrapCluster != nil {
+				cp.recordBootstrap(bootstrapCluster.Name)
+			}
 			return fail(fmt.Errorf("creating bootstrap cluster: %w", err))
 		}
 		cp.recordBootstrap(bootstrapCluster.Name)
