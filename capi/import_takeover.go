@@ -22,7 +22,7 @@ import (
 
 // markImported records that the next update is the first after an import.
 func markImported(ctx context.Context, w privateWriter) diag.Diagnostics {
-	return savePrivateJSON(ctx, w, privateKeyImport, importMarker{Version: 1})
+	return savePrivateJSON(ctx, w, privateKeyImport, importMarker{Version: importMarkerVersion})
 }
 
 // takeOverAfterImport returns the report the first update after an import

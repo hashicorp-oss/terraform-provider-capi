@@ -5,6 +5,7 @@ package capi
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
@@ -29,6 +30,9 @@ import (
 // privateKeyImport marks a state written by an import until the first
 // update has checked it against the live cluster.
 const privateKeyImport = "import"
+
+// importMarkerVersion is the version of importMarker.
+const importMarkerVersion = 1
 
 // importMarker is the value of privateKeyImport.
 type importMarker struct {
@@ -345,7 +349,16 @@ func importPending(ctx context.Context, r privateReader) (bool, diag.Diagnostics
 		return false, nil
 	}
 	raw, diags := r.GetKey(ctx, privateKeyImport)
-	return len(raw) > 0, diags
+	if diags.HasError() || len(raw) == 0 {
+		return false, diags
+	}
+	var m importMarker
+	if err := json.Unmarshal(raw, &m); err != nil {
+		// Anything recorded marks a pending import.
+		return true, diags
+	}
+	diags.Append(checkPrivateVersion("import marker", m.Version, importMarkerVersion)...)
+	return true, diags
 }
 
 // clearImportMarker drops the import marker after a successful update.

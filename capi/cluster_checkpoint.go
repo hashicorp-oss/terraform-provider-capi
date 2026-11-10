@@ -50,18 +50,31 @@ func runnerHost() string {
 func loadCheckpoint(ctx context.Context, r privateReader) (*capi.Checkpoint, diag.Diagnostics) {
 	cp := &capi.Checkpoint{Version: capi.CheckpointVersion}
 	diags := loadPrivateJSON(ctx, r, privateKeyCreate, cp)
-	if cp.Version > capi.CheckpointVersion {
+	diags.Append(checkPrivateVersion("create checkpoint", cp.Version, capi.CheckpointVersion)...)
+	cp.Version = capi.CheckpointVersion
+	return cp, diags
+}
+
+// checkPrivateVersion refuses a private-state record a newer provider
+// wrote: its shape is unknown here, and read as an empty record it would
+// make this provider start over (render every template anew, say) instead
+// of continuing. Every record carries its version in `v`.
+//
+//nolint:unparam // every record is at version 1 today
+func checkPrivateVersion(what string, got, current int) diag.Diagnostics {
+	var diags diag.Diagnostics
+	if got > current {
 		diags.AddError(
 			"Unknown checkpoint",
 			fmt.Sprintf(
-				"The resource's create checkpoint is version %d, newer than this provider understands (%d). Use the provider version that wrote it.",
-				cp.Version,
-				capi.CheckpointVersion,
+				"The resource's %s is version %d, newer than this provider understands (%d). Use the provider version that wrote it.",
+				what,
+				got,
+				current,
 			),
 		)
 	}
-	cp.Version = capi.CheckpointVersion
-	return cp, diags
+	return diags
 }
 
 // saveCheckpoint writes the create checkpoint, or removes it when nil.
@@ -79,16 +92,7 @@ func loadDeleteCheckpoint(
 ) (*capi.DeleteCheckpoint, diag.Diagnostics) {
 	cp := &capi.DeleteCheckpoint{Version: capi.CheckpointVersion}
 	diags := loadPrivateJSON(ctx, r, privateKeyDelete, cp)
-	if cp.Version > capi.CheckpointVersion {
-		diags.AddError(
-			"Unknown checkpoint",
-			fmt.Sprintf(
-				"The resource's delete checkpoint is version %d, newer than this provider understands (%d). Use the provider version that wrote it.",
-				cp.Version,
-				capi.CheckpointVersion,
-			),
-		)
-	}
+	diags.Append(checkPrivateVersion("delete checkpoint", cp.Version, capi.CheckpointVersion)...)
 	cp.Version = capi.CheckpointVersion
 	return cp, diags
 }

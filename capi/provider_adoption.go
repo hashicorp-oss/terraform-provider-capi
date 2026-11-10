@@ -4,6 +4,7 @@
 package capi
 
 import (
+	"bytes"
 	"context"
 	"fmt"
 	"sort"
@@ -32,15 +33,38 @@ type privateReadWriter interface {
 	privateWriter
 }
 
+// adoptedProvidersVersion is the version of adoptedProvidersRecord.
+const adoptedProvidersVersion = 1
+
+// adoptedProvidersRecord is the value of privateKeyProvidersAdopted. The
+// first provider versions wrote the bare list.
+type adoptedProvidersRecord struct {
+	Version int      `json:"v"`
+	Keys    []string `json:"keys"`
+}
+
 // loadAdoptedProviders reads the adopted providers, keyed "<type>/<name>".
 func loadAdoptedProviders(
 	ctx context.Context,
 	r privateReader,
 ) (map[string]bool, diag.Diagnostics) {
-	var keys []string
-	diags := loadPrivateJSON(ctx, r, privateKeyProvidersAdopted, &keys)
 	out := map[string]bool{}
-	for _, k := range keys {
+	if r == nil {
+		return out, nil
+	}
+	raw, diags := r.GetKey(ctx, privateKeyProvidersAdopted)
+	if diags.HasError() || len(raw) == 0 {
+		return out, diags
+	}
+	var rec adoptedProvidersRecord
+	if bytes.HasPrefix(bytes.TrimSpace(raw), []byte("[")) {
+		diags.Append(loadPrivateJSON(ctx, r, privateKeyProvidersAdopted, &rec.Keys)...)
+	} else {
+		diags.Append(loadPrivateJSON(ctx, r, privateKeyProvidersAdopted, &rec)...)
+		diags.Append(
+			checkPrivateVersion("adopted providers", rec.Version, adoptedProvidersVersion)...)
+	}
+	for _, k := range rec.Keys {
 		out[k] = true
 	}
 	return out, diags
@@ -57,7 +81,12 @@ func saveAdoptedProviders(
 		list = append(list, k)
 	}
 	sort.Strings(list)
-	return savePrivateJSON(ctx, w, privateKeyProvidersAdopted, list)
+	return savePrivateJSON(
+		ctx,
+		w,
+		privateKeyProvidersAdopted,
+		adoptedProvidersRecord{Version: adoptedProvidersVersion, Keys: list},
+	)
 }
 
 // providerKey is the "<type>/<name>" key of a provider.

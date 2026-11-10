@@ -5,6 +5,7 @@ package capi
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"maps"
 	"slices"
@@ -47,6 +48,9 @@ import (
 // managing itself.
 const privateKeyManagesItself = "manages_itself"
 
+// managesItselfVersion is the version of managesItselfRecord.
+const managesItselfVersion = 1
+
 // managesItselfRecord is the value of privateKeyManagesItself.
 type managesItselfRecord struct {
 	Version int `json:"v"`
@@ -80,7 +84,12 @@ func saveManagesItself(ctx context.Context, w privateWriter, self bool) diag.Dia
 	if !self {
 		return w.SetKey(ctx, privateKeyManagesItself, nil)
 	}
-	return savePrivateJSON(ctx, w, privateKeyManagesItself, managesItselfRecord{Version: 1})
+	return savePrivateJSON(
+		ctx,
+		w,
+		privateKeyManagesItself,
+		managesItselfRecord{Version: managesItselfVersion},
+	)
 }
 
 // recordManagesItself records, on a Read through the management kubeconfig,
@@ -117,7 +126,17 @@ func recordedManagesItself(ctx context.Context, r privateReader) (bool, diag.Dia
 		return false, nil
 	}
 	raw, diags := r.GetKey(ctx, privateKeyManagesItself)
-	return len(raw) > 0, diags
+	if diags.HasError() || len(raw) == 0 {
+		return false, diags
+	}
+	var rec managesItselfRecord
+	if err := json.Unmarshal(raw, &rec); err != nil {
+		// Anything recorded says the cluster manages itself.
+		return true, diags
+	}
+	diags.Append(
+		checkPrivateVersion("self-management record", rec.Version, managesItselfVersion)...)
+	return true, diags
 }
 
 // deletionRefusal explains why the cluster in state may not be destroyed

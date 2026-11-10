@@ -31,6 +31,7 @@ type templateRecord struct {
 func loadTemplateRecord(ctx context.Context, r privateReader) (*templateRecord, diag.Diagnostics) {
 	rec := &templateRecord{}
 	diags := loadPrivateJSON(ctx, r, privateKeyTemplates, rec)
+	diags.Append(checkPrivateVersion("template record", rec.Version, templateRecordVersion)...)
 	if rec.Current == nil {
 		rec.Current = map[string]capi.RecordedTemplate{}
 	}
