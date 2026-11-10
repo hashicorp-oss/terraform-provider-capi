@@ -55,6 +55,13 @@ type machineDeploymentResource struct {
 	pd *providerData
 }
 
+// The connections capi_machine_deployment opens, as variables so tests can
+// serve them from a fake cluster.
+var (
+	nodeGroupClient       = objectClientFor
+	nodeGroupImportClient = importClient
+)
+
 // machineDeploymentResourceModel is the capi_machine_deployment model.
 type machineDeploymentResourceModel struct {
 	ID             types.String   `tfsdk:"id"`
@@ -605,7 +612,9 @@ func (r *machineDeploymentResource) facts(
 			)
 		}
 	}
-	return readClusterFacts(cluster, class), cluster, nil
+	facts := readClusterFacts(cluster, class)
+	facts.Catalog = catalog
+	return facts, cluster, nil
 }
 
 func (r *machineDeploymentResource) Create(
@@ -733,7 +742,7 @@ func (r *machineDeploymentResource) apply(
 	takeOver *capi.TakeOverReport,
 	diags *diag.Diagnostics,
 ) {
-	client, cleanup, d := objectClientFor(ctx, data.Cluster)
+	client, cleanup, d := nodeGroupClient(ctx, data.Cluster)
 	defer cleanup()
 	diags.Append(d...)
 	if diags.HasError() {
@@ -790,11 +799,7 @@ func (r *machineDeploymentResource) apply(
 		// while their specs hash the same.
 		rec, d := loadTemplateRecord(ctx, private)
 		diags.Append(d...)
-		catalog, err := client.Catalog(ctx)
-		if err != nil {
-			diags.AddError("Reading management cluster", err.Error())
-			return
-		}
+		catalog := facts.Catalog
 		infra, boot, used, err := nodeGroupTemplates(catalog, &in, rec.Current)
 		if err != nil {
 			diags.AddError("Rendering the group's templates", err.Error())
@@ -1142,7 +1147,7 @@ func (r *machineDeploymentResource) Read(
 		resp.Diagnostics.Append(resp.State.Set(ctx, &data)...)
 		return
 	}
-	client, cleanup, d := objectClientFor(ctx, data.Cluster)
+	client, cleanup, d := nodeGroupClient(ctx, data.Cluster)
 	defer cleanup()
 	resp.Diagnostics.Append(d...)
 	if d.HasError() {
@@ -1259,7 +1264,7 @@ func (r *machineDeploymentResource) Delete(
 	if resp.Diagnostics.HasError() {
 		return
 	}
-	client, cleanup, d := objectClientFor(ctx, data.Cluster)
+	client, cleanup, d := nodeGroupClient(ctx, data.Cluster)
 	defer cleanup()
 	resp.Diagnostics.Append(d...)
 	if d.HasError() {
@@ -1347,14 +1352,16 @@ func (r *machineDeploymentResource) Delete(
 	if len(templates) == 0 {
 		return
 	}
-	catalog, err := client.Catalog(ctx)
-	if err == nil {
-		var kept []capi.RecordedTemplate
-		kept, err = capi.CollectRetiredTemplates(ctx, client, catalog, in.Namespace, templates)
-		for _, t := range kept {
-			resp.Diagnostics.AddWarning("Template left in place", fmt.Sprintf(
-				"%s %s is still referenced by another object.", t.Kind, t.Name))
-		}
+	kept, err := capi.CollectRetiredTemplates(
+		ctx,
+		client,
+		facts.Catalog,
+		in.Namespace,
+		templates,
+	)
+	for _, t := range kept {
+		resp.Diagnostics.AddWarning("Template left in place", fmt.Sprintf(
+			"%s %s is still referenced by another object.", t.Kind, t.Name))
 	}
 	if err != nil {
 		resp.Diagnostics.AddWarning("Templates left in place", err.Error())
@@ -1422,7 +1429,7 @@ func (r *machineDeploymentResource) ImportState(
 		return
 	}
 	parts := []string{namespace, clusterName, name}
-	client, cleanup, d := importClient(ctx, conn, clusterName)
+	client, cleanup, d := nodeGroupImportClient(ctx, conn, clusterName)
 	defer cleanup()
 	resp.Diagnostics.Append(d...)
 	if d.HasError() {
@@ -1482,7 +1489,9 @@ func (r *machineDeploymentResource) ImportState(
 		}
 		live := readLiveTopologyEntry(entry)
 		resp.Diagnostics.Append(setTopologyImportFields(ctx, &data, live)...)
-		list, _ := client.List(
+		// No realised MachineDeployment yet is a state; a failed list (no
+		// permission, a timeout) is not, and would import a wrong picture.
+		list, err := client.List(
 			ctx,
 			mdGVK,
 			parts[0],
@@ -1494,6 +1503,10 @@ func (r *machineDeploymentResource) ImportState(
 				parts[2],
 			),
 		)
+		if err != nil {
+			resp.Diagnostics.AddError("Reading machine deployment", err.Error())
+			return
+		}
 		var md *unstructured.Unstructured
 		if len(list) > 0 {
 			md = &list[0]
@@ -1513,11 +1526,7 @@ func (r *machineDeploymentResource) ImportState(
 		data.Version = stringOrNull(live.Version)
 		data.FailureDomain = stringOrNull(live.FailureDomain)
 		// The group's templates become its specs, under their live names.
-		catalog, err := client.Catalog(ctx)
-		if err != nil {
-			resp.Diagnostics.AddError("Reading management cluster", err.Error())
-			return
-		}
+		catalog := facts.Catalog
 		rec := &templateRecord{Current: map[string]capi.RecordedTemplate{}}
 		for _, t := range []struct {
 			role string
@@ -1588,7 +1597,7 @@ func (r *machineDeploymentResource) adoptImported(
 	takeOver *capi.TakeOverReport,
 	diags *diag.Diagnostics,
 ) {
-	client, cleanup, d := objectClientFor(ctx, state.Cluster)
+	client, cleanup, d := nodeGroupClient(ctx, state.Cluster)
 	defer cleanup()
 	diags.Append(d...)
 	if diags.HasError() {
@@ -1614,27 +1623,30 @@ func (r *machineDeploymentResource) adoptImported(
 	if diags.HasError() {
 		return
 	}
-	if err := adoptNodeGroup(ctx, client.WithTakeOver(takeOver), in, rec.Current); err != nil {
+	if err := adoptNodeGroup(
+		ctx,
+		client.WithTakeOver(takeOver),
+		facts.Catalog,
+		in,
+		rec.Current,
+	); err != nil {
 		diags.AddError("Taking over the imported node group", err.Error())
 	}
 }
 
 // adoptNodeGroup applies what the group in renders, without forcing: its
 // topology entry under the group's own manager, or its templates (under
-// their recorded names) and MachineDeployment.
+// their recorded names, resolved through catalog) and MachineDeployment.
 func adoptNodeGroup(
 	ctx context.Context,
 	client *capi.ObjectClient,
+	catalog *capi.KindCatalog,
 	in nodeGroupInputs,
 	recorded map[string]capi.RecordedTemplate,
 ) error {
 	if in.topologyMode() {
 		_, entry := renderTopologyEntry(in)
 		return reapplyImported(ctx, client.WithFieldManager(nodeGroupFieldManager(in.Name)), entry)
-	}
-	catalog, err := client.Catalog(ctx)
-	if err != nil {
-		return fmt.Errorf("reading management cluster: %w", err)
 	}
 	infra, boot, _, err := nodeGroupTemplates(catalog, &in, recorded)
 	if err != nil {

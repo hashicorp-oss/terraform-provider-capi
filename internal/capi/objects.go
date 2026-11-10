@@ -46,6 +46,9 @@ type ObjectClient struct {
 	// takeOver, when set, makes every apply take the fields it owns over
 	// from other field managers (WithTakeOver).
 	takeOver *TakeOverReport
+	// kinds, when set, serves Catalog instead of the cluster's CRDs
+	// (WithKindResolver).
+	kinds KindResolver
 }
 
 // NewObjectClient connects to a cluster's API with client-go.
@@ -419,10 +422,24 @@ func (c *ObjectClient) WaitForDeletion(
 	}
 }
 
+// WithKindResolver returns a client sharing this one's connection whose
+// Catalog comes from r instead of the cluster's CRDs, so a test can serve a
+// fixed catalog (or count the lookups).
+func (c *ObjectClient) WithKindResolver(r KindResolver) *ObjectClient {
+	cp := *c
+	cp.kinds = r
+	return &cp
+}
+
 // Catalog lists the provider CRDs installed on the cluster, through the
-// client's own connection: no second kubeconfig parse or clientset, and
-// never cached, since capi_cluster installs CRDs mid-apply.
+// client's own connection: no second kubeconfig parse or clientset. Every
+// call lists them again (no cache survives the client, which lives for one
+// operation, and capi_cluster installs CRDs mid-apply), so a caller that
+// needs the catalog more than once keeps it.
 func (c *ObjectClient) Catalog(ctx context.Context) (*KindCatalog, error) {
+	if c.kinds != nil {
+		return c.kinds.Kinds(ctx, c.cluster)
+	}
 	list, err := c.dyn.Resource(crdsGVR).
 		List(ctx, meta_v1.ListOptions{LabelSelector: providerLabel})
 	if err != nil {
