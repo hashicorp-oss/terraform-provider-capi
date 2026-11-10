@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/hashicorp/terraform-plugin-framework-timeouts/resource/timeouts"
+	"github.com/hashicorp/terraform-plugin-framework-validators/int64validator"
 	"github.com/hashicorp/terraform-plugin-framework-validators/listvalidator"
 	"github.com/hashicorp/terraform-plugin-framework-validators/stringvalidator"
 	"github.com/hashicorp/terraform-plugin-framework/attr"
@@ -27,6 +28,7 @@ import (
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/int64default"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/listdefault"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/mapplanmodifier"
+	"github.com/hashicorp/terraform-plugin-framework/resource/schema/objectdefault"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/objectplanmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/planmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/stringdefault"
@@ -131,8 +133,11 @@ func (r *clusterResource) Schema(
 								Required:            true,
 							},
 							"port": schema.Int64Attribute{
-								MarkdownDescription: "Endpoint port. Defaults to 6443.",
+								MarkdownDescription: "Endpoint port (1-65535). Defaults to 6443.",
 								Optional:            true,
+								Validators: []validator.Int64{
+									int64validator.Between(1, 65535),
+								},
 							},
 						},
 					},
@@ -208,11 +213,11 @@ func (r *clusterResource) Schema(
 						"The control-plane machines' `<Infra>MachineTemplate`, as a template ref (an existing template, e.g. one an import found). A new revision rolls the control plane. Exclusive with `machine_spec`.",
 					),
 					"machine_spec": schema.DynamicAttribute{
-						MarkdownDescription: "The control-plane `<Infra>MachineTemplate` spec (Tinkerbell `hardwareAffinity`) as an object with the CRD's camelCase keys, for a cluster that renders its own template: a self-managed cluster, whose CRDs exist only once it is bootstrapped, so no template can precede it. The template is named `<name>-control-plane-<hash of the spec>`; a change is a new template and a control-plane rollout. Exclusive with `infrastructure`.",
+						MarkdownDescription: "The control-plane `<Infra>MachineTemplate` spec (Tinkerbell `hardwareAffinity`) as an object with the CRD's camelCase keys, for a cluster that renders its own template: a self-managed cluster, whose CRDs exist only once it is bootstrapped, so no template can precede it. The template is named `<name>-control-plane-<hash of the spec>`; a change is a new template and a control-plane rollout. Nothing is merged under it, so a `null` member is left out. Exclusive with `infrastructure`.",
 						Optional:            true,
 					},
 					"spec": schema.DynamicAttribute{
-						MarkdownDescription: "The `<CP>ControlPlane` spec as an object with the CRD's camelCase keys (Talos `controlPlaneConfig`, kubeadm `kubeadmConfigSpec`), merged over the provider's defaults and `management.providers.control_plane.<name>.resource_config`. `version`, `replicas` and the machine template ref are set by the provider. Applied in place.",
+						MarkdownDescription: "The `<CP>ControlPlane` spec as an object with the CRD's camelCase keys (Talos `controlPlaneConfig`, kubeadm `kubeadmConfigSpec`), merged over the provider's defaults and `management.providers.control_plane.<name>.resource_config` (RFC 7396: nested maps merge, lists and scalars replace, `null` deletes). `version`, `replicas` and the machine template ref are set by the provider. Applied in place.",
 						Optional:            true,
 					},
 				},
@@ -234,7 +239,7 @@ func (r *clusterResource) Schema(
 						Optional:            true,
 					},
 					"workers": schema.DynamicAttribute{
-						MarkdownDescription: "Worker classes, an object keyed by class name: `{ <class> = { machine_spec = {...}, bootstrap_spec = {...}, failure_domain, labels, annotations, deletion, health_check } }` (`deletion` and `health_check` as CAPI defines the worker class's). `machine_spec` is the infrastructure MachineTemplate spec, `bootstrap_spec` the bootstrap ConfigTemplate spec. Node groups are `capi_machine_deployment` with `class = { name = \"<class>\" }`.",
+						MarkdownDescription: "Worker classes, an object keyed by class name: `{ <class> = { machine_spec = {...}, bootstrap_spec = {...}, failure_domain, labels, annotations, deletion, health_check } }` (`deletion` and `health_check` as CAPI defines the worker class's). `machine_spec` is the infrastructure MachineTemplate spec, `bootstrap_spec` the bootstrap ConfigTemplate spec (a `null` member of either is left out). Node groups are `capi_machine_deployment` with `class = { name = \"<class>\" }`.",
 						Optional:            true,
 					},
 					"control_plane": schema.SingleNestedAttribute{
@@ -351,10 +356,10 @@ func (r *clusterResource) Schema(
 					},
 
 					"bootstrap": schema.SingleNestedAttribute{
-						MarkdownDescription: "Transient bootstrap cluster configuration, used once at create. `type = \"kind\"` (default) creates a kind cluster on the machine running Terraform. `type = \"coreos\"` boots one `inventory.machine` entry from the stock Fedora CoreOS live ISO, customized by the provider to run k3s from RAM (see `coreos`); `type = \"kairos\"` boots it from a user-built Kairos live ISO (see `kairos`). Nothing is written to a live node's disk, and after the self-managed pivot it is powered off and provisioned by CAPT as an ordinary cluster member. Beyond `status.bootstrap_cluster` while it is in use, only the progress record in private state remembers the bootstrap cluster (its type, name and, for kind, the machine it runs on), and for `coreos` `provider_secrets` the certificate authorities its node was started with.",
+						MarkdownDescription: "Transient bootstrap cluster configuration, used once at create. `type = \"kind\"` (default) creates a kind cluster on the machine running Terraform. `type = \"coreos\"` boots one `inventory.machine` entry from the stock Fedora CoreOS live ISO, customized by the provider to run k3s from RAM (see `coreos`); `type = \"kairos\"` boots it from a user-built Kairos live ISO (see `kairos`). Nothing is written to a live node's disk, and after the self-managed pivot it is powered off and provisioned by CAPT as an ordinary cluster member. Beyond `status.bootstrap_cluster` while it is in use, only the progress record in private state remembers the bootstrap cluster (its type, name and, for kind, the machine it runs on), and for `coreos` `provider_secrets` the certificate authorities its node was started with. Create-only, changed in place: while a create is resuming, the resume uses the new values (a longer `boot.timeout`, another `boot.device`, a fixed `coreos.serve.url`); once the create has finished, the new values are recorded and nothing happens. Only `type` and `machine` changed while the bootstrap cluster is still in use replace the cluster: the resume finds the bootstrap by what was recorded.",
 						Optional:            true,
 						PlanModifiers: []planmodifier.Object{
-							objectplanmodifier.RequiresReplace(),
+							bootstrapRequiresReplace(),
 						},
 						Attributes: map[string]schema.Attribute{
 							"type": schema.StringAttribute{
@@ -410,16 +415,22 @@ func (r *clusterResource) Schema(
 										},
 									},
 									"attempts": schema.Int64Attribute{
-										MarkdownDescription: "Boot attempts before giving up.",
+										MarkdownDescription: "Boot attempts before giving up, at least 1.",
 										Optional:            true,
 										Computed:            true,
 										Default:             int64default.StaticInt64(3),
+										Validators: []validator.Int64{
+											int64validator.AtLeast(1),
+										},
 									},
 									"device": schema.StringAttribute{
 										MarkdownDescription: "Firmware boot target for attached virtual media: `cdrom` (default) or `usb`. Set `usb` for BMCs that expose virtual media as a USB device (many KVM-over-IP dongles such as NanoKVM), where a CD-ROM boot override never selects the media.",
 										Optional:            true,
 										Computed:            true,
 										Default:             stringdefault.StaticString("cdrom"),
+										Validators: []validator.String{
+											stringvalidator.OneOf("cdrom", "usb"),
+										},
 									},
 								},
 							},
@@ -598,9 +609,10 @@ func (r *clusterResource) Schema(
 				timeouts.Opts{Create: true, Update: true, Delete: true},
 			),
 			"wait": schema.SingleNestedAttribute{
-				MarkdownDescription: "What to wait for after an apply, within the operation's `timeouts` (create `2h`, update `60m`, delete `2h` by default).",
+				MarkdownDescription: "What to wait for after an apply, within the operation's `timeouts` (create `2h`, update `60m`, delete `2h` by default). Unset, `{ conditions = [\"Available\"] }`.",
 				Optional:            true,
 				Computed:            true,
+				Default:             objectdefault.StaticValue(defaultWaitValue()),
 				Attributes: map[string]schema.Attribute{
 					"conditions": schema.ListAttribute{
 						MarkdownDescription: "Cluster conditions that must be True (`Available` is `Ready` on the legacy contract; `ControlPlaneInitialized`, `InfrastructureReady`, ...). Default `[\"Available\"]`; an empty list waits for nothing. A self-managed create always waits for the control plane before the pivot.",
@@ -794,6 +806,81 @@ func providerMapRequiresReplace() planmodifier.Map {
 		"Adding or removing a provider of a self-managed cluster requires replacing it.",
 		"Adding or removing a provider of a self-managed cluster requires replacing it.",
 	)
+}
+
+// bootstrapRequiresReplace replaces the cluster when the bootstrap cluster's
+// identity (`type`, `machine`) changes while a bootstrap is still in use:
+// the resume finds it by the recorded type and name, and a kind cluster
+// cannot become a live node halfway. Every other change is in place: a
+// create that stopped at a phase resumes with the new values (run builds
+// its options from the plan), and once the bootstrap is gone nothing reads
+// them (the reverse pivot always runs kind).
+func bootstrapRequiresReplace() planmodifier.Object {
+	return objectplanmodifier.RequiresReplaceIf(
+		func(ctx context.Context, req planmodifier.ObjectRequest, resp *objectplanmodifier.RequiresReplaceIfFuncResponse) {
+			if sameBootstrapIdentity(req.StateValue, req.PlanValue) {
+				return
+			}
+			var status types.Object
+			resp.Diagnostics.Append(req.State.GetAttribute(ctx, path.Root("status"), &status)...)
+			cp, d := loadCheckpoint(ctx, req.Private)
+			resp.Diagnostics.Append(d...)
+			if resp.Diagnostics.HasError() {
+				return
+			}
+			resp.RequiresReplace = bootstrapInUse(ctx, status, cp)
+		},
+		"Changing the type or machine of a bootstrap cluster still in use requires replacing the cluster.",
+		"Changing the type or machine of a bootstrap cluster still in use requires replacing the cluster.",
+	)
+}
+
+// bootstrapIdentity is a bootstrap block's type and machine; a null block
+// is the default kind bootstrap. Not known while either is unknown.
+func bootstrapIdentity(obj types.Object) (typ, machine string, known bool) {
+	if obj.IsNull() {
+		return bootstrapTypeKind, "", true
+	}
+	if obj.IsUnknown() {
+		return "", "", false
+	}
+	attrs := obj.Attributes()
+	t, _ := attrs["type"].(types.String)
+	m, _ := attrs["machine"].(types.String)
+	if t.IsUnknown() || m.IsUnknown() {
+		return "", "", false
+	}
+	typ = t.ValueString()
+	if typ == "" {
+		typ = bootstrapTypeKind
+	}
+	return typ, m.ValueString(), true
+}
+
+// sameBootstrapIdentity reports whether two bootstrap blocks name the same
+// bootstrap cluster: the same type and machine, both known.
+func sameBootstrapIdentity(a, b types.Object) bool {
+	at, am, aok := bootstrapIdentity(a)
+	bt, bm, bok := bootstrapIdentity(b)
+	return aok && bok && at == bt && am == bm
+}
+
+// bootstrapInUse reports whether the state still has a bootstrap cluster:
+// status names one, or the create stopped at a phase before the checkpoint
+// recorded the bootstrap deleted.
+func bootstrapInUse(ctx context.Context, status types.Object, cp *capi.Checkpoint) bool {
+	if status.IsNull() || status.IsUnknown() {
+		return false
+	}
+	var st statusModel
+	if d := status.As(ctx, &st, basetypes.ObjectAsOptions{}); d.HasError() {
+		return false
+	}
+	if !st.BootstrapCluster.IsNull() && !st.BootstrapCluster.IsUnknown() &&
+		st.BootstrapCluster.ValueString() != "" {
+		return true
+	}
+	return stoppedAtPhase(&st) && !cp.Done(capi.StepBootstrapDeleted)
 }
 
 // sameKeys reports whether two maps have the same keys.
@@ -1336,17 +1423,20 @@ func (r *clusterResource) ModifyPlan(
 		if cp.Done(capi.StepMoved) && !pivotComplete(status) {
 			where = "Management already moved to the cluster; this apply continues there."
 		}
-		resp.Diagnostics.AddWarning(
-			"Resuming cluster creation",
-			fmt.Sprintf(
-				"The last create of cluster %s stopped at phase %s: %s.%s %s",
-				name,
-				status.Phase.ValueString(),
-				status.Error.ValueString(),
-				resumeSummary(cp, time.Now()),
-				where,
-			),
-		)
+		// A replacement starts over instead of resuming.
+		if len(replacing) == 0 {
+			resp.Diagnostics.AddWarning(
+				"Resuming cluster creation",
+				fmt.Sprintf(
+					"The last create of cluster %s stopped at phase %s: %s.%s %s",
+					name,
+					status.Phase.ValueString(),
+					status.Error.ValueString(),
+					resumeSummary(cp, time.Now()),
+					where,
+				),
+			)
+		}
 		resp.Diagnostics.Append(
 			resp.Plan.SetAttribute(
 				ctx,
@@ -2425,6 +2515,18 @@ func (r *clusterResource) ensureManagementComputed(
 	data.Management = val
 }
 
+// defaultWaitValue is `wait` when unset: the default conditions.
+func defaultWaitValue() types.Object {
+	return types.ObjectValueMust(waitAttrTypes(), map[string]attr.Value{
+		"conditions": types.ListValueMust(
+			types.StringType,
+			[]attr.Value{types.StringValue(defaultWaitCondition)},
+		),
+	})
+}
+
+// ensureWaitComputed fills `wait` on a model the schema default did not
+// reach (one built by hand, or planned unknown by an older provider).
 func (r *clusterResource) ensureWaitComputed(ctx context.Context, data *clusterResourceModel) {
 	wait, _ := extractWait(ctx, data)
 	if wait == nil {

@@ -7,9 +7,11 @@ import (
 	"context"
 	"fmt"
 
+	"github.com/hashicorp/terraform-plugin-framework-validators/stringvalidator"
 	"github.com/hashicorp/terraform-plugin-framework/attr"
 	"github.com/hashicorp/terraform-plugin-framework/datasource"
 	"github.com/hashicorp/terraform-plugin-framework/datasource/schema"
+	"github.com/hashicorp/terraform-plugin-framework/schema/validator"
 	"github.com/hashicorp/terraform-plugin-framework/types"
 	"github.com/hashicorp/terraform-plugin-framework/types/basetypes"
 	"github.com/tinkerbell-community/terraform-provider-capi/internal/capi"
@@ -77,6 +79,9 @@ func (d *providerComponentsDataSource) Schema(
 			"type": schema.StringAttribute{
 				MarkdownDescription: "Provider type: `core`, `infrastructure`, `bootstrap`, `control_plane`, `ipam` or `addon`.",
 				Required:            true,
+				Validators: []validator.String{
+					stringvalidator.OneOf(providerTypeNames...),
+				},
 			},
 			"name": schema.StringAttribute{
 				MarkdownDescription: "Provider name as clusterctl knows it (`tinkerbell`, `talos`, `kubeadm`, ...).",
@@ -224,6 +229,18 @@ func (d *providerComponentsDataSource) Read(
 
 // providerTypeFromSchema maps the schema spelling of a provider type to the
 // backend type.
+// providerTypeNames are the values `type` accepts (`control-plane` is an
+// alias of `control_plane`).
+var providerTypeNames = []string{
+	"core",
+	"infrastructure",
+	"bootstrap",
+	"control_plane",
+	"control-plane",
+	"ipam",
+	"addon",
+}
+
 func providerTypeFromSchema(s string) (capi.ProviderType, bool) {
 	switch s {
 	case "core":
