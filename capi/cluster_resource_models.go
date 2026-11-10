@@ -1339,7 +1339,10 @@ func stringOrNull(s string) types.String {
 }
 
 // setStatusWithFallback writes status from a result, keeping the previous
-// value of anything the result does not carry.
+// value of anything the result does not carry. The bootstrap cluster is
+// kept only while the pivot is unfinished (a Read through the bootstrap
+// learns nothing about it, and destroy needs its name); a finished create
+// clears it.
 func setStatusWithFallback(
 	ctx context.Context,
 	data *clusterResourceModel,
@@ -1348,9 +1351,12 @@ func setStatusWithFallback(
 	phase capi.Phase,
 ) diag.Diagnostics {
 	var diags diag.Diagnostics
-	bootstrapName := ""
-	if result.BootstrapCluster != nil {
-		bootstrapName = result.BootstrapCluster.Name
+	bootstrap := types.StringNull()
+	switch {
+	case result.BootstrapCluster != nil && result.BootstrapCluster.Name != "":
+		bootstrap = types.StringValue(result.BootstrapCluster.Name)
+	case prevStatus != nil && !pivotComplete(prevStatus):
+		bootstrap = prevStatus.BootstrapCluster
 	}
 	keep := func(got string, prev types.String) string {
 		if got == "" && prevStatus != nil && !prev.IsNull() {
@@ -1392,7 +1398,7 @@ func setStatusWithFallback(
 		Endpoint:         stringOrNull(keep(result.Endpoint, prevEndpoint)),
 		CACertificate:    stringOrNull(keep(result.CACertificate, prevCA)),
 		Description:      stringOrNull(keep(result.ClusterDescription, prevDesc)),
-		BootstrapCluster: stringOrNull(bootstrapName),
+		BootstrapCluster: bootstrap,
 		Conditions:       conditions,
 	}
 	val, d := types.ObjectValueFrom(ctx, statusAttrTypes(), status)

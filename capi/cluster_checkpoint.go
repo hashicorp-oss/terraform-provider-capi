@@ -200,6 +200,38 @@ func onItself(status *statusModel, cp *capi.Checkpoint) bool {
 	return cp.Done(capi.StepMoved) || pivotComplete(status)
 }
 
+// bootstrapNameFrom is the bootstrap cluster an unfinished self-managed
+// create left in place: status.bootstrap_cluster, or the name the create
+// checkpoint recorded when the status lost it, "" when neither knows.
+func bootstrapNameFrom(status *statusModel, cp *capi.Checkpoint) string {
+	if status != nil && !status.BootstrapCluster.IsNull() &&
+		!status.BootstrapCluster.IsUnknown() && status.BootstrapCluster.ValueString() != "" {
+		return status.BootstrapCluster.ValueString()
+	}
+	if cp != nil && cp.Bootstrap != nil {
+		return cp.Bootstrap.Name
+	}
+	return ""
+}
+
+// bootstrapStarted reports an unfinished create that got past standing up
+// its bootstrap cluster: the phase is recorded and is not the first one, or
+// the checkpoint records a bootstrap. A destroy then has something to tear
+// down, even when its name is lost.
+func bootstrapStarted(status *statusModel, cp *capi.Checkpoint) bool {
+	if cp != nil && cp.Bootstrap != nil {
+		return true
+	}
+	if status == nil || status.Phase.IsNull() || status.Phase.IsUnknown() {
+		return false
+	}
+	switch capi.Phase(status.Phase.ValueString()) {
+	case "", capi.PhaseBootstrapping:
+		return false
+	}
+	return true
+}
+
 // resumeSummary describes the earlier runs for the resume warning.
 func resumeSummary(cp *capi.Checkpoint, now time.Time) string {
 	if cp == nil || cp.Attempts == 0 {

@@ -15,6 +15,10 @@ var (
 	// ErrBootstrapClusterDelete is returned when bootstrap cluster deletion fails.
 	ErrBootstrapClusterDelete = errors.New("failed to delete bootstrap cluster")
 
+	// ErrBootstrapClusterNotFound is returned when a bootstrap cluster a
+	// resource recorded no longer exists.
+	ErrBootstrapClusterNotFound = errors.New("bootstrap cluster not found")
+
 	// ErrCAPIInit is returned when CAPI initialization fails.
 	ErrCAPIInit = errors.New("failed to initialize CAPI components")
 

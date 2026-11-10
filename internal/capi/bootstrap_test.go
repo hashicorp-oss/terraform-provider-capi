@@ -5,6 +5,8 @@ package capi
 
 import (
 	"context"
+	"os"
+	"path/filepath"
 	"testing"
 )
 
@@ -80,4 +82,23 @@ func TestKindBootstrapper_Exists_ClusterNotFound(t *testing.T) {
 	if exists {
 		t.Error("expected cluster to not exist")
 	}
+}
+
+// A kind cluster's kubeconfig is exported under the user's cache directory,
+// not the temp directory a reboot clears.
+func TestKindKubeconfigPath(t *testing.T) {
+	cache := t.TempDir()
+	t.Setenv("XDG_CACHE_HOME", cache)
+	got, err := kindKubeconfigPath("prod-bootstrap")
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := filepath.Join(cache, "terraform-provider-capi", "kind", "prod-bootstrap-kubeconfig")
+	if got != want {
+		t.Errorf("path = %s, want %s", got, want)
+	}
+	if st, err := os.Stat(filepath.Dir(got)); err != nil || !st.IsDir() {
+		t.Errorf("the directory is created: %v", err)
+	}
+	var _ KubeconfigExporter = NewKindBootstrapper()
 }

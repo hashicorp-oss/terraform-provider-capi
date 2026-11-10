@@ -1891,11 +1891,14 @@ func (r *clusterResource) Read(
 
 	cp, d := loadCheckpoint(ctx, req.Private)
 	resp.Diagnostics.Append(d...)
+	dcp, d := loadDeleteCheckpoint(ctx, req.Private)
+	resp.Diagnostics.Append(d...)
 	if resp.Diagnostics.HasError() {
 		return
 	}
-	if mgmt, _ := extractManagement(ctx, &data); (mgmt == nil || !mgmt.SelfManaged.ValueBool()) &&
-		!hasManagementConnection(ctx, &data) {
+	mgmt, _ := extractManagement(ctx, &data)
+	selfManaged := mgmt != nil && mgmt.SelfManaged.ValueBool()
+	if !selfManaged && !hasManagementConnection(ctx, &data) {
 		// State upgraded from schema 5 named its management cluster in the
 		// provider block: nothing to read through until an apply records
 		// the configured connection.
@@ -1910,21 +1913,35 @@ func (r *clusterResource) Read(
 		resp.Diagnostics.Append(resp.State.Set(ctx, &data)...)
 		return
 	}
+	subject := capi.ObjectKey(data.Namespace.ValueString(), data.Name.ValueString())
+	prevStatus := extractStatus(ctx, &data)
+	// A self-managed create that has not finished is driven by the plan
+	// (ModifyPlan plans the resume): its objects are on a bootstrap cluster
+	// that may be gone, on another machine or a live node, and a failure to
+	// read them must not stop that plan. Everywhere else a management
+	// cluster that cannot be reached or read is an error, as it is for every
+	// dependent resource, never a silent "No changes".
+	unfinishedCreate := selfManaged && !pivotComplete(prevStatus)
+	keepState := func(warn bool, summary, detail string) {
+		if warn {
+			resp.Diagnostics.AddWarning(summary, detail)
+		} else {
+			resp.Diagnostics.AddError(summary, detail)
+		}
+		resp.Diagnostics.Append(resp.State.Set(ctx, &data)...)
+		resp.Diagnostics.Append(
+			setIdentity(ctx, resp.Identity, namespacedIdentity(data.Namespace, data.Name))...)
+	}
 	kubeconfig, cleanup, err := r.managementKubeconfig(ctx, &data, cp)
 	if cleanup != nil {
 		defer cleanup()
 	}
 	if err != nil {
-		// An unreachable management cluster is not a deleted cluster: keep
-		// the state as it is.
-		tflog.Warn(
-			ctx,
-			"Unable to reach the management cluster",
-			map[string]any{"error": err.Error()},
+		keepState(
+			unfinishedCreate,
+			"Management cluster connection",
+			fmt.Sprintf("Cluster %s was not refreshed: %s.", subject, err),
 		)
-		resp.Diagnostics.Append(resp.State.Set(ctx, &data)...)
-		resp.Diagnostics.Append(
-			setIdentity(ctx, resp.Identity, namespacedIdentity(data.Namespace, data.Name))...)
 		return
 	}
 
@@ -1935,6 +1952,23 @@ func (r *clusterResource) Read(
 		data.Namespace.ValueString(),
 	)
 	if errors.Is(err, capi.ErrClusterNotFound) {
+		if dcp.MovedTo != nil {
+			// An interrupted destroy moved the objects to a bootstrap
+			// cluster: the Cluster is gone from here but not deleted, and the
+			// next destroy continues there (Delete's resume). Dropping the
+			// resource would orphan that cluster and the machines it holds.
+			keepState(
+				true,
+				"Cluster moved by an interrupted destroy",
+				fmt.Sprintf(
+					"Cluster %s was moved to bootstrap cluster %s on %s by a destroy that did not finish; run terraform destroy again to finish it.",
+					subject,
+					dcp.MovedTo.Name,
+					dcp.MovedTo.Host,
+				),
+			)
+			return
+		}
 		// The Cluster object is gone from a reachable management cluster:
 		// deleted out of band. Drop it from state so the next apply recreates it.
 		tflog.Warn(
@@ -1946,16 +1980,16 @@ func (r *clusterResource) Read(
 		return
 	}
 	if err != nil {
-		tflog.Warn(ctx, "Unable to read cluster info", map[string]any{"error": err.Error()})
-		resp.Diagnostics.Append(resp.State.Set(ctx, &data)...)
-		resp.Diagnostics.Append(
-			setIdentity(ctx, resp.Identity, namespacedIdentity(data.Namespace, data.Name))...)
+		keepState(
+			unfinishedCreate,
+			"Reading cluster",
+			fmt.Sprintf("Cluster %s was not refreshed: %s.", subject, err),
+		)
 		return
 	}
 
 	resp.Diagnostics.Append(recordManagesItself(ctx, resp.Private, &data, kubeconfig)...)
 
-	prevStatus := extractStatus(ctx, &data)
 	phase := capi.PhaseReady
 	if prevStatus != nil && !prevStatus.Phase.IsNull() && prevStatus.Phase.ValueString() != "" {
 		phase = capi.Phase(prevStatus.Phase.ValueString())
@@ -2011,10 +2045,7 @@ func (r *clusterResource) Delete(
 	mgmt, _ := extractManagement(ctx, &data)
 	selfManaged := mgmt != nil && mgmt.SelfManaged.ValueBool()
 	status := extractStatus(ctx, &data)
-	bootstrapName := ""
-	if status != nil && !status.BootstrapCluster.IsNull() {
-		bootstrapName = status.BootstrapCluster.ValueString()
-	}
+	bootstrapName := bootstrapNameFrom(status, cp)
 
 	deleteSecrets, d := providerSecretsFromDynamic(ctx, data.ProviderSecrets)
 	resp.Diagnostics.Append(d...)
@@ -2050,6 +2081,20 @@ func (r *clusterResource) Delete(
 	// off, which takes its objects with it.
 	if selfManaged && !onItself(status, cp) {
 		if bootstrapName == "" {
+			if bootstrapStarted(status, cp) {
+				// Something was stood up, and neither status nor the
+				// checkpoint says where: forgetting the resource would
+				// leave it running.
+				resp.Diagnostics.AddError(
+					"Bootstrap cluster unknown",
+					fmt.Sprintf(
+						"The unfinished create of cluster %s (phase %s) left a bootstrap cluster whose name is not recorded; delete it by hand and remove the resource from state, or resume the create with terraform apply first.",
+						data.Name.ValueString(),
+						status.Phase.ValueString(),
+					),
+				)
+			}
+			// Nothing was started: nothing to tear down.
 			return
 		}
 		if err := foreignKind(
@@ -2081,7 +2126,20 @@ func (r *clusterResource) Delete(
 			}
 			return
 		}
-		deleteOpts.ManagementKubeconfig = kindKubeconfigPath(bootstrapName)
+		kubeconfig, err := r.manager.BootstrapKubeconfig(ctx, bootstrapName)
+		if err != nil {
+			resp.Diagnostics.AddError(
+				"Cluster Deletion Error",
+				fmt.Sprintf(
+					"Cannot reach the bootstrap cluster %s of the unfinished create of %s: %s",
+					bootstrapName,
+					data.Name.ValueString(),
+					err,
+				),
+			)
+			return
+		}
+		deleteOpts.ManagementKubeconfig = kubeconfig
 		deleteOpts.DeleteBootstrap = true
 		deleteOpts.BootstrapName = bootstrapName
 		if err := r.manager.DeleteCluster(ctx, deleteOpts); err != nil {
@@ -2230,7 +2288,8 @@ func (r *clusterResource) managementKubeconfig(
 	}
 	status := extractStatus(ctx, data)
 	if !onItself(status, cp) {
-		if status.BootstrapCluster.IsNull() || liveNode(bootstrapType(ctx, data)) {
+		bootstrapName := bootstrapNameFrom(status, cp)
+		if bootstrapName == "" || liveNode(bootstrapType(ctx, data)) {
 			return "", nil, fmt.Errorf(
 				"cluster %s has not pivoted yet (phase %s); its objects are on the bootstrap cluster",
 				data.Name.ValueString(),
@@ -2243,7 +2302,13 @@ func (r *clusterResource) managementKubeconfig(
 		); err != nil {
 			return "", nil, err
 		}
-		return kindKubeconfigPath(status.BootstrapCluster.ValueString()), nil, nil
+		// Exported by the bootstrapper now: the file a create wrote may be
+		// gone with the temp directory while the kind cluster is not.
+		kubeconfig, err := r.manager.BootstrapKubeconfig(ctx, bootstrapName)
+		if err != nil {
+			return "", nil, err
+		}
+		return kubeconfig, nil, nil
 	}
 	return r.selfKubeconfig(ctx, data, cp)
 }
@@ -2323,11 +2388,6 @@ func (r *clusterResource) derivedKubeconfig(
 		return "", nil, err
 	}
 	return p, func() { _ = os.RemoveAll(dir) }, nil
-}
-
-// kindKubeconfigPath is where the kind bootstrapper keeps a cluster's kubeconfig.
-func kindKubeconfigPath(name string) string {
-	return filepath.Join(os.TempDir(), fmt.Sprintf("kind-%s-kubeconfig", name))
 }
 
 // bootstrapOnFailure is management.bootstrap.on_failure, resume by default.

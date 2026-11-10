@@ -482,6 +482,25 @@ func TestSetStatusWithFallback(t *testing.T) {
 	if !st.BootstrapCluster.IsNull() {
 		t.Error("bootstrap_cluster must clear once the bootstrap is gone")
 	}
+	// A Read of an unfinished create goes through the bootstrap and learns
+	// nothing about it: the prior name is kept, destroy needs it.
+	unfinished := *prev
+	unfinished.Phase = types.StringValue(string(capi.PhaseControlPlaneInitialized))
+	unfinished.BootstrapCluster = types.StringValue("test-bootstrap")
+	_ = setStatusWithFallback(
+		ctx,
+		data,
+		result,
+		&unfinished,
+		capi.PhaseControlPlaneInitialized,
+	)
+	st = extractStatus(ctx, data)
+	if st.BootstrapCluster.ValueString() != "test-bootstrap" {
+		t.Errorf(
+			"bootstrap_cluster = %v, want the prior name while the pivot is unfinished",
+			st.BootstrapCluster,
+		)
+	}
 }
 
 func TestSetPartialStatus(t *testing.T) {

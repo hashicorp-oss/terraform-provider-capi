@@ -25,6 +25,14 @@ type Bootstrapper interface {
 	Exists(ctx context.Context, name string) (bool, error)
 }
 
+// KubeconfigExporter is a Bootstrapper whose clusters are reachable from
+// this machine without a create: it writes a bootstrap cluster's kubeconfig
+// on request (kind). A cluster that no longer exists returns an error
+// wrapping ErrBootstrapClusterNotFound.
+type KubeconfigExporter interface {
+	Kubeconfig(ctx context.Context, name string) (string, error)
+}
+
 // AddonInstaller installs and removes an AddonSet on a cluster through the
 // provider's own Helm and apply clients (no CAPI addon provider involved).
 type AddonInstaller interface {

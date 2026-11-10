@@ -1096,6 +1096,19 @@ func (m *Manager) DeleteBootstrapCluster(
 	return m.bootstrapper.Delete(ctx, &Cluster{Name: name, ProviderSecrets: providerSecrets})
 }
 
+// BootstrapKubeconfig is the path of a kubeconfig for the named bootstrap
+// cluster, exported by the bootstrapper now (so a cleared temp directory
+// does not matter); an error wrapping ErrBootstrapClusterNotFound when the
+// cluster is gone, and an error for a bootstrapper whose clusters are not
+// reachable on request (a live node).
+func (m *Manager) BootstrapKubeconfig(ctx context.Context, name string) (string, error) {
+	exporter, ok := m.bootstrapper.(KubeconfigExporter)
+	if !ok {
+		return "", fmt.Errorf("bootstrap cluster %s is not reachable from here on request", name)
+	}
+	return exporter.Kubeconfig(ctx, name)
+}
+
 // GetClusterInfo retrieves current information about a cluster. A cluster
 // whose Cluster object is gone returns an error wrapping ErrClusterNotFound;
 // an unreachable management cluster returns its error unchanged, so the

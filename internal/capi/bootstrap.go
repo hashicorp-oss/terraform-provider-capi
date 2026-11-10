@@ -121,11 +121,57 @@ func (b *KindBootstrapper) Exists(ctx context.Context, name string) (bool, error
 	return false, nil
 }
 
-// clusterFromName creates a Cluster from a kind cluster name.
+// Kubeconfig exports the kubeconfig of an existing kind cluster and returns
+// its path, for a resource that reaches a bootstrap cluster it recorded
+// (a Read or destroy of an unfinished create). The file is written on
+// every call: the kind cluster outlives a cleared temp directory, the
+// export must not. A cluster kind does not list returns an error wrapping
+// ErrBootstrapClusterNotFound.
+func (b *KindBootstrapper) Kubeconfig(ctx context.Context, name string) (string, error) {
+	exists, err := b.Exists(ctx, name)
+	if err != nil {
+		return "", &BootstrapError{ClusterName: name, Operation: "check-exists", Err: err}
+	}
+	if !exists {
+		return "", &BootstrapError{
+			ClusterName: name,
+			Operation:   "get-kubeconfig",
+			Err:         ErrBootstrapClusterNotFound,
+		}
+	}
+	cluster, err := b.clusterFromName(name)
+	if err != nil {
+		return "", err
+	}
+	return cluster.KubeconfigPath, nil
+}
+
+// kindKubeconfigPath is where a kind cluster's kubeconfig is exported:
+// <user cache dir>/terraform-provider-capi/kind/<name>-kubeconfig (the
+// directory the ISO cache uses), or the temp directory when the user has no
+// cache directory. The temp directory is cleared on a reboot and by
+// systemd-tmpfiles' age rule, while Docker restarts the kind cluster itself.
+func kindKubeconfigPath(name string) (string, error) {
+	if cache, err := os.UserCacheDir(); err == nil {
+		dir := filepath.Join(cache, "terraform-provider-capi", "kind")
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			return "", err
+		}
+		return filepath.Join(dir, name+"-kubeconfig"), nil
+	}
+	// No cache directory for this user: the temp directory is the fallback.
+	return filepath.Join(os.TempDir(), fmt.Sprintf("kind-%s-kubeconfig", name)), nil
+}
+
+// clusterFromName creates a Cluster from a kind cluster name, exporting its
+// kubeconfig.
 func (b *KindBootstrapper) clusterFromName(name string) (*Cluster, error) {
 	provider := kindcluster.NewProvider()
 
-	kubeconfigPath := filepath.Join(os.TempDir(), fmt.Sprintf("kind-%s-kubeconfig", name))
+	kubeconfigPath, err := kindKubeconfigPath(name)
+	if err != nil {
+		return nil, &BootstrapError{ClusterName: name, Operation: "write-kubeconfig", Err: err}
+	}
 
 	// Get kubeconfig content using the kind Go library
 	kubeconfig, err := provider.KubeConfig(name, false)

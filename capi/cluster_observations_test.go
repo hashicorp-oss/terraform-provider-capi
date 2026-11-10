@@ -12,6 +12,7 @@ import (
 	"github.com/hashicorp/terraform-plugin-framework/path"
 	"github.com/hashicorp/terraform-plugin-framework/provider"
 	"github.com/hashicorp/terraform-plugin-framework/providerserver"
+	"github.com/hashicorp/terraform-plugin-framework/resource/schema"
 	"github.com/hashicorp/terraform-plugin-framework/tfsdk"
 	"github.com/hashicorp/terraform-plugin-framework/types"
 	"github.com/hashicorp/terraform-plugin-go/tfprotov6"
@@ -22,24 +23,36 @@ import (
 
 // clusterStub serves a capi.Manager for an external cluster without a
 // management cluster: applies succeed, the readiness wait returns waitErr,
-// and the cluster describes itself as fresh.
+// a read returns getErr, deletions are recorded in deleted (the Cluster's
+// key and the kubeconfig they went through), and the cluster describes
+// itself as fresh.
 type clusterStub struct {
 	waitErr error
+	getErr  error
+	deleted *[]string
 }
 
 func (clusterStub) Apply(context.Context, *capi.Cluster, []byte) error { return nil }
 
-func (clusterStub) Delete(context.Context, *capi.Cluster, string, string) error { return nil }
+func (s clusterStub) Delete(_ context.Context, c *capi.Cluster, name, namespace string) error {
+	if s.deleted != nil {
+		*s.deleted = append(*s.deleted, capi.ObjectKey(namespace, name)+" via "+c.KubeconfigPath)
+	}
+	return nil
+}
 
 func (clusterStub) Pause(context.Context, *capi.Cluster, string, string) error { return nil }
 
 func (clusterStub) Unpause(context.Context, *capi.Cluster, string, string) error { return nil }
 
-func (clusterStub) Get(
+func (s clusterStub) Get(
 	_ context.Context,
 	_ *capi.Cluster,
 	name, namespace string,
 ) (*unstructured.Unstructured, error) {
+	if s.getErr != nil {
+		return nil, s.getErr
+	}
 	return &unstructured.Unstructured{Object: map[string]any{
 		"metadata": map[string]any{"name": name, "namespace": namespace},
 		"status": map[string]any{"conditions": []any{
@@ -125,26 +138,33 @@ func (u clusterUpdate) hasError() bool {
 	return false
 }
 
-// updateCluster runs capi_cluster's Update through the provider server (so
-// private state is real), from a stored, ready external cluster to a
-// Kubernetes version change, on a stubbed manager.
-func updateCluster(t *testing.T, stub clusterStub) (clusterResourceModel, clusterUpdate) {
+// stubClusterManager makes every capi_cluster the provider server configures
+// run on a manager built from the stub (and extra options, a bootstrapper
+// say) for the rest of the test.
+func stubClusterManager(t *testing.T, stub clusterStub, extra ...capi.ManagerOption) {
 	t.Helper()
-	ctx := context.Background()
 	gen := capi.NewManifestGenerator(
 		fixtureKinds{fixtureCatalog(t, "core.yaml", "docker-kubeadm.yaml")},
 	)
 	prev := newClusterManager
 	newClusterManager = func() *capi.Manager {
-		return capi.NewManager(
+		opts := []capi.ManagerOption{
 			capi.WithManifestGenerator(gen),
 			capi.WithApplier(stub),
 			capi.WithWaiter(stub),
 			capi.WithInfoRetriever(stub),
 			capi.WithDescriber(stub),
-		)
+		}
+		return capi.NewManager(append(opts, extra...)...)
 	}
 	t.Cleanup(func() { newClusterManager = prev })
+}
+
+// storedExternalCluster is the state of a ready docker/kubeadm cluster on
+// an external management cluster (management.kubeconfig).
+func storedExternalCluster(t *testing.T) clusterResourceModel {
+	t.Helper()
+	ctx := context.Background()
 	r := &clusterResource{}
 	sets := []setting{
 		{path.Root("name"), "dev"},
@@ -187,11 +207,20 @@ func updateCluster(t *testing.T, stub clusterStub) (clusterResourceModel, cluste
 		t.Fatal(d)
 	}
 	state.LastOperation = recordedOperation(t)
+	return state
+}
 
-	plan := state
-	plan.KubernetesVersion = types.StringValue("v1.32.0")
-	plan.LastOperation = types.ObjectUnknown(lastOperationAttrTypes())
+// clusterServer is a configured provider server with capi_cluster's schema,
+// and dv encodes a model for it (nil for a null value).
+type clusterServer struct {
+	tfprotov6.ProviderServer
+	schema schema.Schema
+	typ    tftypes.Type
+}
 
+func newClusterServer(t *testing.T) clusterServer {
+	t.Helper()
+	ctx := context.Background()
 	server, err := providerserver.NewProtocol6WithError(New("test")())()
 	if err != nil {
 		t.Fatal(err)
@@ -209,31 +238,61 @@ func updateCluster(t *testing.T, stub clusterStub) (clusterResourceModel, cluste
 	); err != nil {
 		t.Fatal(err)
 	}
-	typ := s.Type().TerraformType(ctx)
-	dv := func(m *clusterResourceModel) *tfprotov6.DynamicValue {
-		d, err := tfprotov6.NewDynamicValue(typ, modelRaw(t, s, m))
-		if err != nil {
-			t.Fatal(err)
-		}
-		return &d
+	s := currentSchema(t, ctx)
+	return clusterServer{ProviderServer: server, schema: s, typ: s.Type().TerraformType(ctx)}
+}
+
+func (c clusterServer) dv(t *testing.T, m *clusterResourceModel) *tfprotov6.DynamicValue {
+	t.Helper()
+	raw := tftypes.NewValue(c.typ, nil)
+	if m != nil {
+		raw = modelRaw(t, c.schema, m)
 	}
+	d, err := tfprotov6.NewDynamicValue(c.typ, raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return &d
+}
+
+// state decodes a returned state; a null one is reported as such.
+func (c clusterServer) state(t *testing.T, v *tfprotov6.DynamicValue) (tfsdk.State, bool) {
+	t.Helper()
+	if v == nil {
+		return tfsdk.State{}, false
+	}
+	raw, err := v.Unmarshal(c.typ)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return tfsdk.State{Schema: c.schema, Raw: raw}, !raw.IsNull()
+}
+
+// updateCluster runs capi_cluster's Update through the provider server (so
+// private state is real), from a stored, ready external cluster to a
+// Kubernetes version change, on a stubbed manager.
+func updateCluster(t *testing.T, stub clusterStub) (clusterResourceModel, clusterUpdate) {
+	t.Helper()
+	ctx := context.Background()
+	stubClusterManager(t, stub)
+	state := storedExternalCluster(t)
+
+	plan := state
+	plan.KubernetesVersion = types.StringValue("v1.32.0")
+	plan.LastOperation = types.ObjectUnknown(lastOperationAttrTypes())
+
+	server := newClusterServer(t)
 	resp, err := server.ApplyResourceChange(ctx, &tfprotov6.ApplyResourceChangeRequest{
 		TypeName:     "capi_cluster",
-		PriorState:   dv(&state),
-		PlannedState: dv(&plan),
-		Config:       dv(&plan),
+		PriorState:   server.dv(t, &state),
+		PlannedState: server.dv(t, &plan),
+		Config:       server.dv(t, &plan),
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	newState, err := resp.NewState.Unmarshal(typ)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return state, clusterUpdate{
-		State:       tfsdk.State{Schema: s, Raw: newState},
-		Diagnostics: resp.Diagnostics,
-	}
+	st, _ := server.state(t, resp.NewState)
+	return state, clusterUpdate{State: st, Diagnostics: resp.Diagnostics}
 }
 
 // The planned (prior) status comes back exactly, the stale description
