@@ -2,12 +2,12 @@
 page_title: Cluster (Resource)
 subcategory: ""
 description: |-
-  A Cluster API cluster, the way aws_eks_cluster is an EKS cluster: identity, version, network, the control plane, and, for a cluster that manages itself, the create-only bootstrap that stands it up. On the management cluster management names (kubeconfig, kubernetes, or another capi_cluster's ref), create applies the Cluster, the <Infra>Cluster and the <CP>ControlPlane (or a Cluster with a topology on class) and waits. With management.self_managed, create runs the pivot: a bootstrap cluster (kind on the runner, or a disposable Kairos live node), management.providers, the seed inventory and manifests.management, the first control plane, the Tinkerbell handover, clusterctl move, and the bootstrap's teardown; progress is recorded in status.phase (and, in finer detail, in private state) and a failed run resumes from it, skipping what must not run twice. Node groups are capi_machine_deployment, addons capi_helm_chart_proxy and capi_cluster_resource_set, machines capi_hardware. Every other resource builds from the cluster through its ref. Import with [namespace/]name[@<context>] (kubeconfig from KUBE_CONFIG_PATH, else ~/.kube/config).
+  A Cluster API cluster, the way aws_eks_cluster is an EKS cluster: identity, version, network, the control plane, and, for a cluster that manages itself, the create-only bootstrap that stands it up. On the management cluster management names (kubeconfig, kubernetes, or another capi_cluster's ref), create applies the Cluster, the <Infra>Cluster and the <CP>ControlPlane (or a Cluster with a topology on class) and waits. With management.self_managed, create runs the pivot: a bootstrap cluster (kind on the runner, or a disposable Fedora CoreOS or Kairos live node), management.providers, the seed inventory and manifests.management, the first control plane, the Tinkerbell handover, clusterctl move, and the bootstrap's teardown; progress is recorded in status.phase (and, in finer detail, in private state) and a failed run resumes from it, skipping what must not run twice. Node groups are capi_machine_deployment, addons capi_helm_chart_proxy and capi_cluster_resource_set, machines capi_hardware. Every other resource builds from the cluster through its ref. Import with [namespace/]name[@<context>] (kubeconfig from KUBE_CONFIG_PATH, else ~/.kube/config).
 ---
 
 # Cluster (Resource)
 
-A Cluster API cluster, the way `aws_eks_cluster` is an EKS cluster: identity, version, network, the control plane, and, for a cluster that manages itself, the create-only bootstrap that stands it up. On the management cluster `management` names (`kubeconfig`, `kubernetes`, or another `capi_cluster`'s `ref`), create applies the `Cluster`, the `<Infra>Cluster` and the `<CP>ControlPlane` (or a `Cluster` with a topology on `class`) and waits. With `management.self_managed`, create runs the pivot: a bootstrap cluster (kind on the runner, or a disposable Kairos live node), `management.providers`, the seed `inventory` and `manifests.management`, the first control plane, the Tinkerbell handover, `clusterctl move`, and the bootstrap's teardown; progress is recorded in `status.phase` (and, in finer detail, in private state) and a failed run resumes from it, skipping what must not run twice. Node groups are `capi_machine_deployment`, addons `capi_helm_chart_proxy` and `capi_cluster_resource_set`, machines `capi_hardware`. Every other resource builds from the cluster through its `ref`. Import with `[namespace/]name[@<context>]` (kubeconfig from `KUBE_CONFIG_PATH`, else `~/.kube/config`).
+A Cluster API cluster, the way `aws_eks_cluster` is an EKS cluster: identity, version, network, the control plane, and, for a cluster that manages itself, the create-only bootstrap that stands it up. On the management cluster `management` names (`kubeconfig`, `kubernetes`, or another `capi_cluster`'s `ref`), create applies the `Cluster`, the `<Infra>Cluster` and the `<CP>ControlPlane` (or a `Cluster` with a topology on `class`) and waits. With `management.self_managed`, create runs the pivot: a bootstrap cluster (kind on the runner, or a disposable Fedora CoreOS or Kairos live node), `management.providers`, the seed `inventory` and `manifests.management`, the first control plane, the Tinkerbell handover, `clusterctl move`, and the bootstrap's teardown; progress is recorded in `status.phase` (and, in finer detail, in private state) and a failed run resumes from it, skipping what must not run twice. Node groups are `capi_machine_deployment`, addons `capi_helm_chart_proxy` and `capi_cluster_resource_set`, machines `capi_hardware`. Every other resource builds from the cluster through its `ref`. Import with `[namespace/]name[@<context>]` (kubeconfig from `KUBE_CONFIG_PATH`, else `~/.kube/config`).
 
 ## Example Usage
 
@@ -123,7 +123,7 @@ resource "capi_cluster" "edge" {
 ### Read-Only
 
 - `id` (String) Cluster identifier.
-- `provider_secrets` (Dynamic, Sensitive) The root credential of a self-managed cluster, captured after the pivot (the Talos machine-secrets bundle, or the kubeadm CA): what later runs derive their connection from, and what `ephemeral.capi_kubeconfig` takes as `secrets`. Computed and sensitive; never set by practitioners.
+- `provider_secrets` (Dynamic, Sensitive) The root credential of a self-managed cluster, captured after the pivot (the Talos machine-secrets bundle, or the kubeadm CA): what later runs derive their connection from, and what `ephemeral.capi_kubeconfig` takes as `secrets`. Until the pivot finishes, a `coreos` bootstrap keeps here the certificate authorities its node was started with (keys under `coreos/`), so a resumed apply reaches the same node; they are dropped once the node is gone. Computed and sensitive; never set by practitioners.
 - `ref` (Attributes) The cluster as other resources take it: `cluster = capi_cluster.<name>.ref`. Its `connection` reaches the cluster that manages this one: the configured management cluster, or, once a self-managed cluster has pivoted, the cluster itself through `endpoint` and its root `secrets`. Null while a self-managed create has not finished. (see [below for nested schema](#nestedatt--ref))
 - `status` (Attributes) Computed cluster status. (see [below for nested schema](#nestedatt--status))
 
@@ -260,7 +260,7 @@ Required:
 
 Optional:
 
-- `bootstrap` (Attributes) Transient bootstrap cluster configuration, used once at create. `type = "kind"` (default) creates a kind cluster on the machine running Terraform. `type = "kairos"` boots one `inventory.machine` entry from a user-built Kairos live ISO that runs k3s from RAM (see `kairos`); nothing is written to its disk, and after the self-managed pivot it is powered off and provisioned by CAPT as an ordinary cluster member. Beyond `status.bootstrap_cluster` while it is in use, only the progress record in private state remembers the bootstrap cluster (its type, name and, for kind, the machine it runs on). (see [below for nested schema](#nestedatt--management--bootstrap))
+- `bootstrap` (Attributes) Transient bootstrap cluster configuration, used once at create. `type = "kind"` (default) creates a kind cluster on the machine running Terraform. `type = "coreos"` boots one `inventory.machine` entry from the stock Fedora CoreOS live ISO, customized by the provider to run k3s from RAM (see `coreos`); `type = "kairos"` boots it from a user-built Kairos live ISO (see `kairos`). Nothing is written to a live node's disk, and after the self-managed pivot it is powered off and provisioned by CAPT as an ordinary cluster member. Beyond `status.bootstrap_cluster` while it is in use, only the progress record in private state remembers the bootstrap cluster (its type, name and, for kind, the machine it runs on), and for `coreos` `provider_secrets` the certificate authorities its node was started with. (see [below for nested schema](#nestedatt--management--bootstrap))
 - `cluster` (Attributes) A `capi_cluster` that manages this one: `management = { cluster = capi_cluster.<management>.ref }`. Set it to `capi_cluster.<name>.ref`, or write `{ name, namespace, connection }` for a cluster outside the configuration. A change of `name` or `namespace` replaces the resource; a change of `connection` does not. (see [below for nested schema](#nestedatt--management--cluster))
 - `kubeconfig` (String, Sensitive) Kubeconfig content of an existing management cluster.
 - `kubernetes` (Attributes) Kubernetes connection to an existing management cluster, with the attributes of the `kubernetes` provider: `config_path`/`config_paths` with `config_context*`, or `host` with a token, a client certificate or basic auth. (see [below for nested schema](#nestedatt--management--kubernetes))
@@ -275,10 +275,11 @@ Optional:
 
 - `addons` (Attributes) The bootstrap cluster's own stack, installed right after its CAPI providers are initialized (`prerequisites`, `helm`, `manifests`, in that order) and uninstalled before management moves to the workload cluster: a Tinkerbell on host networking bound to the node's address, so the first control-plane machine can netboot. The workload cluster's own addons (its CNI, its Tinkerbell) are `HelmChartProxy` and `ClusterResourceSet` objects declared in `manifests.management`; CAAPH installs them once the control plane is initialized and they move with the cluster. (see [below for nested schema](#nestedatt--management--bootstrap--addons))
 - `boot` (Attributes) How the node is booted into the live image. (see [below for nested schema](#nestedatt--management--bootstrap--boot))
+- `coreos` (Attributes) Disposable live node for `type = "coreos"`: the stock Fedora CoreOS live ISO, customized by the provider in place (no external tools) with an Ignition config that runs k3s entirely from RAM and the kernel arguments `coreos.liveiso.fromram` (the root image is copied to RAM, so the media is not read after boot) and `enforcing=0` (SELinux permissive: k3s runs without its SELinux policy on a node that is thrown away after the pivot), booted from virtual media through the machine's BMC or by hand with `boot.method = "manual"`. Nothing is written to its disk. The provider generates the k3s certificate authorities and reaches the node over the Kubernetes API with its own admin certificate; there is no SSH. Until the pivot the authorities are kept in `provider_secrets` (keys under `coreos/`), so a resumed apply reaches the same node. The provider uses the node as the management cluster until the pivot, then ejects the media and powers it off. Requires `management.self_managed = true`. (see [below for nested schema](#nestedatt--management--bootstrap--coreos))
 - `kairos` (Attributes) Disposable live node for `type = "kairos"`: a user-built Kairos ISO (AuroraBoot's `kairos.iso.custom.iso` with the cloud-config embedded: `k3s.enabled`, the SSH key, the node's static address, `kairos.ram` on the live command line) booted from virtual media through the machine's BMC, or by hand with `boot.method = "manual"`. The provider reads the k3s kubeconfig over SSH, uses the node as the management cluster until the pivot, then ejects the media and powers it off. Requires `management.self_managed = true`. (see [below for nested schema](#nestedatt--management--bootstrap--kairos))
-- `machine` (String) Hostname of the `inventory.machine` entry to boot the live image on. Its `bmc` and `network.ip_address` are used; a live node writes nothing to disk and needs no `disk`. Required when `type = "kairos"`.
+- `machine` (String) Hostname of the `inventory.machine` entry to boot the live image on. Its `bmc` and `network.ip_address` are used; a live node writes nothing to disk and needs no `disk`. Required when `type` is `coreos` or `kairos`.
 - `on_failure` (String) What a failed create does. `resume` (default): the resource is saved with the phase reached in `status.phase` and the error in `status.error`, nothing is torn down, and the next apply continues from there; `destroy` tears everything down at any phase. `fail`: the apply fails, Terraform taints the resource, and the next apply replaces it (destroy, then create from scratch). `resume` is for an operator at the keyboard with hardware that takes long to come up; `fail` is for CI. Once CAPI management has moved to the cluster, a failure is always kept for the resume whatever this says: replacing the cluster then would provision its machines a second time. A resume or destroy that needs a kind bootstrap cluster stops at plan time when run on another machine than the one it lives on.
-- `type` (String) Bootstrap cluster type: `kind` or `kairos`.
+- `type` (String) Bootstrap cluster type: `kind`, `coreos` or `kairos`.
 
 <a id="nestedatt--management--bootstrap--addons"></a>
 ### Nested Schema for `management.bootstrap.addons`
@@ -315,7 +316,65 @@ Optional:
 - `attempts` (Number) Boot attempts before giving up.
 - `device` (String) Firmware boot target for attached virtual media: `cdrom` (default) or `usb`. Set `usb` for BMCs that expose virtual media as a USB device (many KVM-over-IP dongles such as NanoKVM), where a CD-ROM boot override never selects the media.
 - `method` (String) `auto` or `virtual_media` attach the ISO through the BMC (Intel AMT storage redirection, or bmclib virtual media plus a one-shot boot override) and power the node on. `manual` drives no BMC: the node is booted by hand (a USB stick and a power button) and only waited for, and powered off by hand after the pivot.
-- `timeout` (String) Per-attempt wait for the node to answer over SSH after a boot, as a Go duration (e.g. `15m`).
+- `timeout` (String) Per-attempt wait for the node to answer after a boot (a CoreOS node's Kubernetes API, a Kairos node's SSH), as a Go duration (e.g. `15m`).
+
+
+<a id="nestedatt--management--bootstrap--coreos"></a>
+### Nested Schema for `management.bootstrap.coreos`
+
+Required:
+
+- `iso` (Attributes) The stock Fedora CoreOS live ISO (`fedora-coreos-<version>-live-iso.x86_64.iso`). (see [below for nested schema](#nestedatt--management--bootstrap--coreos--iso))
+
+Optional:
+
+- `address` (String) Where the node's Kubernetes API answers (port 6443); also a SAN of its serving certificate. Defaults to the bootstrap machine's `network.ip_address`. The node takes its address from DHCP: reserve it for the machine's MAC address, or set it with `kernel_args` (`ip=<address>::<gateway>:<netmask>:<hostname>:<interface>:none`) or a NetworkManager keyfile in `ignition`.
+- `ignition` (String) An extra Ignition config (JSON, spec 3.x: `jsonencode(...)` or a Butane translation) merged over the provider's through `ignition.config.merge`: users and SSH keys for debugging, k3s auto-deploy manifests under `/var/lib/rancher/k3s/server/manifests` (see `workloads`), NetworkManager keyfiles, units. It is embedded in the ISO whole (the area holds 256 KiB compressed on Fedora CoreOS 44): fetch large files with `storage.files[].contents.source`.
+- `k3s` (Attributes) The k3s server the node runs. (see [below for nested schema](#nestedatt--management--bootstrap--coreos--k3s))
+- `kernel_args` (List of String) Extra kernel arguments, after `coreos.liveiso.fromram enforcing=0` (e.g. `ip=...` or `console=ttyS0,115200n8`).
+- `serve` (Attributes) How a BMC fetches the customized ISO: an HTTP server (with range requests) on the machine running Terraform, up only while the node boots. Required for a BMC that fetches virtual media over HTTP (Redfish); Intel AMT streams the local copy over storage redirection without it, and a manual boot does not use it. A create on another BMC without it fails naming it. The ISO holds the cluster's CA keys: serve it on a network only the BMC reaches. (see [below for nested schema](#nestedatt--management--bootstrap--coreos--serve))
+- `workloads` (Attributes List) Workloads the node starts itself: the releases its extra Ignition config installs as k3s `HelmChart` manifests (its Tinkerbell on host networking, a load balancer for its address). Each entry names a namespace and a label selector, `app.kubernetes.io/instance=<release>` for a Helm chart. The provider waits until every entry matches at least one ready Deployment, StatefulSet or DaemonSet before it applies the cluster objects, and in the handover, where it uninstalls `addons`, stops them: Deployments and StatefulSets are scaled to zero and DaemonSets given a node selector no node carries, then it waits until no pod matches. k3s runs Helm again only when a `HelmChart` changes, so nothing restarts them before the node is powered off. Use it for a stack the node brings up without the provider; `addons` for one the provider installs. (see [below for nested schema](#nestedatt--management--bootstrap--coreos--workloads))
+
+<a id="nestedatt--management--bootstrap--coreos--iso"></a>
+### Nested Schema for `management.bootstrap.coreos.iso`
+
+Required:
+
+- `url` (String) An `http(s)` URL, downloaded once into `<user cache dir>/terraform-provider-capi/iso/<sha256>.iso`, or a local path.
+
+Optional:
+
+- `output` (String) Also write the customized ISO to this path (mode 0600): the image to boot by hand with `boot.method = "manual"`, where it is required, or to inspect. It holds the cluster's CA keys.
+- `sha256` (String) The image's SHA-256, in hex. Required for a URL; checked on download and on every cached copy, and for a local path when set.
+
+
+<a id="nestedatt--management--bootstrap--coreos--k3s"></a>
+### Nested Schema for `management.bootstrap.coreos.k3s`
+
+Optional:
+
+- `args` (List of String) Extra `k3s server` arguments, after the provider's own (`--disable=traefik --write-kubeconfig-mode=644 --snapshotter=native --tls-san=<address>`; the native snapshotter because the live root is overlayfs).
+- `sha256` (String) SHA-256 of `url`, in hex; defaults to the pinned release's.
+- `url` (String) The k3s binary, fetched and verified by Ignition at boot (it does not fit the ISO's embed area), so the node needs to reach it. Defaults to the pinned `v1.37.1+k3s1` amd64 release; set it together with `sha256`.
+
+
+<a id="nestedatt--management--bootstrap--coreos--serve"></a>
+### Nested Schema for `management.bootstrap.coreos.serve`
+
+Required:
+
+- `listen` (String) Address the server binds, e.g. `0.0.0.0:8087`.
+- `url` (String) Base URL the BMC reaches the server at, e.g. `http://10.1.40.5:8087`; the ISO is `<url>/<name>-bootstrap.iso`.
+
+
+<a id="nestedatt--management--bootstrap--coreos--workloads"></a>
+### Nested Schema for `management.bootstrap.coreos.workloads`
+
+Required:
+
+- `namespace` (String) Namespace of the workloads.
+- `selector` (String) Label selector of the workloads and their pods, e.g. `app.kubernetes.io/instance=tinkerbell`.
+
 
 
 <a id="nestedatt--management--bootstrap--kairos"></a>

@@ -44,7 +44,7 @@ contract label for the core contract in use; `ByKind` for a kind name;
 
 | Resource | Object(s) | Cloud analogue |
 | --- | --- | --- |
-| `capi_cluster` (root) | `Cluster`, `<Infra>Cluster`, `<CP>ControlPlane` (+ its own machine template), or with `class` a generated `ClusterClass`, its hash-named templates and a topology `Cluster`; providers, `manifests.management`, `inventory`; the bootstrap/pivot; exports `ref` | `aws_eks_cluster` |
+| `capi_cluster` (root) | `Cluster`, `<Infra>Cluster`, `<CP>ControlPlane` (+ its own machine template), or with `class` a generated `ClusterClass`, its hash-named templates and a topology `Cluster`; providers, `manifests.management`, `inventory`; the bootstrap/pivot (kind, or a CoreOS or Kairos live node, §3.7); exports `ref` | `aws_eks_cluster` |
 | `capi_machine_deployment` | `MachineDeployment` with its own hash-named templates (direct) or one topology entry under its own field manager | `aws_eks_node_group` |
 | `capi_machine_health_check` | `MachineHealthCheck` (v1beta2 `checks`/`remediation` and legacy shapes) | — |
 | `capi_helm_chart_proxy` | CAAPH `HelmChartProxy` + per-cluster `HelmReleaseProxy` wait; `force_delete` | `aws_eks_addon` |
@@ -103,7 +103,7 @@ resource "capi_cluster" "edge" {                     # managed by another capi_c
 }
 
 resource "capi_cluster" "prod" {                     # self-managed: bootstrap + pivot (create-only bits)
-  management = { self_managed = true, providers = {...}, bootstrap = { type = "kairos", ... } }
+  management = { self_managed = true, providers = {...}, bootstrap = { type = "coreos", machine = "nuc", coreos = { iso = {...}, serve = {...} } } }
   inventory  = { machine = [...] }
   ...
 }
@@ -126,14 +126,14 @@ resource "capi_machine_deployment" "general" {       # builds from the cluster
 | `control_plane` | `{ provider (RequiresReplace), replicas, infrastructure = ref, machine_spec (Dynamic), spec (Dynamic) }` | `provider` required; direct: one of `infrastructure`/`machine_spec`; `class`: `machine_spec`, no ref |
 | `class` | `{ name, variables (Dynamic), patches (Dynamic), workers (Dynamic: {<class> = {machine_spec, bootstrap_spec, failure_domain, labels, annotations}}), bootstrap { provider } }` | generated ClusterClass (`validateClusterShape`); class↔direct switch and a `class.name` change replace (ModifyPlan) |
 | `variables` | Dynamic object | `spec.topology.variables`; needs `class` |
-| `management` | `{ kubeconfig, kubernetes, cluster (a ref), uninstall, self_managed (RequiresReplace), providers {6 maps}, bootstrap {...} }` | exactly one connection unless `self_managed` (`validateManagementConnection`); `bootstrap` only with `self_managed` |
+| `management` | `{ kubeconfig, kubernetes, cluster (a ref), uninstall, self_managed (RequiresReplace), providers {6 maps}, bootstrap { type (kind, coreos, kairos), machine, on_failure, boot, coreos, kairos, addons } }` | exactly one connection unless `self_managed` (`validateManagementConnection`); `bootstrap` only with `self_managed`; live nodes §3.7 |
 | `manifests.management`, `manifests.secrets` | List(String), owned; `secrets` Sensitive | applied before the cluster objects (`secrets` first) and after a move; removed objects pruned (`PreviousManagementManifests`), deleted on destroy of an external cluster; `secrets` is how credentials reach a bootstrap cluster |
 | `inventory` | `{ manage, source, machine[] }` | Tinkerbell seed inventory, same ownership as manifests; later machines are `capi_hardware` |
 | `ref` | Computed `{name, namespace, connection (Sensitive)}` | what dependents take; kept across in-place updates (`plannedRef`); null until a self-managed create finishes |
 | `wait` | `{ conditions (default ["Available"]) }` | `Available` is `Ready` on the legacy contract; empty list waits for nothing |
 | `timeouts` | `{ create (2h), update (60m), delete (2h) }` | operation budgets; the waits get what is left (`remaining(ctx, …)`) |
 | `status` | Computed | `phase`, `error`, `endpoint`, `ca_certificate`, `description`, `bootstrap_cluster`, `conditions[]` |
-| `provider_secrets` | Computed, sensitive, `UseNonNullStateForUnknown` | root credential captured after the pivot (`<name>-talos` bundle or `<name>-ca`) |
+| `provider_secrets` | Computed, sensitive, `UseNonNullStateForUnknown` | root credential captured after the pivot (`<name>-talos` bundle or `<name>-ca`); until then a `coreos` bootstrap's PKI (`coreos/` keys), dropped when a self-managed create finishes (`finishedProviderSecrets`); connections read `rootSecrets(...)` only |
 
 Private state: `create`/`delete` (checkpoints), `import`, `templates` (the
 generated templates' names and hashes by role plus retired revisions,
@@ -227,11 +227,15 @@ manifests: `internal/capi/testdata/golden/` (`UPDATE_GOLDEN=1 go test
   `fakePrivate`; `TestClusterResource_ModifyPlan_DestroyNeedsTheBootstrapHost`
   feeds real private bytes through the protocol server.
 - **Pivot** (`Manager.CreateCluster`, at most one DHCP responder at any step):
-  bootstrap → providers + `bootstrap.addons` → inventory (bootstrap machine
+  bootstrap (kind, or a live node: a CoreOS node boots the customized stock
+  ISO and answers its generated PKI, a Kairos node answers SSH; §3.7; a
+  bootstrapper whose Create fails after starting a node returns it with the
+  error, and `fail` keeps or deletes it like any bootstrap) →
+  providers + `bootstrap.addons` → inventory (bootstrap machine
   excluded) + `manifests.management` → cluster objects →
   `ControlPlaneInitialized` → `handOver` (pause the Cluster, Tinkerbell
   quiescence, uninstall bootstrap addons and stop what the node started
-  itself, `management.bootstrap.kairos.workloads` through `NodeStack`:
+  itself, `management.bootstrap.{coreos,kairos}.workloads` through `NodeStack`:
   Deployments/StatefulSets to zero, DaemonSets onto no node; both waited for
   after the bootstrap addons and both under step `bootstrap_addons_removed`,
   `WaitForAddons` on the CAAPH proxies) → init workload → `clusterctl move` → re-apply inventory and
@@ -243,7 +247,7 @@ manifests: `internal/capi/testdata/golden/` (`UPDATE_GOLDEN=1 go test
   removes the resource; any other error keeps state. Status carries the
   Cluster's conditions and `RenderObjectTree` description.
 - **Delete**: unpivoted self-managed → delete through the kind bootstrap or
-  power the Kairos node off; otherwise `DeleteCluster` (wait for the Cluster
+  power the live node off (`liveNode`, `managerFor`); otherwise `DeleteCluster` (wait for the Cluster
   to vanish; self-managed = reverse pivot through a fresh kind cluster,
   `deleteSelfManaged`, resumable). Failures are errors, never warnings.
 - **Import** (`cluster_import.go`, `internal/capi/adopt.go`; spec
@@ -284,6 +288,58 @@ duration moves to the configuration's `timeouts`), `status.phase = ready`,
 | 4 | Kairos pivot only; `cni`, `management.addons`, Talos bootstrapper removed |
 | 5 | EKS shape: `namespace`, `infrastructure`/`control_plane`/`class`, `management.providers`, phases and `on_failure`, `wait.conditions`, derived connection |
 | 6 | cluster as root: `management.{kubeconfig, kubernetes, cluster, uninstall}`, `ref`, generated `class` + `variables` (`upgradeV5JSON`; a v5 class reference refuses and names import; v4's `management.kubeconfig` path becomes `management.kubernetes.config_path`) |
+
+### 3.7 Live-node bootstraps (`coreos`, `kairos`)
+
+`management.bootstrap.type = "coreos"` (new work) or `"kairos"` boots the
+`inventory.machine` entry `bootstrap.machine` names (its `bmc`,
+`network.ip_address`) into a k3s that runs from RAM; nothing touches its
+disk; after the move it is powered off and CAPT provisions it as a member.
+`managerFor` (`kairos_bootstrap.go`) wires the bootstrapper by type;
+`liveNode(type)` covers the delete paths, `managementKubeconfig` and
+`bootstrapMachineHostname`; `workloadSelectors` feeds either block's
+`workloads` to `opts.BootstrapWorkloads`.
+
+- **CoreOS** (`internal/capi/coreos`, `capi/coreos_bootstrap.go`): the stock
+  Fedora CoreOS live ISO (`coreos.iso.url`, `sha256` required for http(s)),
+  downloaded once into `<user cache>/terraform-provider-capi/iso/<sha256>.iso`
+  (`ISOFetcher`: verified on download and on every cached copy, temp file +
+  rename) and customized in pure Go by `internal/capi/liveiso` (an ISO 9660
+  primary-tree reader and coreos-installer's `iso customize` format: Ignition
+  as a gzip newc cpio in the `coreos/igninfo.json` area, kargs in every
+  `coreos/kargs.json` area; fixture `liveiso/testdata/mkfixture.sh`). Kargs
+  `coreos.liveiso.fromram enforcing=0` + `kernel_args`. `BuildIgnition`
+  (spec 3.4.0): the k3s binary by URL + `sha256-` hash (default pinned
+  v1.37.1+k3s1; too big for the 256 KiB embed area), `/etc/hostname`, the k3s
+  PKI under `/var/lib/rancher/k3s/server/tls/` (`PKI`: server, client,
+  request-header, etcd peer and server CAs, ECDSA P-256, plus the RSA
+  `service.key`; k3s uses CAs present at first start), `k3s.service`
+  (`--snapshotter=native` because the live root is overlayfs, `--tls-san`
+  the address), the user `ignition` merged through `ignition.config.merge`
+  (data URL). No SSH: the provider's admin cert (`system:masters`, issued
+  from the client CA every load, never persisted) probes `/readyz`.
+  `Create` loads the PKI from `BootstrapOptions.ProviderSecrets` (else
+  `Config.Secrets`, which `Exists` uses) or generates it, reuses a node that
+  answers it, else builds the ISO (work copy in `<user cache>/…/coreos`, or
+  `iso.output`), serves it on `serve.listen` at `<serve.url>/<name>.iso`
+  (`ISOHandler`, `http.ServeContent`) and boots `bmc.Image{URL, Path}`
+  (`MediaBoot.BootImage`: AMT redirection streams the local path; another
+  BMC without a URL fails `ErrNoServe` before any power action), stops the
+  server and releases redirection once the API answers, waits for a Ready
+  node, installs `addons`. The PKI goes back in `Cluster.ProviderSecrets`
+  (keys `coreos/…`) and, on a failure after a boot started, with the
+  error. `boot.method = "manual"` needs `iso.output`. Resource side:
+  `keptProviderSecrets` keeps it on a resumable failure, `ModifyPlan` plans
+  `provider_secrets` unknown for a resume holding it, `finishedProviderSecrets`
+  drops it when the create finishes. Plan-time checks: attribute validators
+  (`validators.SHA256Validator`, `HTTPURLValidator`, `HostPortValidator`,
+  `IgnitionValidator`, `KernelArgValidator`) and `validateCoreOSConfig` in
+  ValidateConfig; `validateCoreOSBootstrap` again at apply. QEMU end to end:
+  `TestE2E` in `internal/capi/coreos` (env `COREOS_E2E_*`, doc comment).
+- **Kairos** (`internal/capi/kairos`): a user-built AuroraBoot ISO, k3s
+  kubeconfig read over SSH; kept as is. Kairos v4.4 cannot run k3s from RAM
+  without a disk (live-CD mode runs no user stages; `kairos.ram` needs local
+  OEM/PERSISTENT partitions), hence CoreOS for new work.
 
 ---
 
