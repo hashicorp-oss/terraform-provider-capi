@@ -5,6 +5,7 @@ package capi
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"testing"
 	"time"
@@ -69,6 +70,9 @@ func TestTinkerbellQuiescer_WaitsForRunningWorkflows(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "imaging") ||
 		!strings.Contains(err.Error(), "queued") {
 		t.Fatalf("running workflows must block and be named, got %v", err)
+	}
+	if !errors.Is(err, ErrWaitTimeout) {
+		t.Errorf("err = %v: running out of time is a timeout, not a failure", err)
 	}
 }
 

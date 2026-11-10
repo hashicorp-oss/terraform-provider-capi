@@ -259,7 +259,8 @@ func workloadPending(obj *unstructured.Unstructured) string {
 }
 
 // poll calls check until it reports nothing pending, the wait times out, or
-// ctx ends. A timeout names what was still pending.
+// ctx ends. A timeout names what was still pending and is marked
+// ErrWaitTimeout.
 func poll(
 	ctx context.Context,
 	opts WaitOptions,
@@ -278,12 +279,12 @@ func poll(
 		}
 		if time.Now().After(deadline) {
 			sort.Strings(pending)
-			return fmt.Errorf(
+			return MarkTimedOut(fmt.Errorf(
 				"timed out after %s waiting for %s: %s",
 				timeout,
 				what,
 				strings.Join(pending, "; "),
-			)
+			))
 		}
 		select {
 		case <-ctx.Done():

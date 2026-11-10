@@ -203,6 +203,24 @@ func TestObjectClient_ApplyGetListDelete(t *testing.T) {
 	); err != nil {
 		t.Errorf("gone: %v", err)
 	}
+
+	// An object that stays: a timeout marked as such, naming its finalizers.
+	stuck := testObject(gvkMachineTemplate, "stuck", nil)
+	stuck.SetFinalizers([]string{"capi.terraform.io/test"})
+	if _, err := client.Apply(ctx, stuck, false); err != nil {
+		t.Fatal(err)
+	}
+	err = client.WaitForDeletion(
+		ctx,
+		gvkMachineTemplate,
+		"capi",
+		"stuck",
+		WaitOptions{Timeout: 20 * time.Millisecond, PollInterval: time.Millisecond},
+	)
+	if !errors.Is(err, ErrClusterNotDeleted) || !errors.Is(err, ErrWaitTimeout) ||
+		!strings.Contains(err.Error(), "capi.terraform.io/test") {
+		t.Errorf("err = %v, want a timeout naming the finalizer", err)
+	}
 }
 
 func TestObjectClient_WaitForConditions(t *testing.T) {

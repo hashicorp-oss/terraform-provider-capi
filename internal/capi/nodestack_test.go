@@ -5,6 +5,7 @@ package capi
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -188,6 +189,9 @@ func TestDynamicNodeStack_WaitReady(t *testing.T) {
 	)
 	if err == nil {
 		t.Fatal("WaitReady returned for an unavailable Deployment and a missing release")
+	}
+	if !errors.Is(err, ErrWaitTimeout) {
+		t.Errorf("err = %v: running out of time is a timeout, not a failure", err)
 	}
 	for _, want := range []string{"tinkerbell/tinkerbell 0/1 ready", "metallb-system/app.kubernetes.io/instance=metallb: no workloads yet"} {
 		if !strings.Contains(err.Error(), want) {

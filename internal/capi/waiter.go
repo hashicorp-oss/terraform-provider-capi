@@ -53,7 +53,7 @@ func (w *DynamicWaiter) WaitForControlPlane(
 		return &CAPIError{
 			Operation: op,
 			Cluster:   clusterName,
-			Err:       fmt.Errorf("%w: %v", ErrClusterNotReady, err),
+			Err:       fmt.Errorf("%w: %w", ErrClusterNotReady, err),
 		}
 	}
 	err = w.waitForAnyCondition(
@@ -91,7 +91,7 @@ func (w *DynamicWaiter) WaitForWorkers(
 		return &CAPIError{
 			Operation: op,
 			Cluster:   clusterName,
-			Err:       fmt.Errorf("%w: %v", ErrClusterNotReady, err),
+			Err:       fmt.Errorf("%w: %w", ErrClusterNotReady, err),
 		}
 	}
 	gvr := schema.GroupVersionResource{
@@ -102,11 +102,20 @@ func (w *DynamicWaiter) WaitForWorkers(
 
 	// Poll for machine deployments to have the correct number of ready replicas
 	deadline := WaitDeadline(ctx, timeout)
+	var lastErr error
 	for time.Now().Before(deadline) {
 		ready, checkErr := w.areMachineDeploymentsReady(ctx, dynClient, gvr, clusterName, namespace)
-		if checkErr == nil && ready {
+		switch {
+		case checkErr == nil && ready:
 			return nil
+		case unrecoverableRead(checkErr):
+			return &CAPIError{
+				Operation: op,
+				Cluster:   clusterName,
+				Err:       fmt.Errorf("%w: %w", ErrClusterNotReady, checkErr),
+			}
 		}
+		lastErr = checkErr
 
 		select {
 		case <-ctx.Done():
@@ -115,15 +124,11 @@ func (w *DynamicWaiter) WaitForWorkers(
 		}
 	}
 
-	return MarkTimedOut(&CAPIError{
-		Operation: op,
-		Cluster:   clusterName,
-		Err: fmt.Errorf(
-			"%w: worker nodes did not become ready within %v",
-			ErrClusterNotReady,
-			timeout,
-		),
-	})
+	err = fmt.Errorf("%w: worker nodes did not become ready within %v", ErrClusterNotReady, timeout)
+	if lastErr != nil {
+		err = fmt.Errorf("%w: last read failed: %w", err, lastErr)
+	}
+	return MarkTimedOut(&CAPIError{Operation: op, Cluster: clusterName, Err: err})
 }
 
 // WaitForClusterReady waits for the Cluster to report Available (v1beta2) or
@@ -142,7 +147,7 @@ func (w *DynamicWaiter) WaitForClusterReady(
 		return &CAPIError{
 			Operation: op,
 			Cluster:   clusterName,
-			Err:       fmt.Errorf("%w: %v", ErrClusterNotReady, err),
+			Err:       fmt.Errorf("%w: %w", ErrClusterNotReady, err),
 		}
 	}
 	if len(opts.Conditions) > 0 {
@@ -197,7 +202,8 @@ func readinessConditions(conditions []string, coreVersion string) []string {
 
 // WaitForClusterDeleted waits for a deleted Cluster object to disappear. CAPI
 // removes it only once every owned object is gone, so this is when the
-// machines and their infrastructure have been released.
+// machines and their infrastructure have been released. A timeout is marked
+// ErrWaitTimeout and, when the last read failed, says so.
 func (w *DynamicWaiter) WaitForClusterDeleted(
 	ctx context.Context,
 	mgmtCluster *Cluster,
@@ -212,33 +218,83 @@ func (w *DynamicWaiter) WaitForClusterDeleted(
 		return &CAPIError{
 			Operation: op,
 			Cluster:   clusterName,
-			Err:       fmt.Errorf("%w: %v", ErrClusterNotDeleted, err),
+			Err:       fmt.Errorf("%w: %w", ErrClusterNotDeleted, err),
 		}
 	}
 	clusters := dynClient.Resource(clustersGVR(coreVersion)).Namespace(namespace)
 	deadline := WaitDeadline(ctx, timeout)
+	var lastErr error
 	for time.Now().Before(deadline) {
 		_, getErr := clusters.Get(ctx, clusterName, meta_v1.GetOptions{})
-		if apierrors.IsNotFound(getErr) {
+		switch {
+		case apierrors.IsNotFound(getErr):
 			return nil
+		case unrecoverableRead(getErr):
+			return &CAPIError{
+				Operation: op,
+				Cluster:   clusterName,
+				Err: fmt.Errorf(
+					"%w: reading %s/%s: %w",
+					ErrClusterNotDeleted,
+					namespace,
+					clusterName,
+					getErr,
+				),
+			}
 		}
+		lastErr = getErr
 		select {
 		case <-ctx.Done():
 			return ctx.Err()
 		case <-time.After(PollDelay(pollInterval, deadline)):
 		}
 	}
-	return &CAPIError{
-		Operation: op,
-		Cluster:   clusterName,
-		Err: fmt.Errorf(
-			"%w: %s/%s still exists after %v",
+	err = fmt.Errorf(
+		"%w: %s/%s still exists after %v",
+		ErrClusterNotDeleted,
+		namespace,
+		clusterName,
+		timeout,
+	)
+	if lastErr != nil {
+		err = fmt.Errorf(
+			"%w: %s/%s not confirmed gone after %v: last read failed: %w",
 			ErrClusterNotDeleted,
 			namespace,
 			clusterName,
 			timeout,
-		),
+			lastErr,
+		)
 	}
+	return MarkTimedOut(&CAPIError{Operation: op, Cluster: clusterName, Err: err})
+}
+
+// unrecoverableRead reports whether an error from reading a waited-for
+// object cannot heal by waiting: the API refused the credentials (401) or
+// the access (403). Everything else keeps a wait polling: the object may
+// not be there yet (404), and a control plane that is still scaling answers
+// with refused connections, resets and 5xx for a while.
+func unrecoverableRead(err error) bool {
+	return apierrors.IsUnauthorized(err) || apierrors.IsForbidden(err)
+}
+
+// unreadTimeout is the timeout of a wait that never read its object: what
+// it reports and records is the last read failure, not "object not found".
+func unreadTimeout(
+	ctx context.Context,
+	gvr schema.GroupVersionResource,
+	namespace, name string,
+	conditionTypes []string,
+	lastErr error,
+) error {
+	OperationFrom(ctx).Failure(waitTarget(gvr, namespace, name), "ReadFailed", lastErr.Error())
+	return MarkTimedOut(fmt.Errorf(
+		"timed out waiting for %s/%s conditions %v: last read failed: %w",
+		gvr.Resource,
+		name,
+		conditionTypes,
+		lastErr,
+	))
 }
 
 // CAAPH resources. HelmChartProxy.status.matchingClusters names the clusters
@@ -274,7 +330,7 @@ func (w *DynamicWaiter) WaitForAddons(
 		return &CAPIError{
 			Operation: op,
 			Cluster:   clusterName,
-			Err:       fmt.Errorf("%w: %v", ErrClusterNotReady, err),
+			Err:       fmt.Errorf("%w: %w", ErrClusterNotReady, err),
 		}
 	}
 	deadline := WaitDeadline(ctx, timeout)
@@ -322,10 +378,17 @@ func pendingAddons(
 		}
 		return nil, fmt.Errorf("listing HelmChartProxies in %s: %w", namespace, err)
 	}
+	// Without the HelmReleaseProxy CRD (a partial install, a CRD being
+	// rewritten by an upgrade) the list is nil: every matched proxy is then
+	// pending, with no release to show for it.
+	var releaseItems []unstructured.Unstructured
 	releases, err := dynClient.Resource(helmReleaseProxiesGVR).
 		Namespace(namespace).
 		List(ctx, meta_v1.ListOptions{})
-	if err != nil && !apierrors.IsNotFound(err) {
+	switch {
+	case err == nil:
+		releaseItems = releases.Items
+	case !apierrors.IsNotFound(err):
 		return nil, fmt.Errorf("listing HelmReleaseProxies in %s: %w", namespace, err)
 	}
 	var pending []string
@@ -334,8 +397,8 @@ func pendingAddons(
 			continue
 		}
 		state := "no HelmReleaseProxy yet"
-		for i := range releases.Items {
-			rel := &releases.Items[i]
+		for i := range releaseItems {
+			rel := &releaseItems[i]
 			if !releaseBelongsTo(rel, proxy.GetName(), clusterName, namespace) {
 				continue
 			}
@@ -427,12 +490,7 @@ func (w *DynamicWaiter) connect(
 // coreClusterVersion reads the storage version of the core Cluster CRD, the
 // version every core object is read at.
 func coreClusterVersion(ctx context.Context, dynClient dynamic.Interface) (string, error) {
-	crdGVR := schema.GroupVersionResource{
-		Group:    "apiextensions.k8s.io",
-		Version:  "v1",
-		Resource: "customresourcedefinitions",
-	}
-	crd, err := dynClient.Resource(crdGVR).Get(ctx, coreClustersCRD, meta_v1.GetOptions{})
+	crd, err := dynClient.Resource(crdsGVR).Get(ctx, coreClustersCRD, meta_v1.GetOptions{})
 	if err != nil {
 		return "", fmt.Errorf("reading %s: %w", coreClustersCRD, err)
 	}
@@ -510,9 +568,10 @@ func PollDelay(interval time.Duration, deadline time.Time) time.Duration {
 }
 
 // waitForAnyCondition polls a resource until one of the condition types is
-// True. A timeout is marked ErrWaitTimeout and records, in the context's
-// Operation, the named conditions the object carries (all of them when it
-// carries none).
+// True. A read the API refuses (unrecoverableRead) ends the wait at once; a
+// timeout is marked ErrWaitTimeout and records, in the context's Operation,
+// the named conditions the object carries (all of them when it carries
+// none), or the last read failure when the object was never read.
 func (w *DynamicWaiter) waitForAnyCondition(
 	ctx context.Context,
 	dynClient dynamic.Interface,
@@ -523,17 +582,23 @@ func (w *DynamicWaiter) waitForAnyCondition(
 ) error {
 	deadline := WaitDeadline(ctx, timeout)
 	var last *unstructured.Unstructured
+	var lastErr error
 	for time.Now().Before(deadline) {
 		obj, getErr := dynClient.Resource(gvr).
 			Namespace(namespace).
 			Get(ctx, resourceName, meta_v1.GetOptions{})
-		if getErr == nil {
+		switch {
+		case getErr == nil:
 			last = obj
 			for _, conditionType := range conditionTypes {
 				if hasCondition(obj, conditionType, "True") {
 					return nil
 				}
 			}
+		case unrecoverableRead(getErr):
+			return fmt.Errorf("reading %s/%s: %w", gvr.Resource, resourceName, getErr)
+		case !apierrors.IsNotFound(getErr):
+			lastErr = getErr
 		}
 
 		select {
@@ -543,6 +608,9 @@ func (w *DynamicWaiter) waitForAnyCondition(
 		}
 	}
 
+	if last == nil && lastErr != nil {
+		return unreadTimeout(ctx, gvr, namespace, resourceName, conditionTypes, lastErr)
+	}
 	carried := conditionTypes
 	if last != nil {
 		var present []string
@@ -581,8 +649,10 @@ func waitTarget(gvr schema.GroupVersionResource, namespace, name string) string 
 }
 
 // waitForAllConditions polls until every named condition is True on the
-// resource; a timeout names the ones still missing, is marked
-// ErrWaitTimeout and records them in the context's Operation.
+// resource. A read the API refuses (unrecoverableRead) ends the wait at
+// once; a timeout names the conditions still missing, is marked
+// ErrWaitTimeout and records them in the context's Operation, or the last
+// read failure when the object was never read.
 func (w *DynamicWaiter) waitForAllConditions(
 	ctx context.Context,
 	dynClient dynamic.Interface,
@@ -594,12 +664,14 @@ func (w *DynamicWaiter) waitForAllConditions(
 	deadline := WaitDeadline(ctx, timeout)
 	var missing []string
 	var last *unstructured.Unstructured
+	var lastErr error
 	for time.Now().Before(deadline) {
 		missing = missing[:0]
 		obj, getErr := dynClient.Resource(gvr).
 			Namespace(namespace).
 			Get(ctx, resourceName, meta_v1.GetOptions{})
-		if getErr == nil {
+		switch {
+		case getErr == nil:
 			last = obj
 			for _, conditionType := range conditionTypes {
 				if !hasCondition(obj, conditionType, "True") {
@@ -609,6 +681,10 @@ func (w *DynamicWaiter) waitForAllConditions(
 			if len(missing) == 0 {
 				return nil
 			}
+		case unrecoverableRead(getErr):
+			return fmt.Errorf("reading %s/%s: %w", gvr.Resource, resourceName, getErr)
+		case !apierrors.IsNotFound(getErr):
+			lastErr = getErr
 		}
 
 		select {
@@ -618,6 +694,9 @@ func (w *DynamicWaiter) waitForAllConditions(
 		}
 	}
 
+	if last == nil && lastErr != nil {
+		return unreadTimeout(ctx, gvr, namespace, resourceName, conditionTypes, lastErr)
+	}
 	OperationFrom(ctx).FailingConditions(
 		waitTarget(gvr, namespace, resourceName),
 		last,

@@ -6,15 +6,19 @@ package capi
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/client-go/dynamic"
 	dynamicfake "k8s.io/client-go/dynamic/fake"
+	k8stesting "k8s.io/client-go/testing"
 )
 
 func TestNewDynamicWaiter(t *testing.T) {
@@ -113,6 +117,17 @@ func fakeWaiter(
 	objs ...*unstructured.Unstructured,
 ) *DynamicWaiter {
 	t.Helper()
+	w, _ := fakeWaiterClient(t, coreVersion, objs...)
+	return w
+}
+
+// fakeWaiterClient is fakeWaiter with the fake client, for reactors.
+func fakeWaiterClient(
+	t *testing.T,
+	coreVersion string,
+	objs ...*unstructured.Unstructured,
+) (*DynamicWaiter, *dynamicfake.FakeDynamicClient) {
+	t.Helper()
 	crd := &unstructured.Unstructured{Object: map[string]any{
 		"apiVersion": "apiextensions.k8s.io/v1",
 		"kind":       "CustomResourceDefinition",
@@ -140,11 +155,339 @@ func fakeWaiter(
 		listKinds[schema.GroupVersionResource{Group: "cluster.x-k8s.io", Version: v, Resource: "clusters"}] = "ClusterList"
 		listKinds[schema.GroupVersionResource{Group: "cluster.x-k8s.io", Version: v, Resource: "machines"}] = "MachineList"
 	}
+	listKinds[helmChartProxiesGVR] = "HelmChartProxyList"
+	listKinds[helmReleaseProxiesGVR] = "HelmReleaseProxyList"
 	client := dynamicfake.NewSimpleDynamicClientWithCustomListKinds(
 		runtime.NewScheme(),
 		listKinds,
 		all...)
-	return &DynamicWaiter{clientFor: func(string) (dynamic.Interface, error) { return client, nil }}
+	return &DynamicWaiter{
+		clientFor: func(string) (dynamic.Interface, error) { return client, nil },
+	}, client
+}
+
+// failingReads makes every read of clusters answer err, counting them.
+func failingReads(fake *dynamicfake.FakeDynamicClient, err error) *atomic.Int32 {
+	var reads atomic.Int32
+	fake.PrependReactor(
+		"get",
+		"clusters",
+		func(k8stesting.Action) (bool, runtime.Object, error) {
+			reads.Add(1)
+			return true, nil, err
+		},
+	)
+	return &reads
+}
+
+var (
+	forbidden = apierrors.NewForbidden(
+		schema.GroupResource{Group: "cluster.x-k8s.io", Resource: "clusters"},
+		"acc",
+		errors.New("User \"ci\" cannot get resource \"clusters\""),
+	)
+	connectionRefused = errors.New("dial tcp 10.0.0.10:6443: connect: connection refused")
+)
+
+// A read the API refuses cannot heal by waiting: the wait ends on the first
+// poll with the refusal, not after the whole budget with "object not found".
+func TestDynamicWaiter_FailsFastWhenTheReadIsForbidden(t *testing.T) {
+	for name, wait := range map[string]func(*DynamicWaiter, context.Context) error{
+		"any condition": func(w *DynamicWaiter, ctx context.Context) error {
+			return w.WaitForClusterReady(ctx, &Cluster{}, "acc", "capi", fastWait)
+		},
+		"all conditions": func(w *DynamicWaiter, ctx context.Context) error {
+			opts := fastWait
+			opts.Conditions = []string{"Available"}
+			return w.WaitForClusterReady(ctx, &Cluster{}, "acc", "capi", opts)
+		},
+		"control plane": func(w *DynamicWaiter, ctx context.Context) error {
+			return w.WaitForControlPlane(ctx, &Cluster{}, "acc", "capi", fastWait)
+		},
+		"deleted": func(w *DynamicWaiter, ctx context.Context) error {
+			return w.WaitForClusterDeleted(ctx, &Cluster{}, "acc", "capi", fastWait)
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			w, fake := fakeWaiterClient(t, "v1beta2", clusterObject("v1beta2", "acc", "capi"))
+			reads := failingReads(fake, forbidden)
+			start := time.Now()
+			err := wait(w, context.Background())
+			if err == nil || !apierrors.IsForbidden(err) ||
+				!strings.Contains(err.Error(), "cannot get resource") {
+				t.Fatalf("err = %v, want the 403 itself", err)
+			}
+			if errors.Is(err, ErrWaitTimeout) {
+				t.Errorf("err = %v: a refused read is a failure, not a timeout", err)
+			}
+			if n := reads.Load(); n != 1 {
+				t.Errorf("%d reads, want the wait to end on the first", n)
+			}
+			if time.Since(start) > fastWait.Timeout/2 {
+				t.Error("the wait polled on instead of ending at once")
+			}
+		})
+	}
+}
+
+// Errors a scaling control plane answers with (refused connections, 5xx)
+// keep the wait polling, and it passes once the object answers.
+func TestDynamicWaiter_WaitForClusterReady_PollsThroughTransientErrors(t *testing.T) {
+	w, fake := fakeWaiterClient(t, "v1beta2", clusterObject("v1beta2", "acc", "capi", "Available"))
+	var reads atomic.Int32
+	fake.PrependReactor(
+		"get",
+		"clusters",
+		func(k8stesting.Action) (bool, runtime.Object, error) {
+			if reads.Add(1) <= 3 {
+				return true, nil, apierrors.NewServiceUnavailable("etcd leader changed")
+			}
+			return false, nil, nil
+		},
+	)
+	if err := w.WaitForClusterReady(
+		context.Background(),
+		&Cluster{},
+		"acc",
+		"capi",
+		fastWait,
+	); err != nil {
+		t.Fatalf("a 503 while the API comes up must not end the wait: %v", err)
+	}
+	if n := reads.Load(); n < 4 {
+		t.Errorf("%d reads, want the wait to poll past the failures", n)
+	}
+}
+
+// A wait whose object was never read reports and records the last read
+// failure, not "object not found" with a NotFound reason.
+func TestDynamicWaiter_TimeoutReportsTheLastReadError(t *testing.T) {
+	for name, opts := range map[string]WaitOptions{
+		"any condition":  fastWait,
+		"all conditions": {Timeout: fastWait.Timeout, PollInterval: fastWait.PollInterval, Conditions: []string{"Available"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			w, fake := fakeWaiterClient(t, "v1beta2", clusterObject("v1beta2", "acc", "capi"))
+			failingReads(fake, connectionRefused)
+			op := NewOperation()
+			err := w.WaitForClusterReady(
+				WithOperation(context.Background(), op),
+				&Cluster{},
+				"acc",
+				"capi",
+				opts,
+			)
+			if !errors.Is(err, ErrWaitTimeout) || !errors.Is(err, connectionRefused) ||
+				!strings.Contains(err.Error(), "last read failed: dial tcp") ||
+				strings.Contains(err.Error(), "object not found") {
+				t.Fatalf("err = %v, want a timeout carrying the read failure", err)
+			}
+			f := op.Record().Failures
+			if len(f) != 1 || f[0].Reason != "ReadFailed" || f[0].Object != "Cluster capi/acc" ||
+				!strings.Contains(f[0].Message, "connection refused") {
+				t.Errorf("failures = %+v, want one ReadFailed with the error", f)
+			}
+		})
+	}
+}
+
+// A connection error keeps its chain through the waiter's wrapping, so a
+// context deadline met while connecting is recorded as a timeout.
+func TestDynamicWaiter_ConnectErrorKeepsItsChain(t *testing.T) {
+	w := &DynamicWaiter{clientFor: func(string) (dynamic.Interface, error) {
+		return nil, fmt.Errorf("loading kubeconfig: %w", context.DeadlineExceeded)
+	}}
+	err := w.WaitForControlPlane(context.Background(), &Cluster{}, "acc", "capi", fastWait)
+	if !errors.Is(err, ErrClusterNotReady) || !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("err = %v, want ErrClusterNotReady wrapping the deadline", err)
+	}
+	if got := WaitOutcome(err); got != WaitTimedOut {
+		t.Errorf("WaitOutcome = %s, want %s", got, WaitTimedOut)
+	}
+}
+
+func TestDynamicWaiter_WaitForClusterDeleted(t *testing.T) {
+	gone := fakeWaiter(t, "v1beta2")
+	start := time.Now()
+	if err := gone.WaitForClusterDeleted(
+		context.Background(),
+		&Cluster{},
+		"acc",
+		"capi",
+		fastWait,
+	); err != nil {
+		t.Fatalf("an absent Cluster is deleted: %v", err)
+	}
+	if time.Since(start) > fastWait.Timeout/2 {
+		t.Error("an absent Cluster must return at once")
+	}
+
+	still := fakeWaiter(t, "v1beta2", clusterObject("v1beta2", "acc", "capi"))
+	err := still.WaitForClusterDeleted(context.Background(), &Cluster{}, "acc", "capi", fastWait)
+	if !errors.Is(err, ErrClusterNotDeleted) || !errors.Is(err, ErrWaitTimeout) ||
+		!strings.Contains(err.Error(), "capi/acc still exists") {
+		t.Errorf("err = %v, want a timeout marked as such naming the Cluster", err)
+	}
+	if got := WaitOutcome(err); got != WaitTimedOut {
+		t.Errorf("WaitOutcome = %s, want %s", got, WaitTimedOut)
+	}
+
+	// Reads that keep failing: the Cluster is not confirmed gone, and the
+	// timeout says why.
+	unread, fake := fakeWaiterClient(t, "v1beta2", clusterObject("v1beta2", "acc", "capi"))
+	failingReads(fake, connectionRefused)
+	err = unread.WaitForClusterDeleted(context.Background(), &Cluster{}, "acc", "capi", fastWait)
+	if !errors.Is(err, ErrClusterNotDeleted) || !errors.Is(err, ErrWaitTimeout) ||
+		!strings.Contains(err.Error(), "not confirmed gone") ||
+		!strings.Contains(err.Error(), "connection refused") {
+		t.Errorf("err = %v, want a timeout carrying the last read failure", err)
+	}
+}
+
+func helmChartProxyObject(name, namespace string, matching ...string) *unstructured.Unstructured {
+	refs := make([]any, 0, len(matching))
+	for _, m := range matching {
+		refs = append(refs, map[string]any{"name": m, "namespace": namespace})
+	}
+	return &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": "addons.cluster.x-k8s.io/v1alpha1",
+		"kind":       "HelmChartProxy",
+		"metadata":   map[string]any{"name": name, "namespace": namespace},
+		"status":     map[string]any{"matchingClusters": refs},
+	}}
+}
+
+func helmReleaseProxyObject(
+	name, namespace, proxy, clusterName, status, ready, message string,
+) *unstructured.Unstructured {
+	rel := &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": "addons.cluster.x-k8s.io/v1alpha1",
+		"kind":       "HelmReleaseProxy",
+		"metadata": map[string]any{
+			"name": name, "namespace": namespace,
+			"ownerReferences": []any{map[string]any{
+				"apiVersion": "addons.cluster.x-k8s.io/v1alpha1",
+				"kind":       "HelmChartProxy",
+				"name":       proxy,
+				"uid":        "uid-" + proxy,
+			}},
+		},
+		"spec": map[string]any{
+			"clusterRef": map[string]any{"name": clusterName, "namespace": namespace},
+		},
+		"status": map[string]any{
+			"status": status,
+			"conditions": []any{
+				map[string]any{"type": "Ready", "status": ready, "message": message},
+			},
+		},
+	}}
+	return rel
+}
+
+// The addons gate before the move: every HelmChartProxy that selected the
+// cluster needs a Ready HelmReleaseProxy for it; proxies that selected
+// other clusters, and a management cluster without CAAPH, gate nothing.
+func TestDynamicWaiter_WaitForAddons(t *testing.T) {
+	ctx := context.Background()
+	cases := []struct {
+		name string
+		objs []*unstructured.Unstructured
+		want string // "" for ready
+	}{
+		{"no CAAPH objects", nil, ""},
+		{
+			"proxy for another cluster",
+			[]*unstructured.Unstructured{helmChartProxyObject("cilium", "capi", "other")},
+			"",
+		},
+		{
+			"no release yet",
+			[]*unstructured.Unstructured{helmChartProxyObject("cilium", "capi", "acc")},
+			"cilium: no HelmReleaseProxy yet",
+		},
+		{
+			"release not ready",
+			[]*unstructured.Unstructured{
+				helmChartProxyObject("cilium", "capi", "acc"),
+				helmReleaseProxyObject("cilium-acc", "capi", "cilium", "acc",
+					"failed", "False", "chart not found"),
+			},
+			"cilium: failed: chart not found",
+		},
+		{
+			"release of another proxy",
+			[]*unstructured.Unstructured{
+				helmChartProxyObject("cilium", "capi", "acc"),
+				helmReleaseProxyObject(
+					"metallb-acc",
+					"capi",
+					"metallb",
+					"acc",
+					"deployed",
+					"True",
+					"",
+				),
+			},
+			"cilium: no HelmReleaseProxy yet",
+		},
+		{
+			"release ready",
+			[]*unstructured.Unstructured{
+				helmChartProxyObject("cilium", "capi", "acc", "other"),
+				helmReleaseProxyObject(
+					"cilium-acc",
+					"capi",
+					"cilium",
+					"acc",
+					"deployed",
+					"True",
+					"",
+				),
+			},
+			"",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			w := fakeWaiter(t, "v1beta2", tc.objs...)
+			err := w.WaitForAddons(ctx, &Cluster{}, "acc", "capi", fastWait)
+			if tc.want == "" {
+				if err != nil {
+					t.Fatalf("addons ready: %v", err)
+				}
+				return
+			}
+			if !errors.Is(err, ErrWaitTimeout) || !errors.Is(err, ErrClusterNotReady) ||
+				!strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("err = %v, want a timeout naming %q", err, tc.want)
+			}
+		})
+	}
+}
+
+// Without the HelmReleaseProxy CRD the releases list is NotFound: a matched
+// proxy is pending (no release can exist), not a nil dereference.
+func TestDynamicWaiter_WaitForAddons_WithoutTheReleaseCRD(t *testing.T) {
+	w, fake := fakeWaiterClient(t, "v1beta2", helmChartProxyObject("cilium", "capi", "acc"))
+	fake.PrependReactor(
+		"list",
+		"helmreleaseproxies",
+		func(k8stesting.Action) (bool, runtime.Object, error) {
+			return true, nil, apierrors.NewNotFound(
+				schema.GroupResource{
+					Group:    "addons.cluster.x-k8s.io",
+					Resource: "helmreleaseproxies",
+				},
+				"",
+			)
+		},
+	)
+	err := w.WaitForAddons(context.Background(), &Cluster{}, "acc", "capi", fastWait)
+	if !errors.Is(err, ErrWaitTimeout) ||
+		!strings.Contains(err.Error(), "cilium: no HelmReleaseProxy yet") {
+		t.Fatalf("err = %v, want the proxy reported pending", err)
+	}
 }
 
 func toRuntimeObjects(objs []*unstructured.Unstructured) []runtime.Object {
