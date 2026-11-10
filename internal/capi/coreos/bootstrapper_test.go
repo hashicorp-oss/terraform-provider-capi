@@ -69,14 +69,16 @@ func serverCAOf(t *testing.T, iso []byte) []byte {
 }
 
 // fakeBMC records BMC calls. Powered on with media attached it reads the
-// ISO (over HTTP for virtual media, from the path for redirection) and
-// starts the node with the CA in it; bootsAfter boots are ignored first.
+// ISO (over HTTP for virtual media, the copy uploaded to it, or from the
+// path for redirection) and starts the node with the CA in it; bootsAfter
+// boots are ignored first.
 type fakeBMC struct {
 	t          *testing.T
 	mu         sync.Mutex
 	node       *fakeNode
 	power      bmc.PowerState
 	media      string
+	staged     []byte
 	redirected string
 	bootsAfter int
 	calls      []string
@@ -102,6 +104,8 @@ func (f *fakeBMC) boot() {
 			f.t.Errorf("BMC fetching %s: %s", f.media, resp.Status)
 			return
 		}
+	case f.staged != nil:
+		iso = f.staged
 	case f.redirected != "":
 		var err error
 		if iso, err = os.ReadFile(f.redirected); err != nil {
@@ -173,8 +177,37 @@ func (f *fakeBMC) EjectMedia(context.Context) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.record("eject")
-	f.media = ""
+	f.media, f.staged = "", nil
 	return nil
+}
+
+// UploadMedia stages a copy of the image on the BMC, as NanoKVM does.
+func (f *fakeBMC) UploadMedia(_ context.Context, path string) (bool, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.record("upload:" + path)
+	if f.insertErr != nil {
+		return false, f.insertErr
+	}
+	iso, err := os.ReadFile(path)
+	if err != nil {
+		return false, err
+	}
+	f.staged = iso
+	return false, nil
+}
+
+func (f *fakeBMC) MediaInserted(context.Context, string) (bool, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.record("inserted?")
+	return f.staged != nil, nil
+}
+
+func (f *fakeBMC) stagedImage() []byte {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.staged
 }
 
 func (f *fakeBMC) SetHTTPBootURI(context.Context, string) (bool, error) {
@@ -363,7 +396,8 @@ func TestCreate_BootsTheCustomizedISOOverHTTP(t *testing.T) {
 		t.Fatal(err)
 	}
 	url := cfg.Serve.URL + "/bm-bootstrap.iso"
-	want := []string{"eject", "insert:" + url, "boot-device:cdrom", "power-on"}
+	// The media goes as soon as the API answers: the image holds the CA keys.
+	want := []string{"eject", "insert:" + url, "boot-device:cdrom", "power-on", "eject"}
 	if got := h.bmc.sequence(); strings.Join(got, ",") != strings.Join(want, ",") {
 		t.Errorf("bmc calls = %v, want %v", got, want)
 	}
@@ -459,8 +493,73 @@ func TestCreate_RebootsANodeOfAnotherPKI(t *testing.T) {
 	}
 	seq := strings.Join(h.bmc.sequence(), ",")
 	if !strings.HasPrefix(seq, "power-off,eject,insert:") ||
-		!strings.HasSuffix(seq, "power-cycle") {
+		!strings.HasSuffix(seq, "power-cycle,eject") {
 		t.Errorf("a node this PKI cannot reach is booted again: %s", seq)
+	}
+}
+
+func TestCreate_UploadsTheCustomizedISOToTheBMC(t *testing.T) {
+	cfg := testConfig(t)
+	unused := cfg.Serve.Listen
+	cfg.Serve, cfg.Upload = Serve{}, true
+	h := newHarness(t, cfg, nil, nil)
+
+	if _, err := h.b.Create(context.Background(), capi.BootstrapOptions{Name: "x"}); err != nil {
+		t.Fatal(err)
+	}
+	work := filepath.Join(h.workDir, "x.iso")
+	want := []string{"eject", "upload:" + work, "boot-device:cdrom", "power-on", "eject"}
+	if got := h.bmc.sequence(); strings.Join(got, ",") != strings.Join(want, ",") {
+		t.Errorf("bmc calls = %v, want %v", got, want)
+	}
+	if !bytes.Contains(h.bmc.read, []byte(" coreos.liveiso.fromram enforcing=0\n")) ||
+		len(serverCAOf(t, h.bmc.read)) == 0 {
+		t.Error("the BMC boots the customized ISO")
+	}
+	if h.bmc.stagedImage() != nil {
+		t.Error("the uploaded image (it holds the CA keys) leaves the BMC once the API answers")
+	}
+	if !h.node.answers(serverCAOf(t, h.bmc.read)) {
+		t.Error("ejecting the media leaves the node running from RAM")
+	}
+	if _, err := os.Stat(work); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("the work ISO is removed after the boot: %v", err)
+	}
+	if conn, err := net.Dial("tcp", unused); err == nil {
+		conn.Close()
+		t.Error("an upload serves nothing")
+	}
+}
+
+// A retry boots the image the BMC still holds instead of uploading it
+// again: an upload to a NanoKVM takes minutes.
+func TestCreate_UploadRetryReusesTheStagedImage(t *testing.T) {
+	cfg := testConfig(t)
+	cfg.Serve, cfg.Upload = Serve{}, true
+	h := newHarness(t, cfg, &fakeBMC{bootsAfter: 1}, nil)
+
+	if _, err := h.b.Create(context.Background(), capi.BootstrapOptions{Name: "x"}); err != nil {
+		t.Fatal(err)
+	}
+	seq := strings.Join(h.bmc.sequence(), ",")
+	work := filepath.Join(h.workDir, "x.iso")
+	want := "eject,upload:" + work + ",boot-device:cdrom,power-on," +
+		"power-off,inserted?,boot-device:cdrom,power-cycle,eject"
+	if seq != want {
+		t.Errorf("bmc calls = %s\nwant        %s", seq, want)
+	}
+}
+
+func TestCreate_UploadFailureIsFinal(t *testing.T) {
+	cfg := testConfig(t)
+	cfg.Serve, cfg.Upload = Serve{}, true
+	h := newHarness(t, cfg, &fakeBMC{insertErr: errors.New("HTTP 409: mount failed")}, nil)
+	cluster, err := h.b.Create(context.Background(), capi.BootstrapOptions{Name: "x"})
+	if err == nil || !strings.Contains(err.Error(), "HTTP 409: mount failed") || cluster != nil {
+		t.Fatalf("err = %v, cluster = %+v", err, cluster)
+	}
+	if n := strings.Count(strings.Join(h.bmc.sequence(), ","), "upload:"); n != 1 {
+		t.Errorf("a failed upload is reported, not repeated: %v", h.bmc.sequence())
 	}
 }
 
@@ -641,6 +740,17 @@ func TestConfig_DefaultsAndValidation(t *testing.T) {
 	}
 	if strings.Contains(err.Error(), `"ip=dhcp"`) {
 		t.Errorf("a valid kernel argument is accepted: %v", err)
+	}
+	both := testConfig(t)
+	both.Upload = true
+	if err := both.withDefaults().Validate(); err == nil ||
+		!strings.Contains(err.Error(), "serve and upload are exclusive") {
+		t.Errorf("serve with upload: %v", err)
+	}
+	upload := testConfig(t)
+	upload.Serve, upload.Upload = Serve{}, true
+	if err := upload.withDefaults().Validate(); err != nil {
+		t.Errorf("upload alone: %v", err)
 	}
 	if err := testConfig(t).withDefaults().Validate(); err != nil {
 		t.Errorf("valid config rejected: %v", err)

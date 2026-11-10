@@ -49,9 +49,9 @@ var (
 	ErrAttemptsExhausted = errors.New("boot attempts exhausted")
 	ErrKubernetesTimeout = errors.New("the live node did not report Ready within the timeout")
 	// ErrNoServe reports a BMC that fetches virtual media over HTTP when
-	// the customized ISO is not served.
+	// the customized ISO is neither served nor uploaded.
 	ErrNoServe = errors.New(
-		"management.bootstrap.coreos.serve is required: the BMC fetches virtual media over HTTP, and only Intel AMT storage redirection streams the customized ISO from the machine running Terraform",
+		"management.bootstrap.coreos.serve (or upload = true) is required: the BMC fetches virtual media over HTTP unless the ISO is uploaded to it, and only Intel AMT storage redirection streams the customized ISO from the machine running Terraform",
 	)
 )
 
@@ -118,8 +118,13 @@ type Config struct {
 	Ignition string
 	// KernelArgs are appended after coreos.liveiso.fromram and enforcing=0.
 	KernelArgs []string
-	// Serve is required for a BMC that fetches virtual media over HTTP.
+	// Serve, or Upload, is required for a BMC that fetches virtual media
+	// over HTTP; Intel AMT streams the local copy without either.
 	Serve Serve
+	// Upload pushes the customized ISO to the BMC (Redfish InsertMedia with
+	// TransferMethod=Upload) instead of serving it, so the BMC never reaches
+	// the machine running Terraform. Exclusive with Serve.
+	Upload bool
 	// Addons are installed on the live cluster before it manages anything.
 	// k3s brings its own CNI.
 	Addons capi.AddonSet
@@ -239,6 +244,11 @@ func (c Config) Validate() error {
 	}
 	if err := c.Serve.validate(); err != nil {
 		errs = append(errs, err)
+	}
+	if c.Upload && c.Serve.enabled() && !c.manual() {
+		errs = append(errs, errors.New(
+			"serve and upload are exclusive: the BMC either fetches the ISO or receives it",
+		))
 	}
 	if c.APIPort < 0 || c.APIPort > 65535 {
 		errs = append(errs, fmt.Errorf("api port %d is out of range", c.APIPort))

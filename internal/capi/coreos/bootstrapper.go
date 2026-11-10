@@ -239,9 +239,10 @@ func (b *Bootstrapper) writeKubeconfig(path, name string, p *PKI) error {
 // Create implements capi.Bootstrapper. The PKI comes from the seeded
 // provider secrets (a resumed apply) or is generated. Unless the node
 // already answers with it, the stock ISO is fetched, customized and booted
-// through the BMC (served over HTTP for virtual media, streamed from the
-// local copy over Intel AMT storage redirection); then Create waits for a
-// Ready node and installs the addons. The returned cluster carries the PKI
+// through the BMC (served over HTTP or uploaded to the BMC for virtual
+// media, streamed from the local copy over Intel AMT storage redirection),
+// and the media is ejected as soon as the node answers; then Create waits
+// for a Ready node and installs the addons. The returned cluster carries the PKI
 // in ProviderSecrets. A failure after a boot started returns the cluster
 // with the error, so the next run reaches the same node.
 func (b *Bootstrapper) Create(
@@ -395,9 +396,13 @@ func (b *Bootstrapper) buildISO(ctx context.Context, name string, p *PKI) (strin
 
 // boot builds the customized ISO and boots it until the API answers, up to
 // Boot.Attempts times. A BMC failure is final; a silent boot is retried.
-// With a manual boot nothing is driven: the node is waited for once, for the
-// boot timeout. started reports whether a node may be running with this
-// PKI (a boot was issued, or a manual boot was waited for).
+// Each attempt's boot timeout starts once the media is attached, so an
+// upload to the BMC does not eat into it. Once the API answers the media is
+// ejected: the image holds the cluster's CA keys, and with
+// coreos.liveiso.fromram nothing reads it any more. With a manual boot
+// nothing is driven: the node is waited for once, for the boot timeout.
+// started reports whether a node may be running with this PKI (a boot was
+// issued, or a manual boot was waited for).
 func (b *Bootstrapper) boot(
 	ctx context.Context,
 	name string,
@@ -425,7 +430,14 @@ func (b *Bootstrapper) boot(
 	}
 
 	img := bmc.Image{Path: iso}
-	if b.cfg.Serve.enabled() {
+	source := iso
+	switch {
+	case b.cfg.Upload:
+		// Pushed to the BMC: no server, and the BMC need not reach this
+		// machine.
+		img.Upload = true
+		source = iso + " (uploaded to the BMC)"
+	case b.cfg.Serve.enabled():
 		srv, err := startISOServer(
 			b.cfg.Serve.Listen,
 			b.cfg.Serve.URL,
@@ -440,6 +452,7 @@ func (b *Bootstrapper) boot(
 		// node runs: the server lives for the boot only.
 		defer srv.Close()
 		img.URL = srv.URL()
+		source = img.URL
 	}
 	media := b.mediaBoot()
 	// An AMT redirection session is released once the system runs from
@@ -450,7 +463,7 @@ func (b *Bootstrapper) boot(
 			"%s: booting %s from %s (attempt %d/%d)",
 			name,
 			b.cfg.Machine.Hostname,
-			firstNonEmpty(img.URL, img.Path),
+			source,
 			attempt,
 			b.cfg.Boot.Attempts,
 		)
@@ -463,10 +476,19 @@ func (b *Bootstrapper) boot(
 		started = true
 		if err := b.waitAPI(ctx, name, kube, b.timeouts.Boot); err == nil {
 			b.logger.Printf(
-				"%s: %s answers; the node runs from RAM and no longer reads the media",
+				"%s: %s answers; the node runs from RAM and no longer reads the media: ejecting it",
 				name,
 				b.server(),
 			)
+			// The image holds the CA keys: off the BMC now, not at the
+			// pivot. Delete ejects again if this fails.
+			if err := media.Unmount(ctx); err != nil {
+				b.logger.Printf(
+					"%s: ejecting the media failed (it holds the cluster's CA keys; destroying the bootstrap ejects it again): %v",
+					name,
+					err,
+				)
+			}
 			return true, nil
 		} else if ctx.Err() != nil {
 			return true, ctx.Err()
@@ -479,15 +501,6 @@ func (b *Bootstrapper) boot(
 		b.cfg.Boot.Attempts,
 		ErrBootTimeout,
 	)
-}
-
-func firstNonEmpty(s ...string) string {
-	for _, v := range s {
-		if v != "" {
-			return v
-		}
-	}
-	return ""
 }
 
 // waitNodeReady waits for the API and a Ready node.
