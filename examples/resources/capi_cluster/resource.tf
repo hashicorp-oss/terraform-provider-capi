@@ -72,7 +72,8 @@ resource "capi_machine_deployment" "classy_default" {
   replicas = 2
 }
 
-# A workload cluster managed by a self-managed cluster of this configuration.
+# A workload cluster managed by a self-managed cluster of this configuration
+# (capi_cluster.kairos of resource_kairos_bootstrap.tf, below).
 resource "capi_cluster" "edge" {
   name               = "edge"
   kubernetes_version = "v1.34.0"

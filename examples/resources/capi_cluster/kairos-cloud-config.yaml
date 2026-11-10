@@ -1,5 +1,5 @@
 #cloud-config
-# Cloud-config for the disposable bootstrap node of kairos-bootstrap.tf
+# Cloud-config for the disposable bootstrap node of resource_kairos_bootstrap.tf
 # (management.bootstrap.type = "kairos"). Build the live ISO once with
 # AuroraBoot from a "standard" Kairos image (they ship k3s; "core" images do
 # not), embedding this file and putting kairos.ram on the live kernel command

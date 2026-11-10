@@ -1,5 +1,5 @@
 # Cilium values for a Talos cluster, used as the valuesTemplate of the Cilium
-# HelmChartProxy in kairos-bootstrap.tf (CAAPH installs the release on the
+# HelmChartProxy in resource_kairos_bootstrap.tf (CAAPH installs the release on the
 # cluster as soon as its control plane is initialized). Pair it with the
 # cni-none.yaml Talos patch in every machine config, which turns the built-in
 # flannel and kube-proxy off.
