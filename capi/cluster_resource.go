@@ -1046,6 +1046,7 @@ func (r *clusterResource) ValidateConfig(
 	mgmt, d := extractManagement(ctx, &data)
 	resp.Diagnostics.Append(d...)
 	validateManagementConnection(&data, mgmt, &resp.Diagnostics)
+	validateCoreOSConfig(ctx, mgmt, &resp.Diagnostics)
 	if mgmt != nil && !mgmt.Bootstrap.IsNull() && !mgmt.SelfManaged.IsUnknown() &&
 		!mgmt.SelfManaged.ValueBool() {
 		resp.Diagnostics.AddAttributeError(

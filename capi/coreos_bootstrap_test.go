@@ -518,6 +518,39 @@ func TestFinishedProviderSecrets(t *testing.T) {
 		&capi.ClusterResult{}, nil, true, nil)
 }
 
+// The coreos block's own rules surface at plan time; cross-field rules that
+// need the inventory wait for the apply.
+func TestClusterResource_ValidateConfig_CoreOS(t *testing.T) {
+	ctx := context.Background()
+	if diags := validateConfig(t, ctx, coreosData(ctx, t, true, nil)); diags.HasError() {
+		t.Fatalf("a well-formed coreos bootstrap: %v", diags)
+	}
+	noSum := coreosData(ctx, t, true, func(p *coreosParts) { p.iso.SHA256 = types.StringNull() })
+	if diags := validateConfig(
+		t,
+		ctx,
+		noSum,
+	); !hasErrorContaining(
+		diags,
+		"iso.sha256 is required",
+	) {
+		t.Errorf("an http(s) ISO without sha256 fails the plan: %v", diags)
+	}
+	unknownISO := coreosData(ctx, t, true, func(p *coreosParts) { p.iso = nil })
+	unknownISO.Management = func() types.Object {
+		mgmt, _ := extractManagement(ctx, unknownISO)
+		bs, _ := extractManagementBootstrap(ctx, mgmt)
+		c, _ := extractCoreOS(ctx, bs)
+		c.ISO = types.ObjectUnknown(coreosISOAttrTypes())
+		bs.CoreOS = mustObject(t, ctx, coreosAttrTypes(), *c)
+		mgmt.Bootstrap = mustObject(t, ctx, managementBootstrapAttrTypes(), *bs)
+		return mustObject(t, ctx, managementAttrTypes(), *mgmt)
+	}()
+	if diags := validateConfig(t, ctx, unknownISO); diags.HasError() {
+		t.Errorf("an iso known only at apply is not an error at plan: %v", diags)
+	}
+}
+
 // A resume whose state kept a CoreOS PKI plans provider_secrets unknown: the
 // pivot replaces it with the root credential. A resume holding only the root
 // credential keeps it planned as it is.

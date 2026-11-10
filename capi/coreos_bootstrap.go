@@ -279,16 +279,35 @@ func validateCoreOSBootstrap(
 			"management.bootstrap.type = \"coreos\" requires management.self_managed = true: the live node is disposable, so CAPI must pivot to the workload cluster before it is powered off.",
 		)
 	}
+	validateCoreOSBlock(ctx, bs, manual, diags)
+}
+
+// validateCoreOSBlock checks the coreos block on its own: what ValidateConfig
+// can report at plan time, and validateCoreOSBootstrap again at apply.
+func validateCoreOSBlock(
+	ctx context.Context,
+	bs *managementBootstrapModel,
+	manual bool,
+	diags *diag.Diagnostics,
+) {
+	const summary = "Invalid bootstrap configuration"
 	c, d := extractCoreOS(ctx, bs)
 	diags.Append(d...)
 	if c == nil {
-		diags.AddError(summary, "management.bootstrap.coreos is required when type = \"coreos\".")
+		if !bs.CoreOS.IsUnknown() {
+			diags.AddError(
+				summary,
+				"management.bootstrap.coreos is required when type = \"coreos\".",
+			)
+		}
 		return
 	}
 	iso, k3s, _, d := extractCoreOSParts(ctx, c)
 	diags.Append(d...)
 	if iso == nil {
-		diags.AddError(summary, "management.bootstrap.coreos.iso is required.")
+		if !c.ISO.IsUnknown() {
+			diags.AddError(summary, "management.bootstrap.coreos.iso is required.")
+		}
 	} else {
 		url := iso.URL.ValueString()
 		if !iso.URL.IsUnknown() && url == "" {
@@ -317,6 +336,21 @@ func validateCoreOSBootstrap(
 		)
 	}
 	validateWorkloadSelectors(ctx, "management.bootstrap.coreos.workloads", c.Workloads, diags)
+}
+
+// validateCoreOSConfig is the plan-time part of the coreos checks, for
+// ValidateConfig: the block of a known type = "coreos".
+func validateCoreOSConfig(ctx context.Context, mgmt *managementModel, diags *diag.Diagnostics) {
+	bs, d := extractManagementBootstrap(ctx, mgmt)
+	diags.Append(d...)
+	if bs == nil || bs.Type.IsUnknown() || bs.Type.ValueString() != bootstrapTypeCoreOS {
+		return
+	}
+	boot, d := extractBoot(ctx, bs)
+	diags.Append(d...)
+	manual := boot != nil && !boot.Method.IsUnknown() &&
+		boot.Method.ValueString() == string(bmc.BootMethodManual)
+	validateCoreOSBlock(ctx, bs, manual, diags)
 }
 
 // validateWorkloadSelectors checks a live node's workloads: every selector
