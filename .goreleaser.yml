@@ -15,7 +15,9 @@ builds:
   flags:
     - -trimpath
   ldflags:
-    - '-s -w -X main.version={{.Version}} -X main.commit={{.Commit}}'
+    # main.go declares only `version`; a -X for a variable that does not
+    # exist is dropped by the linker without a word.
+    - '-s -w -X main.version={{.Version}}'
   goos:
     - freebsd
     - windows
