@@ -186,6 +186,33 @@ func (c *ObjectClient) getCore(
 	return obj, nil
 }
 
+// conflictManagers names the field managers a server-side-apply conflict
+// reports (" (kubectl, capt-controller)"), read from the status causes the
+// API server attaches; "" when the error carries none.
+func conflictManagers(err error) string {
+	var status *apierrors.StatusError
+	if !errors.As(err, &status) || status.ErrStatus.Details == nil {
+		return ""
+	}
+	var managers []string
+	seen := map[string]bool{}
+	for _, cause := range status.ErrStatus.Details.Causes {
+		if cause.Type != meta_v1.CauseTypeFieldManagerConflict {
+			continue
+		}
+		manager := strings.TrimPrefix(cause.Message, "conflict with ")
+		if manager == "" || seen[manager] {
+			continue
+		}
+		seen[manager] = true
+		managers = append(managers, manager)
+	}
+	if len(managers) == 0 {
+		return ""
+	}
+	return " (" + strings.Join(managers, ", ") + ")"
+}
+
 // Apply server-side-applies obj under the client's field manager and
 // returns the live object. force takes ownership of fields another manager
 // holds; without it a conflict is an error naming that manager.
@@ -216,10 +243,11 @@ func (c *ObjectClient) Apply(
 	if err != nil {
 		if apierrors.IsConflict(err) {
 			return nil, fmt.Errorf(
-				"applying %s %s/%s: another field manager owns fields this configuration sets; set force_conflicts to take them over: %w",
+				"applying %s %s/%s: the object is owned by another field manager%s; take it over or set the resource's force option where it has one: %w",
 				gvk.Kind,
 				obj.GetNamespace(),
 				obj.GetName(),
+				conflictManagers(err),
 				err,
 			)
 		}

@@ -14,6 +14,7 @@ import (
 	apiextv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
+	meta_v1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
@@ -669,5 +670,62 @@ func TestObjectClient_PreferredGVK(t *testing.T) {
 		schema.GroupKind{Group: "nope.example", Kind: "Thing"},
 	); err == nil {
 		t.Error("an unserved kind must be an error")
+	}
+}
+
+// A server-side-apply conflict names the field managers the API server
+// reports and the way out, without naming an attribute only some resources
+// have.
+func TestObjectClient_ApplyConflictNamesTheManagers(t *testing.T) {
+	ctx := context.Background()
+	client, fake := newFakeObjectClient(t)
+	fake.PrependReactor("patch", "*", func(action k8stesting.Action) (bool, runtime.Object, error) {
+		pa, ok := action.(k8stesting.PatchAction)
+		if !ok || pa.GetPatchType() != k8stypes.ApplyPatchType {
+			return false, nil, nil
+		}
+		return true, nil, apierrors.NewApplyConflict([]meta_v1.StatusCause{
+			{
+				Type:    meta_v1.CauseTypeFieldManagerConflict,
+				Message: `conflict with "capt-controller" using v1alpha1`,
+				Field:   ".spec.interfaces",
+			},
+			{
+				Type:    meta_v1.CauseTypeFieldManagerConflict,
+				Message: `conflict with "capt-controller" using v1alpha1`,
+				Field:   ".metadata.labels.x",
+			},
+			{
+				Type:    meta_v1.CauseTypeFieldManagerConflict,
+				Message: `conflict with "kubectl"`,
+				Field:   ".spec.disks",
+			},
+		}, "Apply failed with 3 conflicts")
+	})
+	obj := testObject(gvkMachineTemplate, "worker-abc", map[string]any{"a": int64(1)})
+	_, err := client.Apply(ctx, obj, false)
+	if err == nil {
+		t.Fatal("want the conflict")
+	}
+	msg := err.Error()
+	for _, want := range []string{
+		"applying TinkerbellMachineTemplate capi/worker-abc",
+		`owned by another field manager ("capt-controller" using v1alpha1, "kubectl")`,
+		"take it over or set the resource's force option where it has one",
+	} {
+		if !strings.Contains(msg, want) {
+			t.Errorf("error %q lacks %q", msg, want)
+		}
+	}
+	if strings.Contains(msg, "force_conflicts") {
+		t.Errorf("error %q names an attribute only capi_object has", msg)
+	}
+	if !apierrors.IsConflict(err) {
+		t.Error("the API error must stay in the chain")
+	}
+
+	// A conflict without causes still says what to do.
+	if got := conflictManagers(errors.New("plain")); got != "" {
+		t.Errorf("conflictManagers(plain) = %q", got)
 	}
 }
