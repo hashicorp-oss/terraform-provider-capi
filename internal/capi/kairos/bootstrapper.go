@@ -203,6 +203,13 @@ func (b *Bootstrapper) Create(
 			name,
 			b.cfg.Machine.Address,
 		)
+		capi.OperationFrom(ctx).Eventf(
+			capi.EventNormal,
+			"NodeReused",
+			"%s already answers over SSH; reusing the live node %s",
+			b.cfg.Machine.Address,
+			b.cfg.Machine.Hostname,
+		)
 	} else if err := b.boot(ctx, name, node); err != nil {
 		return fail("boot", err)
 	}
@@ -260,15 +267,7 @@ func (b *Bootstrapper) boot(ctx context.Context, name string, node SSH) error {
 			b.cfg.Machine.Address,
 			b.cfg.ISO,
 		)
-		err := bmc.WaitFor(
-			ctx,
-			b.timeouts.Boot,
-			b.timeouts.Poll,
-			func(ctx context.Context) (bool, error) {
-				return b.answers(ctx, node), nil
-			},
-		)
-		if err != nil {
+		if err := b.waitSSH(ctx, node); err != nil {
 			if ctx.Err() != nil {
 				return ctx.Err()
 			}
@@ -277,6 +276,7 @@ func (b *Bootstrapper) boot(ctx context.Context, name string, node SSH) error {
 		return nil
 	}
 	media := b.mediaBoot()
+	op := capi.OperationFrom(ctx)
 	for attempt := 1; attempt <= b.cfg.Boot.Attempts; attempt++ {
 		b.logger.Printf(
 			"%s: booting %s from %s (attempt %d/%d)",
@@ -287,16 +287,26 @@ func (b *Bootstrapper) boot(ctx context.Context, name string, node SSH) error {
 			b.cfg.Boot.Attempts,
 		)
 		if err := media.Boot(ctx, b.cfg.ISO); err != nil {
+			op.Eventf(
+				capi.EventWarning,
+				"MediaBootFailed",
+				"booting %s from %s failed: %v",
+				b.cfg.Machine.Hostname,
+				b.cfg.ISO,
+				err,
+			)
 			return err
 		}
-		err := bmc.WaitFor(
-			ctx,
-			b.timeouts.Boot,
-			b.timeouts.Poll,
-			func(ctx context.Context) (bool, error) {
-				return b.answers(ctx, node), nil
-			},
+		op.Eventf(
+			capi.EventNormal,
+			"MediaBoot",
+			"booted %s from %s (attempt %d/%d)",
+			b.cfg.Machine.Hostname,
+			b.cfg.ISO,
+			attempt,
+			b.cfg.Boot.Attempts,
 		)
+		err := b.waitSSH(ctx, node)
 		if err == nil {
 			// The media stays attached (a storage-redirection session
 			// included) for the life of the node: the cloud-config is read
@@ -322,13 +332,37 @@ func (b *Bootstrapper) boot(ctx context.Context, name string, node SSH) error {
 	)
 }
 
+// waitSSH waits up to the boot timeout for the node to answer over SSH; the
+// wait is recorded in the context's Operation (a timeout is bmc.WaitFor's
+// error, or the context's).
+func (b *Bootstrapper) waitSSH(ctx context.Context, node SSH) (err error) {
+	wait := capi.OperationFrom(ctx).StartWait("SSH "+b.cfg.Machine.Address, "answers")
+	defer func() {
+		if err != nil && ctx.Err() == nil {
+			wait.Done(capi.MarkTimedOut(err))
+			return
+		}
+		wait.Done(err)
+	}()
+	return bmc.WaitFor(
+		ctx,
+		b.timeouts.Boot,
+		b.timeouts.Poll,
+		func(ctx context.Context) (bool, error) {
+			return b.answers(ctx, node), nil
+		},
+	)
+}
+
 // fetchKubeconfig reads the k3s kubeconfig once k3s has written it and
 // rewrites its server from the loopback address to the node's.
-func (b *Bootstrapper) fetchKubeconfig(ctx context.Context, node SSH) ([]byte, error) {
+func (b *Bootstrapper) fetchKubeconfig(ctx context.Context, node SSH) (_ []byte, err error) {
+	wait := capi.OperationFrom(ctx).StartWait("kubeconfig on "+b.cfg.Machine.Address, "published")
+	defer func() { wait.Done(err, ErrKubeconfigTimeout) }()
 	server := "https://" + net.JoinHostPort(b.cfg.Machine.Address, apiPort)
 	var raw []byte
 	var lastErr error
-	err := bmc.WaitFor(
+	err = bmc.WaitFor(
 		ctx,
 		b.timeouts.Kubeconfig,
 		b.timeouts.Poll,
@@ -373,12 +407,15 @@ func rewriteServer(raw []byte, server string) ([]byte, error) {
 	return clientcmd.Write(*cfg)
 }
 
-// waitKubernetes waits for the API server to answer and a node to be Ready.
-func (b *Bootstrapper) waitKubernetes(ctx context.Context, kubeconfigPath string) error {
+// waitKubernetes waits for the API server to answer and a node to be Ready;
+// the wait is recorded in the context's Operation.
+func (b *Bootstrapper) waitKubernetes(ctx context.Context, kubeconfigPath string) (err error) {
 	kube, err := b.kube(kubeconfigPath)
 	if err != nil {
 		return err
 	}
+	wait := capi.OperationFrom(ctx).StartWait("Node "+b.cfg.Machine.Hostname, "Ready")
+	defer func() { wait.Done(err, ErrKubernetesTimeout) }()
 	err = bmc.WaitFor(
 		ctx,
 		b.timeouts.Kubernetes,

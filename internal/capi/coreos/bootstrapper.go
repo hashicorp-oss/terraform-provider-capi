@@ -284,6 +284,13 @@ func (b *Bootstrapper) Create(
 			name,
 			b.server(),
 		)
+		capi.OperationFrom(ctx).Eventf(
+			capi.EventNormal,
+			"NodeReused",
+			"%s already answers with this cluster's credentials; reusing the live node %s",
+			b.server(),
+			b.cfg.Machine.Hostname,
+		)
 	} else if started, err := b.boot(ctx, name, p, kube); err != nil {
 		if !started {
 			_ = os.Remove(kubeconfigPath)
@@ -320,16 +327,19 @@ func (b *Bootstrapper) answers(ctx context.Context, kube Kube) bool {
 }
 
 // waitAPI waits up to timeout for the API to answer, logging every
-// Timeouts.Progress that it still waits.
+// Timeouts.Progress that it still waits; the wait is recorded in the
+// context's Operation.
 func (b *Bootstrapper) waitAPI(
 	ctx context.Context,
 	name string,
 	kube Kube,
 	timeout time.Duration,
-) error {
+) (err error) {
+	wait := capi.OperationFrom(ctx).StartWait("API "+b.server(), "answers")
+	defer func() { wait.Done(err, ErrBootTimeout) }()
 	start := time.Now()
 	last := start
-	err := bmc.WaitFor(ctx, timeout, b.timeouts.Poll, func(ctx context.Context) (bool, error) {
+	err = bmc.WaitFor(ctx, timeout, b.timeouts.Poll, func(ctx context.Context) (bool, error) {
 		if b.answers(ctx, kube) {
 			return true, nil
 		}
@@ -391,6 +401,12 @@ func (b *Bootstrapper) buildISO(ctx context.Context, name string, p *PKI) (strin
 		return "", false, err
 	}
 	b.logger.Printf("%s: customized ISO written to %s", name, dst)
+	capi.OperationFrom(ctx).Eventf(
+		capi.EventNormal,
+		"ISOBuilt",
+		"customized the Fedora CoreOS live ISO for %s",
+		b.cfg.Machine.Hostname,
+	)
 	return dst, work, nil
 }
 
@@ -458,6 +474,7 @@ func (b *Bootstrapper) boot(
 	// An AMT redirection session is released once the system runs from
 	// RAM (holding it floods the host with USB resets) and on failure.
 	defer media.Release()
+	op := capi.OperationFrom(ctx)
 	for attempt := 1; attempt <= b.cfg.Boot.Attempts; attempt++ {
 		b.logger.Printf(
 			"%s: booting %s from %s (attempt %d/%d)",
@@ -471,9 +488,26 @@ func (b *Bootstrapper) boot(
 			if errors.Is(err, bmc.ErrNoISOURL) {
 				err = fmt.Errorf("%w: %w", ErrNoServe, err)
 			}
+			op.Eventf(
+				capi.EventWarning,
+				"MediaBootFailed",
+				"booting %s from %s failed: %v",
+				b.cfg.Machine.Hostname,
+				source,
+				err,
+			)
 			return started, err
 		}
 		started = true
+		op.Eventf(
+			capi.EventNormal,
+			"MediaBoot",
+			"booted %s from %s (attempt %d/%d)",
+			b.cfg.Machine.Hostname,
+			source,
+			attempt,
+			b.cfg.Boot.Attempts,
+		)
 		if err := b.waitAPI(ctx, name, kube, b.timeouts.Boot); err == nil {
 			b.logger.Printf(
 				"%s: %s answers; the node runs from RAM and no longer reads the media: ejecting it",
@@ -487,6 +521,20 @@ func (b *Bootstrapper) boot(
 					"%s: ejecting the media failed (it holds the cluster's CA keys; destroying the bootstrap ejects it again): %v",
 					name,
 					err,
+				)
+				op.Eventf(
+					capi.EventWarning,
+					"MediaEjectFailed",
+					"ejecting the media from %s failed (destroying the bootstrap ejects it again): %v",
+					b.cfg.Machine.Hostname,
+					err,
+				)
+			} else {
+				op.Eventf(
+					capi.EventNormal,
+					"MediaEjected",
+					"%s runs from RAM; boot media ejected",
+					b.cfg.Machine.Hostname,
 				)
 			}
 			return true, nil
@@ -503,9 +551,12 @@ func (b *Bootstrapper) boot(
 	)
 }
 
-// waitNodeReady waits for the API and a Ready node.
-func (b *Bootstrapper) waitNodeReady(ctx context.Context, kube Kube) error {
-	err := bmc.WaitFor(
+// waitNodeReady waits for the API and a Ready node; the wait is recorded in
+// the context's Operation.
+func (b *Bootstrapper) waitNodeReady(ctx context.Context, kube Kube) (err error) {
+	wait := capi.OperationFrom(ctx).StartWait("Node "+b.cfg.Machine.Hostname, "Ready")
+	defer func() { wait.Done(err, ErrKubernetesTimeout) }()
+	err = bmc.WaitFor(
 		ctx,
 		b.timeouts.Kubernetes,
 		b.timeouts.Poll,

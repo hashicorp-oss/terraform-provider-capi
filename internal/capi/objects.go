@@ -283,17 +283,23 @@ func (c *ObjectClient) Patch(
 
 // WaitForConditions polls until every named condition is True. A timeout
 // reports each condition's current state and message, which is where a
-// controller explains itself.
+// controller explains itself, and is marked ErrWaitTimeout. The wait, and on
+// a timeout each named condition that is not True, go to the context's
+// Operation.
 func (c *ObjectClient) WaitForConditions(
 	ctx context.Context,
 	gvk schema.GroupVersionKind,
 	namespace, name string,
 	conditions []string,
 	opts WaitOptions,
-) error {
+) (err error) {
 	if len(conditions) == 0 {
 		return nil
 	}
+	op := OperationFrom(ctx)
+	target := gvk.Kind + " " + ObjectKey(namespace, name)
+	wait := op.StartWait(target, conditions...)
+	defer func() { wait.Done(err) }()
 	_, timeout, poll := waitDefaults(namespace, opts)
 	deadline := time.Now().Add(timeout)
 	var last *unstructured.Unstructured
@@ -309,7 +315,8 @@ func (c *ObjectClient) WaitForConditions(
 			}
 		}
 		if time.Now().After(deadline) {
-			return fmt.Errorf(
+			op.FailingConditions(target, last, conditions)
+			return MarkTimedOut(fmt.Errorf(
 				"%w: %s %s/%s did not reach %v within %v: %s",
 				ErrClusterNotReady,
 				gvk.Kind,
@@ -318,7 +325,7 @@ func (c *ObjectClient) WaitForConditions(
 				conditions,
 				timeout,
 				ConditionSummary(last, conditions),
-			)
+			))
 		}
 		select {
 		case <-ctx.Done():

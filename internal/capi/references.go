@@ -192,7 +192,8 @@ func (c *ObjectClient) ListTemplates(
 
 // CollectRetiredTemplates deletes the retired templates nothing in the
 // namespace references any more and returns the ones still referenced
-// (a MachineSet mid-rollout, a ClusterClass), to try again later.
+// (a MachineSet mid-rollout, a ClusterClass), to try again later. What it
+// deleted and kept are events of the context's Operation.
 func CollectRetiredTemplates(
 	ctx context.Context,
 	c *ObjectClient,
@@ -208,6 +209,30 @@ func CollectRetiredTemplates(
 		return retired, err
 	}
 	var kept []RecordedTemplate
+	var deleted []string
+	defer func() {
+		op := OperationFrom(ctx)
+		if len(deleted) > 0 {
+			op.Eventf(
+				EventNormal,
+				"TemplatesRetired",
+				"deleted replaced templates no longer in use: %s",
+				strings.Join(deleted, ", "),
+			)
+		}
+		if len(kept) > 0 {
+			names := make([]string, 0, len(kept))
+			for _, t := range kept {
+				names = append(names, t.Kind+"/"+t.Name)
+			}
+			op.Eventf(
+				EventNormal,
+				"TemplatesKept",
+				"replaced templates still in use, deleted by a later apply: %s",
+				strings.Join(names, ", "),
+			)
+		}
+	}()
 	for _, t := range retired {
 		if len(refs.Referrers(t.Kind, t.Name)) > 0 {
 			kept = append(kept, t)
@@ -215,8 +240,10 @@ func CollectRetiredTemplates(
 		}
 		gvk := schema.FromAPIVersionAndKind(t.APIVersion, t.Kind)
 		if err := c.Delete(ctx, gvk, namespace, t.Name); err != nil {
-			return append(kept, t), err
+			kept = append(kept, t)
+			return kept, err
 		}
+		deleted = append(deleted, t.Kind+"/"+t.Name)
 	}
 	return kept, nil
 }

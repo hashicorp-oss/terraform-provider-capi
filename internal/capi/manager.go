@@ -193,10 +193,15 @@ func (m *Manager) CreateCluster(
 	needsBootstrap := opts.ManagementKubeconfig == ""
 
 	// The workflow's progress, reported to the caller and carried by every
-	// error so a failed run can be recorded and resumed.
+	// error so a failed run can be recorded and resumed; a pivot's phases
+	// are events of the operation too.
+	op := OperationFrom(ctx)
 	phase := PhaseBootstrapping
 	advance := func(p Phase) {
 		phase = p
+		if needsBootstrap {
+			op.Eventf(EventNormal, "PhaseReached", "cluster %s reached phase %s", opts.Name, p)
+		}
 		if opts.OnPhase != nil {
 			opts.OnPhase(p)
 		}
@@ -259,6 +264,12 @@ func (m *Manager) CreateCluster(
 		}
 		cp.recordBootstrap(bootstrapCluster.Name)
 		mgmtCluster = bootstrapCluster
+		op.Eventf(
+			EventNormal,
+			"BootstrapReady",
+			"bootstrap cluster %s is up",
+			bootstrapCluster.Name,
+		)
 		m.logger.Printf(
 			"Bootstrap cluster created: %s (kubeconfig: %s)",
 			bootstrapCluster.Name,
@@ -294,12 +305,10 @@ func (m *Manager) CreateCluster(
 		}
 		if len(opts.BootstrapWorkloads) > 0 {
 			m.logger.Printf("Waiting for the workloads %s starts itself", mgmtCluster.Name)
-			if err := m.nodeStack.WaitReady(
-				ctx,
-				mgmtCluster,
-				opts.BootstrapWorkloads,
-				waitOpts,
-			); err != nil {
+			wait := op.StartWait("workloads on "+mgmtCluster.Name, "Ready")
+			err := m.nodeStack.WaitReady(ctx, mgmtCluster, opts.BootstrapWorkloads, waitOpts)
+			wait.Done(err)
+			if err != nil {
 				return fail(fmt.Errorf("waiting for the bootstrap node's workloads: %w", err))
 			}
 		}
@@ -390,25 +399,19 @@ func (m *Manager) CreateCluster(
 	switch {
 	case pivot:
 		m.logger.Printf("Waiting for cluster %s control plane to initialize", opts.Name)
-		if err := m.waiter.WaitForControlPlane(
-			ctx,
-			mgmtCluster,
-			opts.Name,
-			namespace,
-			waitOpts,
-		); err != nil {
+		wait := op.StartWait(
+			"Cluster "+ObjectKey(namespace, opts.Name),
+			controlPlaneInitializedCondition,
+		)
+		err := m.waiter.WaitForControlPlane(ctx, mgmtCluster, opts.Name, namespace, waitOpts)
+		wait.Done(err)
+		if err != nil {
 			return fail(fmt.Errorf("waiting for control plane: %w", err))
 		}
 		advance(PhaseControlPlaneInitialized)
 	case opts.WaitForReady:
 		m.logger.Printf("Waiting for cluster %s to become ready", opts.Name)
-		if err := m.waiter.WaitForClusterReady(
-			ctx,
-			mgmtCluster,
-			opts.Name,
-			namespace,
-			waitOpts,
-		); err != nil {
+		if err := m.waitClusterReady(ctx, mgmtCluster, opts.Name, namespace, waitOpts); err != nil {
 			return fail(fmt.Errorf("waiting for cluster readiness: %w", err))
 		}
 		m.logger.Printf("Cluster %s is ready", opts.Name)
@@ -473,6 +476,13 @@ func (m *Manager) CreateCluster(
 		if err := m.installer.Init(ctx, workloadCluster, initOpts); err != nil {
 			return fail(fmt.Errorf("installing CAPI on workload cluster for pivot: %w", err))
 		}
+		op.Eventf(
+			EventNormal,
+			"ProvidersInstalled",
+			"CAPI providers %s installed on cluster %s for the move",
+			providerList(opts.Providers.Keys()),
+			workloadCluster.Name,
+		)
 		if err := m.moveWithRetry(
 			ctx,
 			mgmtCluster,
@@ -620,7 +630,20 @@ func (m *Manager) finishPivot(
 				bootstrap.Name,
 				err,
 			)
+			OperationFrom(ctx).Eventf(
+				EventWarning,
+				"BootstrapDeleteFailed",
+				"bootstrap cluster %s left in place (a resume retries): %v",
+				bootstrap.Name,
+				err,
+			)
 		} else {
+			OperationFrom(ctx).Eventf(
+				EventNormal,
+				"BootstrapDeleted",
+				"bootstrap cluster %s deleted",
+				bootstrap.Name,
+			)
 			cp.Mark(StepBootstrapDeleted)
 			bootstrap = nil
 			result.BootstrapCluster = nil
@@ -639,18 +662,30 @@ func (m *Manager) finishPivot(
 	// here resumes against the cluster itself.
 	if opts.WaitForReady {
 		m.logger.Printf("Waiting for cluster %s to become ready", opts.Name)
-		if err := m.waiter.WaitForClusterReady(
-			ctx,
-			workload,
-			opts.Name,
-			namespace,
-			waitOpts,
-		); err != nil {
+		if err := m.waitClusterReady(ctx, workload, opts.Name, namespace, waitOpts); err != nil {
 			return failed(fmt.Errorf("waiting for cluster readiness after the pivot: %w", err))
 		}
 		m.logger.Printf("Cluster %s is ready", opts.Name)
 	}
 	return nil
+}
+
+// waitClusterReady is the waiter's WaitForClusterReady, recorded in the
+// context's Operation with the conditions it waits for.
+func (m *Manager) waitClusterReady(
+	ctx context.Context,
+	cluster *Cluster,
+	name, namespace string,
+	opts WaitOptions,
+) error {
+	conditions := opts.Conditions
+	if len(conditions) == 0 {
+		conditions = []string{strings.Join(clusterReadyConditions, " or ")}
+	}
+	wait := OperationFrom(ctx).StartWait("Cluster "+ObjectKey(namespace, name), conditions...)
+	err := m.waiter.WaitForClusterReady(ctx, cluster, name, namespace, opts)
+	wait.Done(err)
+	return err
 }
 
 // complete describes the cluster and reads its conditions on the cluster
@@ -704,6 +739,16 @@ func (m *Manager) reconcileProviders(
 		return fmt.Errorf("installing CAPI providers: %w", err)
 	}
 	m.logger.Printf("CAPI providers installed on %s", mgmtCluster.Name)
+	op := OperationFrom(ctx)
+	if keys := opts.Providers.Keys(); len(keys) > 0 {
+		op.Eventf(
+			EventNormal,
+			"ProvidersInstalled",
+			"clusterctl init on %s for %s",
+			mgmtCluster.Name,
+			providerList(keys),
+		)
+	}
 
 	if len(opts.UpgradeProviders) > 0 {
 		m.logger.Printf(
@@ -719,6 +764,13 @@ func (m *Manager) reconcileProviders(
 		if err := m.installer.Upgrade(ctx, mgmtCluster, up); err != nil {
 			return fmt.Errorf("upgrading CAPI providers: %w", err)
 		}
+		op.Eventf(
+			EventNormal,
+			"ProvidersUpgraded",
+			"clusterctl upgrade apply on %s for %s",
+			mgmtCluster.Name,
+			providerList(opts.UpgradeProviders),
+		)
 	}
 	if !opts.RemovedProviders.Empty() {
 		m.logger.Printf(
@@ -733,6 +785,13 @@ func (m *Manager) reconcileProviders(
 		); err != nil {
 			return fmt.Errorf("deleting CAPI providers: %w", err)
 		}
+		op.Eventf(
+			EventNormal,
+			"ProvidersRemoved",
+			"clusterctl delete on %s for %s",
+			mgmtCluster.Name,
+			providerList(opts.RemovedProviders.Keys()),
+		)
 	}
 	return nil
 }
@@ -1172,7 +1231,11 @@ func (m *Manager) handOver(
 	if err := m.applier.Pause(ctx, bootstrap, opts.Name, namespace); err != nil {
 		return fmt.Errorf("pausing cluster %s before the move: %w", opts.Name, err)
 	}
-	if err := m.quiescer.WaitForQuiescence(ctx, bootstrap, namespace, waitOpts); err != nil {
+	op := OperationFrom(ctx)
+	wait := op.StartWait("provisioning on "+bootstrap.Name, "idle")
+	err := m.quiescer.WaitForQuiescence(ctx, bootstrap, namespace, waitOpts)
+	wait.Done(err)
+	if err != nil {
 		return fmt.Errorf("waiting for provisioning to go idle before the move: %w", err)
 	}
 	advance(PhasePaused)
@@ -1189,24 +1252,34 @@ func (m *Manager) handOver(
 			if err := m.addons.Uninstall(ctx, bootstrap, opts.BootstrapAddons); err != nil {
 				return fmt.Errorf("uninstalling the bootstrap addons: %w", err)
 			}
+			op.Eventf(
+				EventNormal,
+				"BootstrapAddonsRemoved",
+				"bootstrap addons uninstalled from %s",
+				bootstrap.Name,
+			)
 		}
 		// What the node started itself is stopped, not uninstalled: its
 		// pods go, so its Tinkerbell stops answering DHCP.
 		if len(opts.BootstrapWorkloads) > 0 {
 			m.logger.Printf("Stopping the workloads %s started itself", bootstrap.Name)
-			if err := m.nodeStack.Stop(
-				ctx,
-				bootstrap,
-				opts.BootstrapWorkloads,
-				waitOpts,
-			); err != nil {
+			wait := op.StartWait("workloads on "+bootstrap.Name, "stopped")
+			err := m.nodeStack.Stop(ctx, bootstrap, opts.BootstrapWorkloads, waitOpts)
+			wait.Done(err)
+			if err != nil {
 				return fmt.Errorf("stopping the bootstrap node's workloads: %w", err)
 			}
 		}
 		cp.Mark(StepBootstrapAddonsRemoved)
 	}
 	m.logger.Printf("Waiting for the addons of cluster %s", workload.Name)
-	if err := m.waiter.WaitForAddons(ctx, bootstrap, opts.Name, namespace, waitOpts); err != nil {
+	wait = op.StartWait(
+		"addons of cluster "+ObjectKey(namespace, opts.Name),
+		"HelmReleaseProxy Ready",
+	)
+	err = m.waiter.WaitForAddons(ctx, bootstrap, opts.Name, namespace, waitOpts)
+	wait.Done(err)
+	if err != nil {
 		return fmt.Errorf("waiting for the workload cluster's addons before the move: %w", err)
 	}
 	advance(PhaseHandedOver)

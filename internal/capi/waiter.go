@@ -70,7 +70,7 @@ func (w *DynamicWaiter) WaitForControlPlane(
 		return &CAPIError{
 			Operation: op,
 			Cluster:   clusterName,
-			Err:       fmt.Errorf("%w: waiting for control plane: %v", ErrClusterNotReady, err),
+			Err:       fmt.Errorf("%w: waiting for control plane: %w", ErrClusterNotReady, err),
 		}
 	}
 	return nil
@@ -115,7 +115,7 @@ func (w *DynamicWaiter) WaitForWorkers(
 		}
 	}
 
-	return &CAPIError{
+	return MarkTimedOut(&CAPIError{
 		Operation: op,
 		Cluster:   clusterName,
 		Err: fmt.Errorf(
@@ -123,7 +123,7 @@ func (w *DynamicWaiter) WaitForWorkers(
 			ErrClusterNotReady,
 			timeout,
 		),
-	}
+	})
 }
 
 // WaitForClusterReady waits for the Cluster to report Available (v1beta2) or
@@ -172,7 +172,7 @@ func (w *DynamicWaiter) WaitForClusterReady(
 		return &CAPIError{
 			Operation: op,
 			Cluster:   clusterName,
-			Err:       fmt.Errorf("%w: waiting for cluster readiness: %v", ErrClusterNotReady, err),
+			Err:       fmt.Errorf("%w: waiting for cluster readiness: %w", ErrClusterNotReady, err),
 		}
 	}
 	return nil
@@ -287,7 +287,7 @@ func (w *DynamicWaiter) WaitForAddons(
 			return nil
 		}
 		if time.Now().After(deadline) {
-			return &CAPIError{
+			return MarkTimedOut(&CAPIError{
 				Operation: op,
 				Cluster:   clusterName,
 				Err: fmt.Errorf(
@@ -296,7 +296,7 @@ func (w *DynamicWaiter) WaitForAddons(
 					timeout,
 					strings.Join(pending, "; "),
 				),
-			}
+			})
 		}
 		select {
 		case <-ctx.Done():
@@ -474,7 +474,10 @@ func waitDefaults(namespace string, opts WaitOptions) (string, time.Duration, ti
 	return namespace, timeout, pollInterval
 }
 
-// waitForAnyCondition polls a resource until one of the condition types is True.
+// waitForAnyCondition polls a resource until one of the condition types is
+// True. A timeout is marked ErrWaitTimeout and records, in the context's
+// Operation, the named conditions the object carries (all of them when it
+// carries none).
 func (w *DynamicWaiter) waitForAnyCondition(
 	ctx context.Context,
 	dynClient dynamic.Interface,
@@ -484,11 +487,13 @@ func (w *DynamicWaiter) waitForAnyCondition(
 	timeout, pollInterval time.Duration,
 ) error {
 	deadline := time.Now().Add(timeout)
+	var last *unstructured.Unstructured
 	for time.Now().Before(deadline) {
 		obj, getErr := dynClient.Resource(gvr).
 			Namespace(namespace).
 			Get(ctx, resourceName, meta_v1.GetOptions{})
 		if getErr == nil {
+			last = obj
 			for _, conditionType := range conditionTypes {
 				if hasCondition(obj, conditionType, "True") {
 					return nil
@@ -503,16 +508,45 @@ func (w *DynamicWaiter) waitForAnyCondition(
 		}
 	}
 
-	return fmt.Errorf(
+	carried := conditionTypes
+	if last != nil {
+		var present []string
+		for _, c := range conditionTypes {
+			if hasCondition(last, c, "True") || hasCondition(last, c, "False") ||
+				hasCondition(last, c, "Unknown") {
+				present = append(present, c)
+			}
+		}
+		if len(present) > 0 {
+			carried = present
+		}
+	}
+	OperationFrom(ctx).FailingConditions(
+		waitTarget(gvr, namespace, resourceName),
+		last,
+		carried,
+	)
+	return MarkTimedOut(fmt.Errorf(
 		"timed out waiting for %s/%s condition %v",
 		gvr.Resource,
 		resourceName,
 		conditionTypes,
-	)
+	))
+}
+
+// waitTarget names a waited-for object for the Operation: the Cluster
+// `ns/name` for the clusters resource, else `resource ns/name`.
+func waitTarget(gvr schema.GroupVersionResource, namespace, name string) string {
+	kind := gvr.Resource
+	if kind == "clusters" {
+		kind = "Cluster"
+	}
+	return kind + " " + ObjectKey(namespace, name)
 }
 
 // waitForAllConditions polls until every named condition is True on the
-// resource; a timeout names the ones still missing.
+// resource; a timeout names the ones still missing, is marked
+// ErrWaitTimeout and records them in the context's Operation.
 func (w *DynamicWaiter) waitForAllConditions(
 	ctx context.Context,
 	dynClient dynamic.Interface,
@@ -523,12 +557,14 @@ func (w *DynamicWaiter) waitForAllConditions(
 ) error {
 	deadline := time.Now().Add(timeout)
 	var missing []string
+	var last *unstructured.Unstructured
 	for time.Now().Before(deadline) {
 		missing = missing[:0]
 		obj, getErr := dynClient.Resource(gvr).
 			Namespace(namespace).
 			Get(ctx, resourceName, meta_v1.GetOptions{})
 		if getErr == nil {
+			last = obj
 			for _, conditionType := range conditionTypes {
 				if !hasCondition(obj, conditionType, "True") {
 					missing = append(missing, conditionType)
@@ -546,13 +582,18 @@ func (w *DynamicWaiter) waitForAllConditions(
 		}
 	}
 
-	return fmt.Errorf(
+	OperationFrom(ctx).FailingConditions(
+		waitTarget(gvr, namespace, resourceName),
+		last,
+		conditionTypes,
+	)
+	return MarkTimedOut(fmt.Errorf(
 		"timed out waiting for %s/%s conditions %v (not True: %v)",
 		gvr.Resource,
 		resourceName,
 		conditionTypes,
 		missing,
-	)
+	))
 }
 
 // areMachineDeploymentsReady checks if all machine deployments for the cluster have desired replicas ready.
