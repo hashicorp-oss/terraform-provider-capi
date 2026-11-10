@@ -290,7 +290,7 @@ func TemplateObject(
 			err,
 		)
 	}
-	name := base + "-" + h
+	name := objectNameBase(base) + "-" + h
 	if recorded.Name != "" && recorded.Hash == h {
 		name = recorded.Name
 	}
@@ -309,6 +309,24 @@ func TemplateObject(
 		APIVersion: gvk.GroupVersion().String(),
 		Kind:       gvk.Kind,
 	}, nil
+}
+
+// objectNameBase makes base usable in an object name (an RFC 1123
+// subdomain): lower case, with every character other than a-z, 0-9, '-'
+// and '.' replaced by '-'. A worker class may be named amd64_amd, which a
+// ClusterClass accepts as a class name but not in the name of the
+// template rendered for it.
+func objectNameBase(base string) string {
+	return strings.Map(func(r rune) rune {
+		switch {
+		case r >= 'a' && r <= 'z', r >= '0' && r <= '9', r == '-', r == '.':
+			return r
+		case r >= 'A' && r <= 'Z':
+			return r + ('a' - 'A')
+		default:
+			return '-'
+		}
+	}, base)
 }
 
 // topologyOnClassRef generates a Cluster whose spec.topology refers to an

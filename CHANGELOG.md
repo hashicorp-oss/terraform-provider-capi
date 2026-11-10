@@ -56,6 +56,7 @@ All notable changes to this project will be documented in this file.
 
 ### 🐛 Bug Fixes
 
+- **Generated template names are valid object names.** A worker class named `amd64_amd` rendered `TinkerbellMachineTemplate` `talos-amd64_amd-<hash>`, which the API server rejects; the class name is now lower-cased with anything outside `[a-z0-9.-]` replaced by `-` in the template name (`talos-amd64-amd-<hash>`). Names an import recorded are kept.
 - **A bootstrap node a BMC reports off after its power-off is powered on, not power-cycled.** The media boot chose between power-on and power-cycle from the power state read before it powered the node off, so it cycled a machine it had just turned off. A BMC that reports the state truthfully refuses that (the NanoKVM: "Command not supported in present state: Off"). The state is now read again just before the node is started; a cycle is left for a node still reported on.
 - **`ephemeral.capi_kubeconfig` no longer fails runs longer than about an hour.** It asked Terraform to renew it without implementing renewal; it now asks for none, and the certificate outlasts the run.
 - **A resumed self-managed create no longer reinstalls the bootstrap Tinkerbell** after the handover removed it, and **no longer re-applies the cluster to an emptied bootstrap** after `clusterctl move`.
