@@ -3,7 +3,7 @@
 # SPDX-License-Identifier: MPL-2.0
 #
 # Rebuilds coreos-fixture.iso.gz: a tiny ISO 9660 image laid out like a
-# Fedora CoreOS live ISO (coreos/igninfo.json naming an 8 KiB Ignition embed
+# Fedora CoreOS live ISO (coreos/igninfo.json naming a 64 KiB Ignition embed
 # area, coreos/kargs.json naming two 256-byte karg areas inside
 # EFI/fedora/grub.cfg and isolinux/isolinux.cfg), built the way the
 # distribution builds its own: genisoimage-compatible options, Rock Ridge and
@@ -78,7 +78,7 @@ cat >"$root/coreos/kargs.json" <<EOF
 EOF
 
 # The embed area: zeros, as the distribution ships it.
-dd if=/dev/zero of="$root/images/ignition.img" bs=1024 count=8 2>/dev/null
+dd if=/dev/zero of="$root/images/ignition.img" bs=1024 count=64 2>/dev/null
 printf 'not a kernel\n' >"$root/images/pxeboot/vmlinuz"
 printf 'not an initrd\n' >"$root/images/pxeboot/initrd.img"
 

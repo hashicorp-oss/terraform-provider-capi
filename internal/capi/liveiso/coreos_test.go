@@ -21,11 +21,11 @@ import (
 // The fixture is a tiny ISO laid out like a Fedora CoreOS live ISO, built by
 // testdata/mkfixture.sh (xorriso -as mkisofs -R -J, as genisoimage builds
 // the real one: an 8.3 primary tree under Rock Ridge and Joliet names). Its
-// Ignition embed area is images/ignition.img, 8 KiB of zeros; its karg areas
+// Ignition embed area is images/ignition.img, 64 KiB of zeros; its karg areas
 // are 256 bytes at fixtureGrubOffset of EFI/fedora/grub.cfg and
 // fixtureIsolinuxOffset of isolinux/isolinux.cfg, holding fixtureDefault.
 const (
-	fixtureIgnitionArea   = 8192
+	fixtureIgnitionArea   = 65536
 	fixtureKargsSize      = 256
 	fixtureGrubOffset     = 82
 	fixtureIsolinuxOffset = 145
@@ -334,7 +334,7 @@ func TestCoreOSPatches_TooLarge(t *testing.T) {
 		base64.StdEncoding.EncodeToString(noise),
 	)
 	_, err := CoreOSPatches(bytes.NewReader(raw), CoreOSOptions{Ignition: ign})
-	if !errors.Is(err, ErrTooLarge) || !strings.Contains(err.Error(), "holds 8192") {
+	if !errors.Is(err, ErrTooLarge) || !strings.Contains(err.Error(), "holds 65536") {
 		t.Errorf("err = %v", err)
 	}
 
