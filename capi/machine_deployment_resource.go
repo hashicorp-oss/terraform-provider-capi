@@ -18,8 +18,6 @@ import (
 	"github.com/hashicorp/terraform-plugin-framework/resource"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/booldefault"
-	"github.com/hashicorp/terraform-plugin-framework/resource/schema/listplanmodifier"
-	"github.com/hashicorp/terraform-plugin-framework/resource/schema/objectplanmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/planmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/stringplanmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/schema/validator"
@@ -386,9 +384,11 @@ func (r *machineDeploymentResource) Schema(
 				},
 			},
 			"status": schema.SingleNestedAttribute{
-				MarkdownDescription: "The MachineDeployment's status: refreshed by every read, carried over unchanged by a plan.",
+				MarkdownDescription: "The MachineDeployment's status: refreshed by every read; an update that changes what it renders from returns it fresh, any other plan carries it over unchanged.",
 				Computed:            true,
-				PlanModifiers:       []planmodifier.Object{objectplanmodifier.UseStateForUnknown()},
+				PlanModifiers: []planmodifier.Object{
+					useStateForUnknownUnlessChangedFunc(nodeGroupManifestInputs),
+				},
 				Attributes: map[string]schema.Attribute{
 					"phase":               schema.StringAttribute{Computed: true},
 					"replicas":            schema.Int64Attribute{Computed: true},
@@ -398,9 +398,11 @@ func (r *machineDeploymentResource) Schema(
 				},
 			},
 			"conditions": schema.ListNestedAttribute{
-				MarkdownDescription: "The MachineDeployment's conditions: refreshed by every read, carried over unchanged by a plan.",
+				MarkdownDescription: "The MachineDeployment's conditions: refreshed by every read; an update that changes what it renders from returns it fresh, any other plan carries it over unchanged.",
 				Computed:            true,
-				PlanModifiers:       []planmodifier.List{listplanmodifier.UseStateForUnknown()},
+				PlanModifiers: []planmodifier.List{
+					useStateForUnknownUnlessChangedFunc(nodeGroupManifestInputs),
+				},
 				NestedObject: schema.NestedAttributeObject{
 					Attributes: map[string]schema.Attribute{
 						"type":    schema.StringAttribute{Computed: true},

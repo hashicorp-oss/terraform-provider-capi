@@ -17,7 +17,6 @@ import (
 	"github.com/hashicorp/terraform-plugin-framework/resource"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/booldefault"
-	"github.com/hashicorp/terraform-plugin-framework/resource/schema/dynamicplanmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/planmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/stringdefault"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/stringplanmodifier"
@@ -81,6 +80,18 @@ type objectResourceModel struct {
 // objectObservations are the capi_object attributes an update returns as
 // planned (observations.go).
 var objectObservations = []string{"manifest", "status"}
+
+// objectManifestInputs are the attributes the object renders from: a plan
+// that changes none of them carries `manifest` and `status` over.
+var objectManifestInputs = []path.Path{
+	path.Root("api_version"),
+	path.Root("kind"),
+	path.Root("name"),
+	path.Root("namespace"),
+	path.Root("labels"),
+	path.Root("annotations"),
+	path.Root("spec"),
+}
 
 // objectSeedModel is capi_object's `seed`.
 type objectSeedModel struct {
@@ -194,15 +205,7 @@ func (r *objectResource) Schema(
 				MarkdownDescription: "The applied object as YAML. Kept as it is by an update that changes none of `api_version`, `kind`, `name`, `namespace`, `labels`, `annotations` and `spec`.",
 				Computed:            true,
 				PlanModifiers: []planmodifier.String{
-					useStateForUnknownUnlessChanged(
-						path.Root("api_version"),
-						path.Root("kind"),
-						path.Root("name"),
-						path.Root("namespace"),
-						path.Root("labels"),
-						path.Root("annotations"),
-						path.Root("spec"),
-					),
+					useStateForUnknownUnlessChanged(objectManifestInputs...),
 				},
 			},
 			"uid": schema.StringAttribute{
@@ -211,10 +214,10 @@ func (r *objectResource) Schema(
 				PlanModifiers:       []planmodifier.String{stringplanmodifier.UseStateForUnknown()},
 			},
 			"status": schema.DynamicAttribute{
-				MarkdownDescription: "The object's `status`, as read: refreshed by every read, carried over unchanged by a plan.",
+				MarkdownDescription: "The object's `status`, as read: refreshed by every read; an update that changes what it renders from returns it fresh, any other plan carries it over unchanged.",
 				Computed:            true,
 				PlanModifiers: []planmodifier.Dynamic{
-					dynamicplanmodifier.UseStateForUnknown(),
+					useStateForUnknownUnlessChanged(objectManifestInputs...),
 				},
 			},
 			"last_operation": lastOperationAttribute(),

@@ -19,8 +19,6 @@ import (
 	"github.com/hashicorp/terraform-plugin-framework/resource"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/booldefault"
-	"github.com/hashicorp/terraform-plugin-framework/resource/schema/listplanmodifier"
-	"github.com/hashicorp/terraform-plugin-framework/resource/schema/objectplanmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/planmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/stringdefault"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/stringplanmodifier"
@@ -90,6 +88,22 @@ type helmChartProxyResourceModel struct {
 // helmChartProxyObservations are the capi_helm_chart_proxy attributes an
 // update returns as planned (observations.go).
 var helmChartProxyObservations = []string{"manifest", "status", "conditions"}
+
+// helmChartProxyManifestInputs are the attributes the proxy renders from: a
+// plan that changes none of them carries `manifest`, `status` and
+// `conditions` over.
+var helmChartProxyManifestInputs = []path.Path{
+	path.Root("name"),
+	path.Root("namespace"),
+	path.Root("cluster").AtName("name"),
+	path.Root("cluster_selector"),
+	path.Root("chart"),
+	path.Root("release"),
+	path.Root("strategy"),
+	path.Root("options"),
+	path.Root("credentials"),
+	path.Root("tls"),
+}
 
 // helmChartModel is the chart block.
 type helmChartModel struct {
@@ -469,24 +483,15 @@ func (r *helmChartProxyResource) Schema(
 				MarkdownDescription: "The applied object as YAML. Kept as it is by an update that changes nothing it renders from.",
 				Computed:            true,
 				PlanModifiers: []planmodifier.String{
-					useStateForUnknownUnlessChanged(
-						path.Root("name"),
-						path.Root("namespace"),
-						path.Root("cluster").AtName("name"),
-						path.Root("cluster_selector"),
-						path.Root("chart"),
-						path.Root("release"),
-						path.Root("strategy"),
-						path.Root("options"),
-						path.Root("credentials"),
-						path.Root("tls"),
-					),
+					useStateForUnknownUnlessChanged(helmChartProxyManifestInputs...),
 				},
 			},
 			"status": schema.SingleNestedAttribute{
-				MarkdownDescription: "The clusters matched and the release on each: refreshed by every read, carried over unchanged by a plan.",
+				MarkdownDescription: "The clusters matched and the release on each: refreshed by every read; an update that changes what it renders from returns it fresh, any other plan carries it over unchanged.",
 				Computed:            true,
-				PlanModifiers:       []planmodifier.Object{objectplanmodifier.UseStateForUnknown()},
+				PlanModifiers: []planmodifier.Object{
+					useStateForUnknownUnlessChanged(helmChartProxyManifestInputs...),
+				},
 				Attributes: map[string]schema.Attribute{
 					"matching_clusters": schema.ListAttribute{
 						ElementType: types.StringType,
@@ -513,9 +518,11 @@ func (r *helmChartProxyResource) Schema(
 				},
 			},
 			"conditions": schema.ListNestedAttribute{
-				MarkdownDescription: "The object's conditions: refreshed by every read, carried over unchanged by a plan.",
+				MarkdownDescription: "The object's conditions: refreshed by every read; an update that changes what it renders from returns it fresh, any other plan carries it over unchanged.",
 				Computed:            true,
-				PlanModifiers:       []planmodifier.List{listplanmodifier.UseStateForUnknown()},
+				PlanModifiers: []planmodifier.List{
+					useStateForUnknownUnlessChanged(helmChartProxyManifestInputs...),
+				},
 				NestedObject: schema.NestedAttributeObject{
 					Attributes: map[string]schema.Attribute{
 						"type":    schema.StringAttribute{Computed: true},

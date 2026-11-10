@@ -211,7 +211,8 @@ func TestObjectResource_PlanCarriesObservationsOver(t *testing.T) {
 	wantCarried(t, planned, priorState, "status", "manifest", "uid", "id")
 	wantUnknown(t, planned, "last_operation")
 
-	// A spec change renders a new manifest; status still carries over.
+	// A spec change renders a new manifest and the update returns the
+	// status it reads after the apply: both are planned unknown.
 	changed := config
 	spec, d := dynamicFromMap(map[string]any{"agentID": "aa:bb:cc:dd:ee:02"})
 	if d.HasError() {
@@ -219,8 +220,8 @@ func TestObjectResource_PlanCarriesObservationsOver(t *testing.T) {
 	}
 	changed.Spec = spec
 	planned = planChange(t, "capi_object", s, priorRaw, modelRaw(t, s, &changed))
-	wantCarried(t, planned, priorState, "status")
-	wantUnknown(t, planned, "manifest", "last_operation")
+	wantCarried(t, planned, priorState, "uid", "id")
+	wantUnknown(t, planned, "status", "manifest", "last_operation")
 }
 
 // Update returns the planned status exactly (Terraform refuses anything
@@ -498,11 +499,13 @@ func TestMachineDeploymentResource_PlanCarriesObservationsOver(t *testing.T) {
 	wantCarried(t, planned, priorState, "status", "conditions", "object_name", "manifest", "id")
 	wantUnknown(t, planned, "last_operation")
 
+	// A scale renders a new manifest and the update returns the status and
+	// conditions it reads after the rollout.
 	scaled := config
 	scaled.Replicas = types.Int64Value(3)
 	planned = planChange(t, "capi_machine_deployment", s, priorRaw, modelRaw(t, s, &scaled))
-	wantCarried(t, planned, priorState, "status", "conditions", "object_name")
-	wantUnknown(t, planned, "manifest", "last_operation")
+	wantCarried(t, planned, priorState, "object_name")
+	wantUnknown(t, planned, "status", "conditions", "manifest", "last_operation")
 }
 
 // Direct mode renders the version into the MachineDeployment: a version

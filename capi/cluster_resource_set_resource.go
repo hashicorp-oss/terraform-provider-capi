@@ -20,9 +20,7 @@ import (
 	"github.com/hashicorp/terraform-plugin-framework/resource"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/booldefault"
-	"github.com/hashicorp/terraform-plugin-framework/resource/schema/listplanmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/mapplanmodifier"
-	"github.com/hashicorp/terraform-plugin-framework/resource/schema/objectplanmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/planmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/stringdefault"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/stringplanmodifier"
@@ -92,6 +90,19 @@ type clusterResourceSetResourceModel struct {
 // resourceSetObservations are the capi_cluster_resource_set attributes an
 // update returns as planned (observations.go).
 var resourceSetObservations = []string{"manifest", "objects", "status", "conditions"}
+
+// resourceSetManifestInputs are the attributes the set renders from: a plan
+// that changes none of them carries `manifest`, `status` and `conditions`
+// over.
+var resourceSetManifestInputs = []path.Path{
+	path.Root("name"),
+	path.Root("namespace"),
+	path.Root("cluster").AtName("name"),
+	path.Root("cluster_selector"),
+	path.Root("strategy"),
+	path.Root("manifests"),
+	path.Root("secrets"),
+}
 
 // resourceSetWaitModel is the wait block.
 type resourceSetWaitModel struct {
@@ -262,15 +273,7 @@ func (r *clusterResourceSetResource) Schema(
 				MarkdownDescription: "The applied ClusterResourceSet as YAML. Kept as it is by an update that changes nothing it renders from.",
 				Computed:            true,
 				PlanModifiers: []planmodifier.String{
-					useStateForUnknownUnlessChanged(
-						path.Root("name"),
-						path.Root("namespace"),
-						path.Root("cluster").AtName("name"),
-						path.Root("cluster_selector"),
-						path.Root("strategy"),
-						path.Root("manifests"),
-						path.Root("secrets"),
-					),
+					useStateForUnknownUnlessChanged(resourceSetManifestInputs...),
 				},
 			},
 			"objects": schema.ListNestedAttribute{
@@ -289,9 +292,11 @@ func (r *clusterResourceSetResource) Schema(
 				},
 			},
 			"status": schema.SingleNestedAttribute{
-				MarkdownDescription: "What each matched cluster's binding reports: refreshed by every read, carried over unchanged by a plan.",
+				MarkdownDescription: "What each matched cluster's binding reports: refreshed by every read; an update that changes what it renders from returns it fresh, any other plan carries it over unchanged.",
 				Computed:            true,
-				PlanModifiers:       []planmodifier.Object{objectplanmodifier.UseStateForUnknown()},
+				PlanModifiers: []planmodifier.Object{
+					useStateForUnknownUnlessChanged(resourceSetManifestInputs...),
+				},
 				Attributes: map[string]schema.Attribute{
 					"clusters": schema.ListNestedAttribute{
 						Computed: true,
@@ -319,9 +324,11 @@ func (r *clusterResourceSetResource) Schema(
 				},
 			},
 			"conditions": schema.ListNestedAttribute{
-				MarkdownDescription: "The object's conditions: refreshed by every read, carried over unchanged by a plan.",
+				MarkdownDescription: "The object's conditions: refreshed by every read; an update that changes what it renders from returns it fresh, any other plan carries it over unchanged.",
 				Computed:            true,
-				PlanModifiers:       []planmodifier.List{listplanmodifier.UseStateForUnknown()},
+				PlanModifiers: []planmodifier.List{
+					useStateForUnknownUnlessChanged(resourceSetManifestInputs...),
+				},
 				NestedObject: schema.NestedAttributeObject{
 					Attributes: map[string]schema.Attribute{
 						"type":    schema.StringAttribute{Computed: true},

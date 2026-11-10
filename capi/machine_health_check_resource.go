@@ -17,8 +17,6 @@ import (
 	"github.com/hashicorp/terraform-plugin-framework/path"
 	"github.com/hashicorp/terraform-plugin-framework/resource"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema"
-	"github.com/hashicorp/terraform-plugin-framework/resource/schema/listplanmodifier"
-	"github.com/hashicorp/terraform-plugin-framework/resource/schema/objectplanmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/planmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/stringplanmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/schema/validator"
@@ -75,6 +73,22 @@ type machineHealthCheckResourceModel struct {
 // healthCheckObservations are the capi_machine_health_check attributes an
 // update returns as planned (observations.go).
 var healthCheckObservations = []string{"manifest", "status", "conditions"}
+
+// healthCheckManifestInputs are the attributes the check renders from: a
+// plan that changes none of them carries `manifest`, `status` and
+// `conditions` over.
+var healthCheckManifestInputs = []path.Path{
+	path.Root("cluster").AtName("name"),
+	path.Root("cluster").AtName("namespace"),
+	path.Root("name"),
+	path.Root("machine_deployment"),
+	path.Root("control_plane"),
+	path.Root("selector"),
+	path.Root("node_startup_timeout"),
+	path.Root("unhealthy_node_conditions"),
+	path.Root("unhealthy_machine_conditions"),
+	path.Root("remediation"),
+}
 
 // unhealthyConditionModel is one unhealthy node or machine condition.
 type unhealthyConditionModel struct {
@@ -314,24 +328,15 @@ func (r *machineHealthCheckResource) Schema(
 				MarkdownDescription: "The applied object as YAML. Kept as it is by an update that changes nothing it renders from.",
 				Computed:            true,
 				PlanModifiers: []planmodifier.String{
-					useStateForUnknownUnlessChanged(
-						path.Root("cluster").AtName("name"),
-						path.Root("cluster").AtName("namespace"),
-						path.Root("name"),
-						path.Root("machine_deployment"),
-						path.Root("control_plane"),
-						path.Root("selector"),
-						path.Root("node_startup_timeout"),
-						path.Root("unhealthy_node_conditions"),
-						path.Root("unhealthy_machine_conditions"),
-						path.Root("remediation"),
-					),
+					useStateForUnknownUnlessChanged(healthCheckManifestInputs...),
 				},
 			},
 			"status": schema.SingleNestedAttribute{
-				MarkdownDescription: "The object's status: refreshed by every read, carried over unchanged by a plan.",
+				MarkdownDescription: "The object's status: refreshed by every read; an update that changes what it renders from returns it fresh, any other plan carries it over unchanged.",
 				Computed:            true,
-				PlanModifiers:       []planmodifier.Object{objectplanmodifier.UseStateForUnknown()},
+				PlanModifiers: []planmodifier.Object{
+					useStateForUnknownUnlessChanged(healthCheckManifestInputs...),
+				},
 				Attributes: map[string]schema.Attribute{
 					"expected_machines":    schema.Int64Attribute{Computed: true},
 					"current_healthy":      schema.Int64Attribute{Computed: true},
@@ -343,9 +348,11 @@ func (r *machineHealthCheckResource) Schema(
 				},
 			},
 			"conditions": schema.ListNestedAttribute{
-				MarkdownDescription: "The object's conditions: refreshed by every read, carried over unchanged by a plan.",
+				MarkdownDescription: "The object's conditions: refreshed by every read; an update that changes what it renders from returns it fresh, any other plan carries it over unchanged.",
 				Computed:            true,
-				PlanModifiers:       []planmodifier.List{listplanmodifier.UseStateForUnknown()},
+				PlanModifiers: []planmodifier.List{
+					useStateForUnknownUnlessChanged(healthCheckManifestInputs...),
+				},
 				NestedObject: schema.NestedAttributeObject{
 					Attributes: map[string]schema.Attribute{
 						"type":    schema.StringAttribute{Computed: true},
