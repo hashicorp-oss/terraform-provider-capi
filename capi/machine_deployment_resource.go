@@ -692,7 +692,7 @@ func (r *machineDeploymentResource) Update(
 		return
 	}
 	if takeOver != nil {
-		addTakeOverWarning(ctx, &resp.Diagnostics, takeOver.Summary())
+		addTakeOverWarning(ctx, &resp.Diagnostics, takeOver)
 		resp.Diagnostics.Append(clearImportMarker(ctx, resp.Private)...)
 	}
 	lo, d := op.value(ctx, "", resp.Diagnostics)

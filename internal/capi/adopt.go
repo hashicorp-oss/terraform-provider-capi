@@ -426,7 +426,10 @@ func (c classString) String() string { return c.Namespace + "/" + c.Name }
 
 // ManagesItself reports whether a Cluster holds its own Cluster object: the
 // management cluster the client reaches and the one the Cluster's
-// kubeconfig Secret reaches have the same kube-system namespace (UID).
+// kubeconfig Secret reaches have the same kube-system namespace (UID). Both
+// reads go by the fixed core resource, without discovery on either cluster,
+// so a workload endpoint the caller cannot reach costs no more than ctx
+// allows (capi_cluster probes this on every refresh).
 func ManagesItself(
 	ctx context.Context,
 	client *ObjectClient,
@@ -437,12 +440,11 @@ func ManagesItself(
 		return false, err
 	}
 	defer cleanup()
-	nsGVK := schema.GroupVersionKind{Version: "v1", Kind: "Namespace"}
-	mgmt, err := client.Get(ctx, nsGVK, "", "kube-system")
+	mgmt, err := client.getCore(ctx, namespacesGVR, "", "kube-system")
 	if err != nil {
 		return false, err
 	}
-	own, err := workload.Get(ctx, nsGVK, "", "kube-system")
+	own, err := workload.getCore(ctx, namespacesGVR, "", "kube-system")
 	if err != nil {
 		return false, err
 	}

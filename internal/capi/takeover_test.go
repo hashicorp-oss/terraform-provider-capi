@@ -6,13 +6,18 @@ package capi
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"reflect"
+	"strings"
 	"testing"
 
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	meta_v1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	k8stypes "k8s.io/apimachinery/pkg/types"
+	dynamicfake "k8s.io/client-go/dynamic/fake"
 	k8stesting "k8s.io/client-go/testing"
 )
 
@@ -81,12 +86,17 @@ func TestTakeOverEntries_StripsWhatThisManagerOwns(t *testing.T) {
 				`"f:workers":{"f:machineDeployments":{"k:{\"name\":\"md\"}":{".":{},"f:name":{}}}}}}}`),
 	}
 
-	got, taken, changed, err := takeOverEntries(entries, DefaultFieldManager)
+	got, taken, skipped, changed, err := takeOverEntries(entries, DefaultFieldManager)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !changed || !reflect.DeepEqual(taken, []string{"terraform"}) {
-		t.Fatalf("changed = %v, taken = %v; want true, [terraform]", changed, taken)
+	if !changed || !reflect.DeepEqual(taken, []string{"terraform"}) || len(skipped) != 0 {
+		t.Fatalf(
+			"changed = %v, taken = %v, skipped = %v; want true, [terraform], none",
+			changed,
+			taken,
+			skipped,
+		)
 	}
 	want := decodeJSON(t,
 		`{"f:metadata":{"f:labels":{"f:team":{}}},"f:spec":{"f:topology":{`+
@@ -152,13 +162,23 @@ func TestTakeOverEntries_LeavesOtherOwnersAlone(t *testing.T) {
 	status.Subresource = "status"
 	entries = append(entries, status)
 
-	got, taken, changed, err := takeOverEntries(entries, DefaultFieldManager)
+	got, taken, skipped, changed, err := takeOverEntries(entries, DefaultFieldManager)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if changed || len(taken) != 0 || !reflect.DeepEqual(got, entries) {
 		t.Errorf("changed = %v, taken = %v: update managers, another version, the status "+
 			"subresource and this provider's own managers keep their fields", changed, taken)
+	}
+	// Only the applying manager at another version is reported: it keeps
+	// a share this provider cannot compare, which the user should know.
+	want := []skippedManager{{
+		Manager:    "terraform",
+		APIVersion: "cluster.x-k8s.io/v1beta1",
+		AppliedAt:  clusterV1beta2,
+	}}
+	if !reflect.DeepEqual(skipped, want) {
+		t.Errorf("skipped = %+v, want %+v", skipped, want)
 	}
 }
 
@@ -174,7 +194,7 @@ func TestTakeOverEntries_DropsAManagerLeftWithNothing(t *testing.T) {
 		fieldsEntry(t, "terraform", meta_v1.ManagedFieldsOperationApply, clusterV1beta2,
 			`{"f:spec":{"f:topology":{"f:version":{}}}}`),
 	}
-	got, taken, changed, err := takeOverEntries(entries, DefaultFieldManager)
+	got, taken, _, changed, err := takeOverEntries(entries, DefaultFieldManager)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -192,8 +212,8 @@ func TestTakeOverEntries_NothingBeforeThisManagerApplied(t *testing.T) {
 	entries := []meta_v1.ManagedFieldsEntry{
 		fieldsEntry(t, "terraform", meta_v1.ManagedFieldsOperationApply, clusterV1beta2, ours),
 	}
-	_, taken, changed, err := takeOverEntries(entries, DefaultFieldManager)
-	if err != nil || changed || len(taken) != 0 {
+	_, taken, skipped, changed, err := takeOverEntries(entries, DefaultFieldManager)
+	if err != nil || changed || len(taken) != 0 || len(skipped) != 0 {
 		t.Errorf("changed = %v, taken = %v, err = %v; want no change", changed, taken, err)
 	}
 }
@@ -204,14 +224,14 @@ var gvkTestCluster = schema.GroupVersionKind{
 	Kind:    "Cluster",
 }
 
-func coOwnedCluster(t *testing.T, manager string) *unstructured.Unstructured {
+func coOwnedCluster(t *testing.T) *unstructured.Unstructured {
 	t.Helper()
 	obj := testObject(gvkTestCluster, "talos", map[string]any{
 		"topology": map[string]any{"version": "v1.37.0"},
 	})
 	obj.SetResourceVersion("7")
 	obj.SetManagedFields([]meta_v1.ManagedFieldsEntry{
-		fieldsEntry(t, manager, meta_v1.ManagedFieldsOperationApply, clusterV1beta2,
+		fieldsEntry(t, "test-manager", meta_v1.ManagedFieldsOperationApply, clusterV1beta2,
 			`{"f:spec":{"f:topology":{"f:version":{}}}}`),
 		fieldsEntry(t, "terraform", meta_v1.ManagedFieldsOperationApply, clusterV1beta2,
 			`{"f:spec":{"f:topology":{"f:version":{},"f:classRef":{}}}}`),
@@ -230,7 +250,7 @@ func storedFields(t *testing.T, client *ObjectClient) any {
 }
 
 func TestObjectClient_TakeOver(t *testing.T) {
-	client, _ := newFakeObjectClient(t, coOwnedCluster(t, "test-manager"))
+	client, _ := newFakeObjectClient(t, coOwnedCluster(t))
 
 	taken, err := client.TakeOver(context.Background(), gvkTestCluster, "capi", "talos")
 	if err != nil {
@@ -246,7 +266,7 @@ func TestObjectClient_TakeOver(t *testing.T) {
 }
 
 func TestObjectClient_ApplyTakesOverInTakeOverMode(t *testing.T) {
-	client, _ := newFakeObjectClient(t, coOwnedCluster(t, "test-manager"))
+	client, _ := newFakeObjectClient(t, coOwnedCluster(t))
 	report := &TakeOverReport{}
 
 	obj := testObject(gvkTestCluster, "talos", map[string]any{
@@ -266,12 +286,110 @@ func TestObjectClient_ApplyTakesOverInTakeOverMode(t *testing.T) {
 	}
 
 	// Without take-over mode an apply leaves the other manager's share.
-	client2, _ := newFakeObjectClient(t, coOwnedCluster(t, "test-manager"))
+	client2, _ := newFakeObjectClient(t, coOwnedCluster(t))
 	if _, err := client2.Apply(context.Background(), obj, false); err != nil {
 		t.Fatal(err)
 	}
 	if got := storedFields(t, client2); reflect.DeepEqual(got, want) {
 		t.Error("a plain apply took fields over")
+	}
+}
+
+// conflictOnce makes the first managedFields (JSON) patch on clusters answer
+// 409, as a controller writing in between would; applies and later patches
+// pass through.
+func conflictOnce(fake *dynamicfake.FakeDynamicClient) {
+	conflicted := false
+	fake.PrependReactor(
+		"patch",
+		"clusters",
+		func(action k8stesting.Action) (bool, runtime.Object, error) {
+			pa, ok := action.(k8stesting.PatchAction)
+			if !ok || pa.GetPatchType() != k8stypes.JSONPatchType || conflicted {
+				return false, nil, nil
+			}
+			conflicted = true
+			return true, nil, apierrors.NewConflict(
+				schema.GroupResource{Group: "cluster.x-k8s.io", Resource: "clusters"},
+				pa.GetName(),
+				errors.New("the object has been modified"),
+			)
+		},
+	)
+}
+
+// A conflict on the managedFields patch re-reads the object and retries;
+// a failed re-read is an error naming the object, not a panic.
+func TestObjectClient_TakeOver_RetriesAfterAConflict(t *testing.T) {
+	client, fake := newFakeObjectClient(t, coOwnedCluster(t))
+	conflictOnce(fake)
+	taken, err := client.TakeOver(context.Background(), gvkTestCluster, "capi", "talos")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(taken, []string{"terraform"}) {
+		t.Errorf("taken = %v, want [terraform] after the retry", taken)
+	}
+
+	client, fake = newFakeObjectClient(t, coOwnedCluster(t))
+	conflictOnce(fake)
+	reads := 0
+	fake.PrependReactor(
+		"get",
+		"clusters",
+		func(k8stesting.Action) (bool, runtime.Object, error) {
+			// The first read succeeds; the re-read after the conflict fails.
+			if reads++; reads == 1 {
+				return false, nil, nil
+			}
+			return true, nil, apierrors.NewServiceUnavailable("etcd leader changed")
+		},
+	)
+	_, err = client.TakeOver(context.Background(), gvkTestCluster, "capi", "talos")
+	if err == nil || !strings.Contains(err.Error(), "re-reading Cluster capi/talos") ||
+		!strings.Contains(err.Error(), "etcd leader changed") {
+		t.Errorf("err = %v, want the failed re-read naming the Cluster", err)
+	}
+}
+
+// An old manager recorded at another API version keeps its fields and is
+// reported as skipped, even when nothing was taken.
+func TestObjectClient_ApplyReportsManagersAtAnotherVersion(t *testing.T) {
+	obj := testObject(gvkTestCluster, "talos", map[string]any{
+		"topology": map[string]any{"version": "v1.37.0"},
+	})
+	obj.SetResourceVersion("7")
+	obj.SetManagedFields([]meta_v1.ManagedFieldsEntry{
+		fieldsEntry(t, "test-manager", meta_v1.ManagedFieldsOperationApply, clusterV1beta2,
+			`{"f:spec":{"f:topology":{"f:version":{}}}}`),
+		fieldsEntry(t, "terraform", meta_v1.ManagedFieldsOperationApply, "cluster.x-k8s.io/v1beta1",
+			`{"f:spec":{"f:topology":{"f:version":{}}}}`),
+	})
+	client, _ := newFakeObjectClient(t, obj)
+	report := &TakeOverReport{}
+	if _, err := client.WithTakeOver(report).Apply(context.Background(), obj, false); err != nil {
+		t.Fatal(err)
+	}
+	if got := report.Taken(); len(got) != 0 {
+		t.Errorf("taken = %+v, want nothing: the versions differ", got)
+	}
+	want := []SkippedFields{{
+		Kind:       "Cluster",
+		Namespace:  "capi",
+		Name:       "talos",
+		Manager:    "terraform",
+		APIVersion: "cluster.x-k8s.io/v1beta1",
+		AppliedAt:  clusterV1beta2,
+	}}
+	if got := report.Skipped(); !reflect.DeepEqual(got, want) {
+		t.Errorf("skipped = %+v, want %+v", got, want)
+	}
+	if got, want := report.SkippedSummary(), "Cluster capi/talos: terraform at "+
+		"cluster.x-k8s.io/v1beta1 (this provider applies at cluster.x-k8s.io/v1beta2)"; got != want {
+		t.Errorf("SkippedSummary() = %q, want %q", got, want)
+	}
+	if got := storedFields(t, client); got == nil {
+		t.Error("the old manager's entry at the other version was stripped")
 	}
 }
 

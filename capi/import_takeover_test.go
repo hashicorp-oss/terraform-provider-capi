@@ -47,16 +47,40 @@ func TestTakeOverAfterImport(t *testing.T) {
 }
 
 func TestAddTakeOverWarning(t *testing.T) {
+	ctx := context.Background()
 	var diags diag.Diagnostics
-	addTakeOverWarning(context.Background(), &diags, "")
+	addTakeOverWarning(ctx, &diags, &capi.TakeOverReport{})
+	addTakeOverWarnings(ctx, &diags, "", "")
 	if diags.WarningsCount() != 0 {
 		t.Errorf("warned with nothing taken: %v", diags)
 	}
 
-	addTakeOverWarning(context.Background(), &diags, "Cluster tinkerbell/talos from terraform")
+	addTakeOverWarnings(ctx, &diags, "Cluster tinkerbell/talos from terraform", "")
 	if diags.WarningsCount() != 1 ||
 		!strings.Contains(diags[0].Detail(), "Cluster tinkerbell/talos from terraform") {
 		t.Errorf("diags = %v, want one warning naming the Cluster and the old manager", diags)
+	}
+
+	// Nothing taken, but a manager at another API version keeps its share:
+	// the user is told, so the leftover fields are not a surprise later.
+	diags = nil
+	op := capi.NewOperation()
+	skipped := "Cluster tinkerbell/talos: terraform at cluster.x-k8s.io/v1beta1 " +
+		"(this provider applies at cluster.x-k8s.io/v1beta2)"
+	addTakeOverWarnings(capi.WithOperation(ctx, op), &diags, "", skipped)
+	if diags.WarningsCount() != 1 || !strings.Contains(diags[0].Detail(), skipped) ||
+		!strings.Contains(diags[0].Summary(), "still owned") {
+		t.Errorf("diags = %v, want one warning naming the skipped manager", diags)
+	}
+	if ev := op.Record().Events; len(ev) != 1 || ev[0].Reason != "FieldsNotTakenOver" {
+		t.Errorf("events = %+v, want FieldsNotTakenOver", ev)
+	}
+
+	// Both at once: two warnings.
+	diags = nil
+	addTakeOverWarnings(ctx, &diags, "ConfigMap tinkerbell/pool from terraform", skipped)
+	if diags.WarningsCount() != 2 {
+		t.Errorf("diags = %v, want a warning for each", diags)
 	}
 }
 

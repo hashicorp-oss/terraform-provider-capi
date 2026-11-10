@@ -1,5 +1,8 @@
 # Synthetic CAPD (docker) and kubeadm CRDs at the v1beta2 contract. KubeadmControlPlane
 # references its machine template the contract way (machineTemplate.spec.infrastructureRef).
+# CAPD >= v1.10 ships the Dev* kinds (an in-memory backend) next to the Docker*
+# ones under the same provider label, as clusterctl labels every object of a
+# release; a docker cluster must still resolve to the Docker* kinds.
 apiVersion: apiextensions.k8s.io/v1
 kind: CustomResourceDefinition
 metadata:
@@ -63,6 +66,78 @@ spec:
     listKind: DockerMachineTemplateList
     plural: dockermachinetemplates
     singular: dockermachinetemplate
+  scope: Namespaced
+  versions:
+    - name: v1beta1
+      served: true
+      storage: false
+    - name: v1beta2
+      served: true
+      storage: true
+---
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  name: devclusters.infrastructure.cluster.x-k8s.io
+  labels:
+    cluster.x-k8s.io/provider: infrastructure-docker
+    cluster.x-k8s.io/v1beta1: v1beta1
+    cluster.x-k8s.io/v1beta2: v1beta2
+spec:
+  group: infrastructure.cluster.x-k8s.io
+  names:
+    kind: DevCluster
+    listKind: DevClusterList
+    plural: devclusters
+    singular: devcluster
+  scope: Namespaced
+  versions:
+    - name: v1beta1
+      served: true
+      storage: false
+    - name: v1beta2
+      served: true
+      storage: true
+---
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  name: devclustertemplates.infrastructure.cluster.x-k8s.io
+  labels:
+    cluster.x-k8s.io/provider: infrastructure-docker
+    cluster.x-k8s.io/v1beta1: v1beta1
+    cluster.x-k8s.io/v1beta2: v1beta2
+spec:
+  group: infrastructure.cluster.x-k8s.io
+  names:
+    kind: DevClusterTemplate
+    listKind: DevClusterTemplateList
+    plural: devclustertemplates
+    singular: devclustertemplate
+  scope: Namespaced
+  versions:
+    - name: v1beta1
+      served: true
+      storage: false
+    - name: v1beta2
+      served: true
+      storage: true
+---
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  name: devmachinetemplates.infrastructure.cluster.x-k8s.io
+  labels:
+    cluster.x-k8s.io/provider: infrastructure-docker
+    cluster.x-k8s.io/v1beta1: v1beta1
+    cluster.x-k8s.io/v1beta2: v1beta2
+spec:
+  group: infrastructure.cluster.x-k8s.io
+  names:
+    kind: DevMachineTemplate
+    listKind: DevMachineTemplateList
+    plural: devmachinetemplates
+    singular: devmachinetemplate
   scope: Namespaced
   versions:
     - name: v1beta1

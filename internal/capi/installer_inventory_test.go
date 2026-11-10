@@ -5,6 +5,8 @@ package capi
 
 import (
 	"context"
+	"reflect"
+	"strings"
 	"testing"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -67,6 +69,56 @@ func TestClusterctlInstaller_Installed(t *testing.T) {
 		if got := providerTypeFromClusterctl(in); got != want {
 			t.Errorf("%s -> %s, want %s", in, got, want)
 		}
+	}
+}
+
+// An unpinned provider already installed is pinned to its installed version
+// before init, so clusterctl skips it as an exact match (instead of refusing
+// to install today's latest over it) and its component URL names that
+// release, with no GitHub API call to resolve "latest".
+func TestPinInstalledVersions(t *testing.T) {
+	providers := ProviderSet{}
+	providers.Add(ProviderConfig{Name: "cluster-api", Type: ProviderTypeCore, Version: "v1.14.0"})
+	providers.Add(ProviderConfig{Name: "tinkerbell", Type: ProviderTypeInfrastructure})
+	providers.Add(ProviderConfig{Name: "talos", Type: ProviderTypeBootstrap})
+	providers.Add(ProviderConfig{Name: "talos", Type: ProviderTypeControlPlane, Version: "v0.7.1"})
+	list := installedList(
+		installed("capi-system", "cluster-api", clusterctlv1.CoreProviderType, "v1.13.2"),
+		installed("capt-system", "tinkerbell", clusterctlv1.InfrastructureProviderType, "v0.10.4"),
+		installed("cacppt-system", "talos", clusterctlv1.ControlPlaneProviderType, "v0.6.0"),
+	)
+
+	got := pinInstalledVersions(providers, list)
+	versions := map[ProviderKey]string{}
+	for _, p := range got.All() {
+		versions[ProviderKey{Type: p.Type, Name: p.Name}] = p.Version
+	}
+	want := map[ProviderKey]string{
+		{Type: ProviderTypeCore, Name: "cluster-api"}:          "v1.14.0", // pinned: kept
+		{Type: ProviderTypeInfrastructure, Name: "tinkerbell"}: "v0.10.4", // unpinned, installed
+		{Type: ProviderTypeBootstrap, Name: "talos"}:           "",        // not installed: latest
+		{Type: ProviderTypeControlPlane, Name: "talos"}:        "v0.7.1",  // pinned: a mismatch to upgrade
+	}
+	if !reflect.DeepEqual(versions, want) {
+		t.Errorf("versions = %v, want %v", versions, want)
+	}
+	if mismatched := versionMismatches(got, list); len(mismatched) != 2 {
+		t.Errorf("mismatches = %v, want the core and the control plane only", mismatched)
+	}
+	tink, _ := got.Find(ProviderKey{Type: ProviderTypeInfrastructure, Name: "tinkerbell"})
+	u, err := ResolveFetchURL(
+		tink,
+		"https://github.com/tinkerbell/cluster-api-provider-tinkerbell/releases/latest/infrastructure-components.yaml",
+	)
+	if err != nil || !strings.Contains(u, "/releases/v0.10.4/") {
+		t.Errorf("fetch URL = %q, %v; want the installed tag", u, err)
+	}
+	if len(providers[ProviderTypeInfrastructure]) != 1 ||
+		providers[ProviderTypeInfrastructure][0].Version != "" {
+		t.Error("the caller's set was changed")
+	}
+	if got := pinInstalledVersions(providers, nil); !reflect.DeepEqual(got, providers) {
+		t.Errorf("no inventory: %v, want the set unchanged", got)
 	}
 }
 

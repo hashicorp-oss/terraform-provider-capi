@@ -29,12 +29,16 @@ var ErrNoKubeconfig = errors.New("no kubeconfig for cluster")
 
 // ClusterKubeconfig reads a workload cluster's kubeconfig from the
 // `<cluster>-kubeconfig` Secret CAPI writes on the management cluster, the
-// way `clusterctl get kubeconfig` does.
+// way `clusterctl get kubeconfig` does. The Secret is read by its fixed
+// core resource, with no discovery round trip.
 func (c *ObjectClient) ClusterKubeconfig(
 	ctx context.Context,
 	namespace, cluster string,
 ) ([]byte, error) {
-	secret, err := c.Get(ctx, SecretGVK, namespace, cluster+"-kubeconfig")
+	if namespace == "" {
+		namespace = "default"
+	}
+	secret, err := c.getCore(ctx, secretsGVR, namespace, cluster+"-kubeconfig")
 	if errors.Is(err, ErrObjectNotFound) {
 		return nil, fmt.Errorf(
 			"%w: Secret %s/%s-kubeconfig is not on %s",

@@ -6,6 +6,7 @@ package capi
 import (
 	"context"
 	"encoding/json"
+	"reflect"
 	"testing"
 
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -181,15 +182,69 @@ func TestCustomizeManager_FeatureGates(t *testing.T) {
 	cMap := containers[0].(map[string]any)
 	args := cMap["args"].([]any)
 
+	// Gates in key order, whatever order the map iterates in.
+	want := "--feature-gates=ClusterTopology=false,MachinePool=true"
 	found := false
 	for _, a := range args {
-		s := a.(string)
-		if len(s) > len("--feature-gates=") && s[:len("--feature-gates=")] == "--feature-gates=" {
+		if a == want {
 			found = true
 		}
 	}
 	if !found {
-		t.Errorf("expected --feature-gates arg, got args: %v", args)
+		t.Errorf("expected %s, got args: %v", want, args)
+	}
+}
+
+// Map-valued arguments render in key order on every run, so the Deployment
+// a clusterctl upgrade re-renders is byte-identical and nothing rolls.
+func TestCustomizeArgs_Deterministic(t *testing.T) {
+	render := func() ([]any, []any) {
+		objs := []unstructured.Unstructured{makeDeployment("test-controller-manager")}
+		objs, err := customizeManager(objs, &ManagerConfig{
+			FeatureGates: map[string]bool{"Zeta": true, "Alpha": false, "Mid": true},
+			AdditionalArgs: map[string]string{
+				"--zz-last": "1", "--aa-first": "2", "metrics-bind-addr": ":8080",
+			},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		objs, err = customizeDeployment(objs, &DeploymentConfig{
+			Containers: []ContainerConfig{{
+				Name: "manager",
+				Args: map[string]string{"--sync-period": "5m", "--leader-elect": "false"},
+			}},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		containers, _, _ := unstructured.NestedSlice(
+			objs[0].Object, "spec", "template", "spec", "containers",
+		)
+		manager, ok := containers[0].(map[string]any)
+		if !ok {
+			t.Fatalf("container = %T", containers[0])
+		}
+		args, ok := manager["args"].([]any)
+		if !ok {
+			t.Fatalf("args = %T", manager["args"])
+		}
+		return args, args
+	}
+	want := []any{
+		"--leader-elect=false",
+		"--v=1",
+		"--feature-gates=Alpha=false,Mid=true,Zeta=true",
+		"--aa-first=2",
+		"--zz-last=1",
+		"--metrics-bind-addr=:8080",
+		"--sync-period=5m",
+	}
+	for i := 0; i < 20; i++ {
+		got, _ := render()
+		if !reflect.DeepEqual(got, want) {
+			t.Fatalf("render %d: args = %v, want %v", i, got, want)
+		}
 	}
 }
 
@@ -611,9 +666,12 @@ func TestNewCustomizingRepoFactory_KeysByTypeAndName(t *testing.T) {
 	}
 	factory := NewCustomizingRepoFactory(configClient, customizations)
 
+	// Pinned tags: a "latest" URL makes clusterctl resolve the release over
+	// the network (proxy.golang.org, then the GitHub API, a minute of
+	// retries each offline), which wrapping by key does not need.
 	bootstrap := config.NewProvider(
 		"talos",
-		"https://github.com/siderolabs/cluster-api-bootstrap-provider-talos/releases/latest/bootstrap-components.yaml",
+		"https://github.com/siderolabs/cluster-api-bootstrap-provider-talos/releases/v0.10.4/bootstrap-components.yaml",
 		clusterctlv1.BootstrapProviderType,
 	)
 	client, err := factory(ctx, clusterctlclient.RepositoryClientFactoryInput{Provider: bootstrap})
@@ -630,7 +688,7 @@ func TestNewCustomizingRepoFactory_KeysByTypeAndName(t *testing.T) {
 
 	plain := config.NewProvider(
 		"kubeadm",
-		"https://github.com/kubernetes-sigs/cluster-api/releases/latest/bootstrap-components.yaml",
+		"https://github.com/kubernetes-sigs/cluster-api/releases/v1.14.0/bootstrap-components.yaml",
 		clusterctlv1.BootstrapProviderType,
 	)
 	client, err = factory(ctx, clusterctlclient.RepositoryClientFactoryInput{Provider: plain})

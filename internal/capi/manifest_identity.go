@@ -60,8 +60,7 @@ func InventoryManifest(opts CreateClusterOptions, afterPivot bool) ([]byte, erro
 // Namespaced reports whether a kind is namespaced on the cluster.
 func (c *ObjectClient) Namespaced(gvk schema.GroupVersionKind) (bool, error) {
 	mapping, err := c.mapper.RESTMapping(gvk.GroupKind(), gvk.Version)
-	if err != nil && c.resetMapper != nil {
-		c.resetMapper()
+	if c.retryMapping(err) {
 		mapping, err = c.mapper.RESTMapping(gvk.GroupKind(), gvk.Version)
 	}
 	if err != nil {
@@ -211,8 +210,7 @@ func claimedHardware(ctx context.Context, c *ObjectClient, id ObjectIdentity) (b
 // for kinds outside the CAPI provider catalog (Tinkerbell's Hardware, say).
 func (c *ObjectClient) PreferredGVK(gk schema.GroupKind) (schema.GroupVersionKind, error) {
 	mapping, err := c.mapper.RESTMapping(gk)
-	if err != nil && c.resetMapper != nil {
-		c.resetMapper()
+	if c.retryMapping(err) {
 		mapping, err = c.mapper.RESTMapping(gk)
 	}
 	if err != nil {

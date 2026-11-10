@@ -64,11 +64,11 @@ func (q *TinkerbellQuiescer) WaitForQuiescence(
 			return nil
 		}
 		if time.Now().After(deadline) {
-			return fmt.Errorf(
+			return MarkTimedOut(fmt.Errorf(
 				"timed out waiting for Tinkerbell workflows to finish in %s: %s",
 				namespace,
 				strings.Join(active, ", "),
-			)
+			))
 		}
 		select {
 		case <-ctx.Done():

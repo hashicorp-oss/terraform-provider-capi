@@ -583,7 +583,7 @@ func (r *hardwareResource) Update(
 		return
 	}
 	if takeOver != nil {
-		addTakeOverWarning(ctx, &resp.Diagnostics, takeOver.Summary())
+		addTakeOverWarning(ctx, &resp.Diagnostics, takeOver)
 		resp.Diagnostics.Append(clearImportMarker(ctx, resp.Private)...)
 	}
 	// A BMC removed from the configuration takes its objects with it.
