@@ -67,6 +67,10 @@ const (
 	DefaultRetries   = 3
 	DefaultRetryBase = 500 * time.Millisecond
 	DefaultRetryMax  = 5 * time.Second
+	// DefaultUploadTimeout bounds an ISO upload to a BMC (Redfish
+	// InsertMedia with TransferMethod=Upload), staging and mounting
+	// included: a live ISO of about 1 GiB at a few MiB/s, with room.
+	DefaultUploadTimeout = 30 * time.Minute
 )
 
 // BootConfig controls how a machine is booted into an image.

@@ -71,9 +71,10 @@ type bmcSession interface {
 }
 
 const (
-	defaultBMCTimeout  = 90 * time.Second
-	perProviderTimeout = 30 * time.Second
-	virtualMediaKindCD = "CD"
+	defaultBMCTimeout     = 90 * time.Second
+	perProviderTimeout    = 30 * time.Second
+	defaultUploadProgress = 30 * time.Second
+	virtualMediaKindCD    = "CD"
 )
 
 // Lib implements Client with a fresh bmclib session per operation.
@@ -82,6 +83,10 @@ type Lib struct {
 	logger     *log.Logger
 	timeout    time.Duration
 	newSession func() bmcSession
+	// uploadTimeout bounds UploadMedia's POST; uploadProgress is how often
+	// it logs the bytes sent.
+	uploadTimeout  time.Duration
+	uploadProgress time.Duration
 
 	mu sync.Mutex
 	// provider is the bmclib provider that opened successfully; later
@@ -137,7 +142,13 @@ func New(creds Credentials, logger *log.Logger) *Lib {
 	if logger == nil {
 		logger = log.New(log.Writer(), "[bmc] ", log.LstdFlags)
 	}
-	b := &Lib{creds: creds, logger: logger, timeout: defaultBMCTimeout}
+	b := &Lib{
+		creds:          creds,
+		logger:         logger,
+		timeout:        defaultBMCTimeout,
+		uploadTimeout:  DefaultUploadTimeout,
+		uploadProgress: defaultUploadProgress,
+	}
 
 	host, port, scheme, err := parseAddress(creds.Address)
 	if err != nil {

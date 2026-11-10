@@ -135,3 +135,84 @@ func TestBootImage_PathOnlyNeedsAMT(t *testing.T) {
 		t.Errorf("no reference at all: %v", err)
 	}
 }
+
+// uploadingClient is a recordingClient that takes uploads (MediaUploader).
+type uploadingClient struct {
+	recordingClient
+}
+
+func (c *uploadingClient) UploadMedia(_ context.Context, path string) (bool, error) {
+	c.calls = append(c.calls, "upload:"+path)
+	return false, nil
+}
+
+func (c *uploadingClient) MediaInserted(context.Context, string) (bool, error) {
+	c.calls = append(c.calls, "inserted?")
+	return true, nil
+}
+
+func TestBootImage_UploadsTheLocalCopy(t *testing.T) {
+	img := Image{Path: "/tmp/x.iso", Upload: true}
+
+	up := &uploadingClient{}
+	m := quietMediaBoot(up)
+	if err := m.BootImage(context.Background(), img); err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.Join(
+		up.calls,
+		",",
+	); got != "eject,upload:/tmp/x.iso,boot-device:cdrom,power-on" {
+		t.Errorf("upload: calls = %s", got)
+	}
+	up.calls = nil
+	if err := m.Unmount(context.Background()); err != nil ||
+		strings.Join(up.calls, ",") != "eject" {
+		t.Errorf("unmount ejects the uploaded image: %v %v", up.calls, err)
+	}
+
+	// The URL is not used when the image is uploaded.
+	withURL := &uploadingClient{}
+	img.URL = "http://runner:8087/x.iso"
+	if err := quietMediaBoot(withURL).BootImage(context.Background(), img); err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.Join(withURL.calls, ","); strings.Contains(got, "insert:") ||
+		!strings.Contains(got, "upload:/tmp/x.iso") {
+		t.Errorf("upload with a URL: calls = %s", got)
+	}
+
+	// Intel AMT streams the local copy whatever Upload says.
+	amt := &uploadingClient{recordingClient: recordingClient{amt: true}}
+	m = quietMediaBoot(amt)
+	if err := m.BootImage(
+		context.Background(),
+		Image{Path: "/tmp/x.iso", Upload: true},
+	); err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.Join(amt.calls, ","); got != "eject,redirect:/tmp/x.iso,power-on" {
+		t.Errorf("AMT: calls = %s", got)
+	}
+	amt.calls = nil
+	if err := m.Unmount(context.Background()); err != nil || len(amt.calls) != 0 {
+		t.Errorf("unmount on AMT closes the session and ejects nothing: %v %v", amt.calls, err)
+	}
+
+	// A BMC that takes no uploads: refused before any power action.
+	plain := &recordingClient{on: true}
+	err := quietMediaBoot(plain).BootImage(
+		context.Background(),
+		Image{Path: "/tmp/x.iso", Upload: true},
+	)
+	if !errors.Is(err, ErrNoISOURL) || len(plain.calls) != 0 {
+		t.Errorf("no uploader: err = %v, calls = %v", err, plain.calls)
+	}
+}
+
+func TestUnmount_WithoutABootDoesNothing(t *testing.T) {
+	c := &recordingClient{}
+	if err := quietMediaBoot(c).Unmount(context.Background()); err != nil || len(c.calls) != 0 {
+		t.Errorf("unmount before a boot: %v %v", c.calls, err)
+	}
+}
