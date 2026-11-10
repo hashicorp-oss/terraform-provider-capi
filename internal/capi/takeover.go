@@ -33,7 +33,10 @@ import (
 //     that write with plain updates, and never the status subresource or
 //     this provider's own managers;
 //   - only entries recorded at the same API version, whose field paths are
-//     comparable with this manager's;
+//     comparable with this manager's. A manager recorded at another version
+//     keeps its share and is reported as skipped, so the user knows a field
+//     or list item it co-owns stays on the object until that tool re-applies
+//     at the current version or its entry is removed;
 //   - only the fields this manager owns. A list item it owns goes whole,
 //     children included; every other field the old manager set stays its
 //     own, so nothing this provider does not set is ever removed by it.
@@ -50,28 +53,60 @@ type TakenFields struct {
 	Managers  []string
 }
 
-// TakeOverReport collects what a client in take-over mode took.
+// SkippedFields records a manager whose entry on an object was left alone
+// because it is recorded at another API version than the one this provider
+// applies at (AppliedAt), so its field paths were not comparable.
+type SkippedFields struct {
+	Kind       string
+	Namespace  string
+	Name       string
+	Manager    string
+	APIVersion string
+	AppliedAt  string
+}
+
+// skippedManager is one entry takeOverEntries left alone for its API version.
+type skippedManager struct {
+	Manager, APIVersion, AppliedAt string
+}
+
+// TakeOverReport collects what a client in take-over mode took, and what it
+// could not take.
 type TakeOverReport struct {
-	mu    sync.Mutex
-	taken []TakenFields
+	mu      sync.Mutex
+	taken   []TakenFields
+	skipped []SkippedFields
 }
 
 func (r *TakeOverReport) add(
 	gvk schema.GroupVersionKind,
 	namespace, name string,
 	managers []string,
+	skipped []skippedManager,
 ) {
-	if r == nil || len(managers) == 0 {
+	if r == nil || (len(managers) == 0 && len(skipped) == 0) {
 		return
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	r.taken = append(r.taken, TakenFields{
-		Kind:      gvk.Kind,
-		Namespace: namespace,
-		Name:      name,
-		Managers:  managers,
-	})
+	if len(managers) > 0 {
+		r.taken = append(r.taken, TakenFields{
+			Kind:      gvk.Kind,
+			Namespace: namespace,
+			Name:      name,
+			Managers:  managers,
+		})
+	}
+	for _, s := range skipped {
+		r.skipped = append(r.skipped, SkippedFields{
+			Kind:       gvk.Kind,
+			Namespace:  namespace,
+			Name:       name,
+			Manager:    s.Manager,
+			APIVersion: s.APIVersion,
+			AppliedAt:  s.AppliedAt,
+		})
+	}
 }
 
 // Taken lists the objects whose fields were taken over, in order.
@@ -84,17 +119,49 @@ func (r *TakeOverReport) Taken() []TakenFields {
 	return slices.Clone(r.taken)
 }
 
+// Skipped lists the managers left owning their fields because they are
+// recorded at another API version, in order.
+func (r *TakeOverReport) Skipped() []SkippedFields {
+	if r == nil {
+		return nil
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return slices.Clone(r.skipped)
+}
+
 // Summary is one line per object: "<Kind> <namespace>/<name> from <managers>".
 func (r *TakeOverReport) Summary() string {
 	var lines []string
 	for _, t := range r.Taken() {
-		id := t.Name
-		if t.Namespace != "" {
-			id = t.Namespace + "/" + t.Name
-		}
 		lines = append(
 			lines,
-			fmt.Sprintf("%s %s from %s", t.Kind, id, strings.Join(t.Managers, ", ")),
+			fmt.Sprintf(
+				"%s %s from %s",
+				t.Kind,
+				ObjectKey(t.Namespace, t.Name),
+				strings.Join(t.Managers, ", "),
+			),
+		)
+	}
+	return strings.Join(lines, "\n")
+}
+
+// SkippedSummary is one line per skipped manager: "<Kind> <namespace>/<name>:
+// <manager> at <apiVersion> (this provider applies at <apiVersion>)".
+func (r *TakeOverReport) SkippedSummary() string {
+	var lines []string
+	for _, s := range r.Skipped() {
+		lines = append(
+			lines,
+			fmt.Sprintf(
+				"%s %s: %s at %s (this provider applies at %s)",
+				s.Kind,
+				ObjectKey(s.Namespace, s.Name),
+				s.Manager,
+				s.APIVersion,
+				s.AppliedAt,
+			),
 		)
 	}
 	return strings.Join(lines, "\n")
@@ -126,26 +193,31 @@ func (c *ObjectClient) TakeOver(
 	if err != nil {
 		return nil, fmt.Errorf("reading %s %s/%s: %w", gvk.Kind, namespace, name, err)
 	}
-	_, taken, err := c.takeOverLive(ctx, res, live)
+	_, taken, skipped, err := c.takeOverLive(ctx, res, live)
 	if err != nil {
 		return nil, err
 	}
-	c.takeOver.add(gvk, namespace, name, taken)
+	c.takeOver.add(gvk, namespace, name, taken, skipped)
 	return taken, nil
 }
 
 // takeOverLive rewrites live's managedFields, retrying on a concurrent
-// write, and returns the object as written.
+// write, and returns the object as written, the managers it took fields
+// from and the ones it skipped.
 func (c *ObjectClient) takeOverLive(
 	ctx context.Context,
 	res dynamic.ResourceInterface,
 	live *unstructured.Unstructured,
-) (*unstructured.Unstructured, []string, error) {
+) (*unstructured.Unstructured, []string, []skippedManager, error) {
 	const attempts = 3
+	kind, namespace, name := live.GetKind(), live.GetNamespace(), live.GetName()
 	for attempt := 1; ; attempt++ {
-		entries, taken, changed, err := takeOverEntries(live.GetManagedFields(), c.fieldManager)
+		entries, taken, skipped, changed, err := takeOverEntries(
+			live.GetManagedFields(),
+			c.fieldManager,
+		)
 		if err != nil || !changed {
-			return live, nil, err
+			return live, nil, skipped, err
 		}
 		patch, err := json.Marshal([]map[string]any{
 			{"op": "replace", "path": "/metadata/managedFields", "value": entries},
@@ -158,66 +230,90 @@ func (c *ObjectClient) takeOverLive(
 			},
 		})
 		if err != nil {
-			return nil, nil, fmt.Errorf("encoding managed fields of %s: %w", live.GetName(), err)
+			return nil, nil, nil, fmt.Errorf("encoding managed fields of %s: %w", name, err)
 		}
 		written, err := res.Patch(
 			ctx,
-			live.GetName(),
+			name,
 			k8stypes.JSONPatchType,
 			patch,
 			meta_v1.PatchOptions{FieldManager: c.fieldManager},
 		)
 		if err == nil {
-			return written, taken, nil
+			return written, taken, skipped, nil
 		}
 		if !apierrors.IsConflict(err) || attempt == attempts {
-			return nil, nil, fmt.Errorf(
+			return nil, nil, nil, fmt.Errorf(
 				"taking over fields of %s %s/%s from %s: %w",
-				live.GetKind(),
-				live.GetNamespace(),
-				live.GetName(),
+				kind,
+				namespace,
+				name,
 				strings.Join(taken, ", "),
 				err,
 			)
 		}
-		if live, err = res.Get(ctx, live.GetName(), meta_v1.GetOptions{}); err != nil {
-			return nil, nil, fmt.Errorf("re-reading %s: %w", live.GetName(), err)
+		// The client returns no object with an error: name the one being
+		// re-read from what was read before.
+		reread, err := res.Get(ctx, name, meta_v1.GetOptions{})
+		if err != nil {
+			return nil, nil, nil, fmt.Errorf(
+				"re-reading %s %s/%s after a conflict: %w",
+				kind,
+				namespace,
+				name,
+				err,
+			)
 		}
+		live = reread
 	}
 }
 
 // takeOverEntries returns entries with the fields manager owns removed from
 // every other applying manager's entry (see the rules above), the managers
-// that lost fields, and whether anything changed.
+// that lost fields, the applying managers left alone for being recorded at
+// another API version, and whether anything changed.
 func takeOverEntries(
 	entries []meta_v1.ManagedFieldsEntry,
 	manager string,
-) ([]meta_v1.ManagedFieldsEntry, []string, bool, error) {
+) ([]meta_v1.ManagedFieldsEntry, []string, []skippedManager, bool, error) {
 	i := slices.IndexFunc(entries, func(e meta_v1.ManagedFieldsEntry) bool {
 		return e.Manager == manager && e.Operation == meta_v1.ManagedFieldsOperationApply &&
 			e.Subresource == ""
 	})
 	if i < 0 || entries[i].FieldsV1 == nil {
-		return entries, nil, false, nil
+		return entries, nil, nil, false, nil
 	}
 	mine := entries[i]
 	var owned map[string]any
 	if err := json.Unmarshal(mine.FieldsV1.GetRawBytes(), &owned); err != nil {
-		return nil, nil, false, fmt.Errorf("decoding %s's managed fields: %w", manager, err)
+		return nil, nil, nil, false, fmt.Errorf("decoding %s's managed fields: %w", manager, err)
 	}
 
 	out := make([]meta_v1.ManagedFieldsEntry, 0, len(entries))
 	var taken []string
+	var skipped []skippedManager
 	for _, e := range entries {
 		if e.Manager == manager || e.Operation != meta_v1.ManagedFieldsOperationApply ||
-			e.Subresource != "" || e.APIVersion != mine.APIVersion || e.FieldsV1 == nil ||
-			ownManager(e.Manager) {
+			e.Subresource != "" || e.FieldsV1 == nil || ownManager(e.Manager) {
+			out = append(out, e)
+			continue
+		}
+		if e.APIVersion != mine.APIVersion {
+			skipped = append(skipped, skippedManager{
+				Manager:    e.Manager,
+				APIVersion: e.APIVersion,
+				AppliedAt:  mine.APIVersion,
+			})
 			out = append(out, e)
 			continue
 		}
 		var theirs map[string]any
 		if err := json.Unmarshal(e.FieldsV1.GetRawBytes(), &theirs); err != nil {
-			return nil, nil, false, fmt.Errorf("decoding %s's managed fields: %w", e.Manager, err)
+			return nil, nil, nil, false, fmt.Errorf(
+				"decoding %s's managed fields: %w",
+				e.Manager,
+				err,
+			)
 		}
 		if !subtractFields(theirs, owned) {
 			out = append(out, e)
@@ -229,16 +325,20 @@ func takeOverEntries(
 		}
 		raw, err := json.Marshal(theirs)
 		if err != nil {
-			return nil, nil, false, fmt.Errorf("encoding %s's managed fields: %w", e.Manager, err)
+			return nil, nil, nil, false, fmt.Errorf(
+				"encoding %s's managed fields: %w",
+				e.Manager,
+				err,
+			)
 		}
 		e.FieldsV1 = meta_v1.NewFieldsV1(string(raw))
 		out = append(out, e)
 	}
 	if len(taken) == 0 {
-		return entries, nil, false, nil
+		return entries, nil, skipped, false, nil
 	}
 	slices.Sort(taken)
-	return out, slices.Compact(taken), true, nil
+	return out, slices.Compact(taken), skipped, true, nil
 }
 
 // ownManager reports whether a manager name is one of this provider's

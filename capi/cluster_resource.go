@@ -1553,7 +1553,7 @@ func (r *clusterResource) Update(
 		return
 	}
 	if imported {
-		addTakeOverWarning(ctx, &resp.Diagnostics, takeOver.Summary())
+		addTakeOverWarning(ctx, &resp.Diagnostics, takeOver)
 		resp.Diagnostics.Append(clearImportMarker(ctx, resp.Private)...)
 	}
 	// run always sets provider_secrets; a null it set (a CoreOS PKI dropped

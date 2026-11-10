@@ -182,11 +182,11 @@ func (c *ObjectClient) Apply(
 		)
 	}
 	if c.takeOver != nil {
-		written, taken, err := c.takeOverLive(ctx, res, live)
+		written, taken, skipped, err := c.takeOverLive(ctx, res, live)
 		if err != nil {
 			return nil, err
 		}
-		c.takeOver.add(gvk, obj.GetNamespace(), obj.GetName(), taken)
+		c.takeOver.add(gvk, obj.GetNamespace(), obj.GetName(), taken, skipped)
 		live = written
 	}
 	return live, nil
@@ -335,7 +335,8 @@ func (c *ObjectClient) WaitForConditions(
 	}
 }
 
-// WaitForDeletion polls until the object is gone.
+// WaitForDeletion polls until the object is gone. A timeout is marked
+// ErrWaitTimeout and names the object's finalizers.
 func (c *ObjectClient) WaitForDeletion(
 	ctx context.Context,
 	gvk schema.GroupVersionKind,
@@ -353,7 +354,7 @@ func (c *ObjectClient) WaitForDeletion(
 			return err
 		}
 		if time.Now().After(deadline) {
-			return fmt.Errorf(
+			return MarkTimedOut(fmt.Errorf(
 				"%w: %s %s/%s still exists after %v (finalizers: %v)",
 				ErrClusterNotDeleted,
 				gvk.Kind,
@@ -361,7 +362,7 @@ func (c *ObjectClient) WaitForDeletion(
 				name,
 				timeout,
 				obj.GetFinalizers(),
-			)
+			))
 		}
 		select {
 		case <-ctx.Done():
