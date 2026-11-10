@@ -56,34 +56,37 @@ func installedProviders(
 // itself skips a provider already installed at the requested version but
 // refuses one installed at another version, so those are upgraded first;
 // everything missing is then installed. A provider without a pinned version
-// is left as installed. This corresponds to EKS Anywhere's
-// installCAPIComponentsTask.
+// is left as installed: the inventory is read first and such an entry is
+// pinned to its installed version (pinInstalledVersions), so clusterctl
+// sees an exact match instead of resolving today's latest release and
+// refusing to install it over the one there. This corresponds to EKS
+// Anywhere's installCAPIComponentsTask.
 func (i *ClusterctlInstaller) Init(ctx context.Context, cluster *Cluster, opts InitOptions) error {
 	fail := func(err error) error {
 		return &CAPIError{
 			Operation: "init",
 			Cluster:   cluster.Name,
-			Err:       fmt.Errorf("%w: %v", ErrCAPIInit, err),
+			Err:       fmt.Errorf("%w: %w", ErrCAPIInit, err),
 		}
 	}
-	client, configClient, err := newClusterctlClient(
-		ctx,
-		i.configPath,
-		opts.Providers,
-		opts.Variables,
-	)
+	configClient, _, err := newProviderConfigClient(ctx, i.configPath, ProviderSet{})
 	if err != nil {
 		return fail(err)
 	}
 	installed, err := i.inventory(ctx, configClient, cluster.KubeconfigPath)
 	if err != nil {
-		return fail(fmt.Errorf("listing installed providers: %v", err))
+		return fail(fmt.Errorf("listing installed providers: %w", err))
 	}
+	opts.Providers = pinInstalledVersions(opts.Providers, installed)
 
+	client, _, err := newClusterctlClient(ctx, i.configPath, opts.Providers, opts.Variables)
+	if err != nil {
+		return fail(err)
+	}
 	if mismatched := versionMismatches(opts.Providers, installed); len(mismatched) > 0 {
 		refs, _ := upgradeRefs(opts.Providers, mismatched, installed)
 		if err := applyUpgrade(ctx, client, cluster, refs); err != nil {
-			return fail(fmt.Errorf("upgrading providers installed at another version: %v", err))
+			return fail(fmt.Errorf("upgrading providers installed at another version: %w", err))
 		}
 	}
 
@@ -93,6 +96,28 @@ func (i *ClusterctlInstaller) Init(ctx context.Context, cluster *Cluster, opts I
 		return fail(err)
 	}
 	return nil
+}
+
+// pinInstalledVersions returns a copy of providers in which every entry
+// without a version that the inventory lists is pinned to the installed
+// version. clusterctl init then skips it as an exact match, and its
+// component URL names that release, so "latest" is never resolved through
+// the GitHub API for it. An unpinned entry that is not installed keeps
+// resolving latest, which is what omitting the version means.
+func pinInstalledVersions(
+	providers ProviderSet,
+	installed *clusterctlv1.ProviderList,
+) ProviderSet {
+	out := ProviderSet{}
+	for _, p := range providers.All() {
+		if p.Version == "" {
+			if inst, ok := installedProvider(p, installed); ok && inst.Version != "" {
+				p.Version = inst.Version
+			}
+		}
+		out.Add(p)
+	}
+	return out
 }
 
 // initOptionsFor builds the clusterctl init options: the configured
@@ -177,7 +202,7 @@ func (i *ClusterctlInstaller) Upgrade(
 		return &CAPIError{
 			Operation: "upgrade",
 			Cluster:   cluster.Name,
-			Err:       fmt.Errorf("%w: %v", ErrCAPIUpgrade, err),
+			Err:       fmt.Errorf("%w: %w", ErrCAPIUpgrade, err),
 		}
 	}
 	if len(opts.Targets) == 0 {
@@ -194,7 +219,7 @@ func (i *ClusterctlInstaller) Upgrade(
 	}
 	installed, err := i.inventory(ctx, configClient, cluster.KubeconfigPath)
 	if err != nil {
-		return fail(fmt.Errorf("listing installed providers: %v", err))
+		return fail(fmt.Errorf("listing installed providers: %w", err))
 	}
 
 	refs, missing := upgradeRefs(opts.Providers, opts.Targets, installed)
@@ -207,7 +232,7 @@ func (i *ClusterctlInstaller) Upgrade(
 		initOpts := buildInitOptions(opts.Providers.Subset(missing))
 		initOpts.Kubeconfig = clusterctlclient.Kubeconfig{Path: cluster.KubeconfigPath}
 		if _, err := client.Init(ctx, initOpts); err != nil {
-			return fail(fmt.Errorf("installing %v: %v", missing, err))
+			return fail(fmt.Errorf("installing %v: %w", missing, err))
 		}
 	}
 	return nil
@@ -224,7 +249,7 @@ func (i *ClusterctlInstaller) Uninstall(
 		return &CAPIError{
 			Operation: "delete-providers",
 			Cluster:   cluster.Name,
-			Err:       fmt.Errorf("%w: %v", ErrCAPIUninstall, err),
+			Err:       fmt.Errorf("%w: %w", ErrCAPIUninstall, err),
 		}
 	}
 	if !opts.All && opts.Providers.Empty() {
