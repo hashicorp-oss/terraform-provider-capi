@@ -236,6 +236,7 @@ func TestManager_CreateCluster_Pivot_RecordsTheOperation(t *testing.T) {
 	}
 	want := []string{
 		"Cluster tinkerbell/bm ControlPlaneInitialized",
+		"machines of cluster tinkerbell/bm nodeRef",
 		"provisioning on bm-bootstrap idle",
 		"addons of cluster tinkerbell/bm HelmReleaseProxy Ready",
 		"Cluster tinkerbell/bm Available or Ready",

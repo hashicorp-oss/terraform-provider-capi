@@ -487,6 +487,7 @@ func (m *Manager) CreateCluster(
 			ctx,
 			mgmtCluster,
 			workloadCluster,
+			opts.Name,
 			MoveOptions{Namespace: namespace},
 		); err != nil {
 			return fail(fmt.Errorf("moving CAPI management: %w", err))
@@ -1054,6 +1055,7 @@ func (m *Manager) deleteSelfManaged(
 		ctx,
 		workload,
 		bootstrap,
+		opts.Name,
 		MoveOptions{Namespace: namespace},
 	); err != nil {
 		return fmt.Errorf(
@@ -1227,13 +1229,29 @@ func (m *Manager) handOver(
 	waitOpts WaitOptions,
 	advance func(Phase),
 ) error {
+	// Every Machine needs its Node first: clusterctl move refuses a Machine
+	// "still provisioning the node" (no nodeRef), and the Machine controller
+	// links the Node only while the Cluster runs. The control plane
+	// initializes before the first Node is linked, and a resumed handover
+	// finds the Cluster paused by the run before, so the pause is lifted
+	// until every Machine has its Node.
+	op := OperationFrom(ctx)
+	if err := m.applier.Unpause(ctx, bootstrap, opts.Name, namespace); err != nil {
+		return fmt.Errorf("unpausing cluster %s to link its nodes: %w", opts.Name, err)
+	}
+	wait := op.StartWait("machines of cluster "+ObjectKey(namespace, opts.Name), "nodeRef")
+	err := m.waiter.WaitForMachineNodes(ctx, bootstrap, opts.Name, namespace, waitOpts)
+	wait.Done(err)
+	if err != nil {
+		return fmt.Errorf("waiting for every machine's node before the move: %w", err)
+	}
+
 	m.logger.Printf("Pausing cluster %s for the handover", opts.Name)
 	if err := m.applier.Pause(ctx, bootstrap, opts.Name, namespace); err != nil {
 		return fmt.Errorf("pausing cluster %s before the move: %w", opts.Name, err)
 	}
-	op := OperationFrom(ctx)
-	wait := op.StartWait("provisioning on "+bootstrap.Name, "idle")
-	err := m.quiescer.WaitForQuiescence(ctx, bootstrap, namespace, waitOpts)
+	wait = op.StartWait("provisioning on "+bootstrap.Name, "idle")
+	err = m.quiescer.WaitForQuiescence(ctx, bootstrap, namespace, waitOpts)
 	wait.Done(err)
 	if err != nil {
 		return fmt.Errorf("waiting for provisioning to go idle before the move: %w", err)
@@ -1396,13 +1414,27 @@ func (m *Manager) cleanupOnError(ctx context.Context, bootstrapCluster *Cluster)
 	}
 }
 
-func (m *Manager) moveWithRetry(ctx context.Context, from, to *Cluster, opts MoveOptions) error {
+// Each attempt first lifts the Cluster's pause: clusterctl move refuses a
+// paused Cluster ("cannot start operation while the following Clusters are
+// paused") and pauses and resumes the Clusters it moves itself, and the
+// handover pauses the Cluster to stop new provisioning until the move. A
+// failed attempt can leave clusterctl's own pause in place.
+func (m *Manager) moveWithRetry(
+	ctx context.Context,
+	from, to *Cluster,
+	clusterName string,
+	opts MoveOptions,
+) error {
 	const maxAttempts = 4
 	baseWait := 5 * time.Second
 
 	var lastErr error
 	for attempt := 1; attempt <= maxAttempts; attempt++ {
-		err := m.mover.Move(ctx, from, to, opts)
+		err := m.applier.Unpause(ctx, from, clusterName, opts.Namespace)
+		if err != nil && !errors.Is(err, ErrClusterNotFound) {
+			return fmt.Errorf("unpausing cluster %s for the move: %w", clusterName, err)
+		}
+		err = m.mover.Move(ctx, from, to, opts)
 		if err == nil {
 			return nil
 		}

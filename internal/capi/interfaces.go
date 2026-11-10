@@ -104,9 +104,12 @@ type Applier interface {
 	) (*unstructured.Unstructured, error)
 
 	// Pause sets spec.paused on the Cluster, so its controllers create no
-	// further Machines or infrastructure. clusterctl move resumes the
-	// Cluster on the target cluster.
+	// further Machines or infrastructure. clusterctl move refuses a paused
+	// Cluster, so the pause is lifted (Unpause) before every move.
 	Pause(ctx context.Context, cluster *Cluster, clusterName, namespace string) error
+
+	// Unpause clears spec.paused on the Cluster.
+	Unpause(ctx context.Context, cluster *Cluster, clusterName, namespace string) error
 }
 
 // Mover moves CAPI management resources between clusters.
@@ -156,6 +159,17 @@ type Waiter interface {
 	// cluster that matches the cluster has a Ready HelmReleaseProxy for it.
 	// A management cluster without CAAPH has nothing to wait for.
 	WaitForAddons(
+		ctx context.Context,
+		mgmtCluster *Cluster,
+		clusterName, namespace string,
+		opts WaitOptions,
+	) error
+
+	// WaitForMachineNodes waits until every Machine of the cluster has a
+	// nodeRef: clusterctl move refuses a Machine that is "still provisioning
+	// the node". The Machine controller sets it only while the Cluster is
+	// not paused.
+	WaitForMachineNodes(
 		ctx context.Context,
 		mgmtCluster *Cluster,
 		clusterName, namespace string,

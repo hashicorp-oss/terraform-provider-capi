@@ -135,6 +135,11 @@ type MockApplier struct {
 		Cluster     *Cluster
 		ClusterName string
 	}
+	UnpauseFunc  func(ctx context.Context, cluster *Cluster, clusterName, namespace string) error
+	UnpauseCalls []struct {
+		Cluster     *Cluster
+		ClusterName string
+	}
 	ApplyCalls []struct {
 		Cluster  *Cluster
 		Manifest []byte
@@ -162,6 +167,21 @@ func (m *MockApplier) Pause(
 	}{cluster, clusterName})
 	if m.PauseFunc != nil {
 		return m.PauseFunc(ctx, cluster, clusterName, namespace)
+	}
+	return nil
+}
+
+func (m *MockApplier) Unpause(
+	ctx context.Context,
+	cluster *Cluster,
+	clusterName, namespace string,
+) error {
+	m.UnpauseCalls = append(m.UnpauseCalls, struct {
+		Cluster     *Cluster
+		ClusterName string
+	}{cluster, clusterName})
+	if m.UnpauseFunc != nil {
+		return m.UnpauseFunc(ctx, cluster, clusterName, namespace)
 	}
 	return nil
 }
@@ -244,6 +264,8 @@ type MockWaiter struct {
 	WaitForClusterReadyFunc   func(ctx context.Context, mgmtCluster *Cluster, clusterName, namespace string, opts WaitOptions) error
 	WaitForClusterDeletedFunc func(ctx context.Context, mgmtCluster *Cluster, clusterName, namespace string, opts WaitOptions) error
 	WaitForAddonsFunc         func(ctx context.Context, mgmtCluster *Cluster, clusterName, namespace string, opts WaitOptions) error
+	WaitForMachineNodesFunc   func(ctx context.Context, mgmtCluster *Cluster, clusterName, namespace string, opts WaitOptions) error
+	MachineNodesCalls         []*Cluster
 	// ControlPlaneCalls, ReadyCalls, DeletedCalls and AddonsCalls record which cluster each wait ran against.
 	ControlPlaneCalls []*Cluster
 	ReadyCalls        []*Cluster
@@ -260,6 +282,19 @@ func (m *MockWaiter) WaitForAddons(
 	m.AddonsCalls = append(m.AddonsCalls, mgmtCluster)
 	if m.WaitForAddonsFunc != nil {
 		return m.WaitForAddonsFunc(ctx, mgmtCluster, clusterName, namespace, opts)
+	}
+	return nil
+}
+
+func (m *MockWaiter) WaitForMachineNodes(
+	ctx context.Context,
+	mgmtCluster *Cluster,
+	clusterName, namespace string,
+	opts WaitOptions,
+) error {
+	m.MachineNodesCalls = append(m.MachineNodesCalls, mgmtCluster)
+	if m.WaitForMachineNodesFunc != nil {
+		return m.WaitForMachineNodesFunc(ctx, mgmtCluster, clusterName, namespace, opts)
 	}
 	return nil
 }

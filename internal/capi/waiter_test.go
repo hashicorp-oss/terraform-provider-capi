@@ -138,6 +138,7 @@ func fakeWaiter(
 	for _, v := range []string{"v1beta1", "v1beta2"} {
 		listKinds[schema.GroupVersionResource{Group: "cluster.x-k8s.io", Version: v, Resource: "machinedeployments"}] = "MachineDeploymentList"
 		listKinds[schema.GroupVersionResource{Group: "cluster.x-k8s.io", Version: v, Resource: "clusters"}] = "ClusterList"
+		listKinds[schema.GroupVersionResource{Group: "cluster.x-k8s.io", Version: v, Resource: "machines"}] = "MachineList"
 	}
 	client := dynamicfake.NewSimpleDynamicClientWithCustomListKinds(
 		runtime.NewScheme(),
@@ -369,5 +370,62 @@ func TestDynamicWaiter_WaitForClusterReady_DiagnosesWhenTheBudgetRunsOut(t *test
 		rec.Failures[0].Reason != "ControlPlaneInitialized=False (NotInitialized)" ||
 		rec.Failures[0].Message != "Control plane not yet initialized" {
 		t.Errorf("failures = %+v", rec.Failures)
+	}
+}
+
+func machineObject(name, clusterName, node, phase string) *unstructured.Unstructured {
+	status := map[string]any{"phase": phase}
+	if node != "" {
+		status["nodeRef"] = map[string]any{"name": node}
+	}
+	return &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": "cluster.x-k8s.io/v1beta2",
+		"kind":       "Machine",
+		"metadata": map[string]any{
+			"name":      name,
+			"namespace": "tinkerbell",
+			"labels":    map[string]any{clusterNameLabel: clusterName},
+		},
+		"status": status,
+	}}
+}
+
+// clusterctl move refuses a Machine without a Node; the wait names the ones
+// still without one and records them, and passes once every Machine of the
+// cluster (and only of that cluster) has one.
+func TestDynamicWaiter_WaitForMachineNodes(t *testing.T) {
+	w := fakeWaiter(
+		t,
+		"v1beta2",
+		machineObject("cp-a", "bm", "node-a", "Running"),
+		machineObject("cp-b", "bm", "", "Provisioned"),
+		machineObject("other", "elsewhere", "", "Provisioning"),
+	)
+	op := NewOperation()
+	ctx := WithOperation(context.Background(), op)
+	err := w.WaitForMachineNodes(ctx, &Cluster{}, "bm", "tinkerbell", fastWait)
+	if !errors.Is(err, ErrWaitTimeout) || !strings.Contains(err.Error(), "cp-b (Provisioned)") ||
+		strings.Contains(err.Error(), "cp-a") || strings.Contains(err.Error(), "other") {
+		t.Fatalf("err = %v, want a timeout naming cp-b only", err)
+	}
+	if f := op.Record().Failures; len(f) != 1 || f[0].Object != "Machine tinkerbell/cp-b" ||
+		f[0].Reason != "NoNode" {
+		t.Errorf("failures = %+v", f)
+	}
+
+	linked := fakeWaiter(
+		t,
+		"v1beta2",
+		machineObject("cp-a", "bm", "node-a", "Running"),
+		machineObject("other", "elsewhere", "", "Provisioning"),
+	)
+	if err := linked.WaitForMachineNodes(
+		context.Background(),
+		&Cluster{},
+		"bm",
+		"tinkerbell",
+		fastWait,
+	); err != nil {
+		t.Errorf("every machine of bm has its node: %v", err)
 	}
 }

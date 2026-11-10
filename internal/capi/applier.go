@@ -247,12 +247,35 @@ func (a *DynamicApplier) Pause(
 	cluster *Cluster,
 	clusterName, namespace string,
 ) error {
-	const op = "pause-cluster"
+	return a.setPaused(ctx, cluster, clusterName, namespace, true)
+}
+
+// Unpause clears spec.paused on the Cluster: clusterctl move refuses a
+// paused Cluster (it pauses and resumes the Clusters it moves itself). A
+// cluster that does not exist returns ErrClusterNotFound.
+func (a *DynamicApplier) Unpause(
+	ctx context.Context,
+	cluster *Cluster,
+	clusterName, namespace string,
+) error {
+	return a.setPaused(ctx, cluster, clusterName, namespace, false)
+}
+
+func (a *DynamicApplier) setPaused(
+	ctx context.Context,
+	cluster *Cluster,
+	clusterName, namespace string,
+	paused bool,
+) error {
+	op := "pause-cluster"
+	if !paused {
+		op = "unpause-cluster"
+	}
 	clusters, err := a.clusters(ctx, cluster, namespace)
 	if err != nil {
 		return &CAPIError{Operation: op, Cluster: cluster.Name, Err: err}
 	}
-	patch := []byte(`{"spec":{"paused":true}}`)
+	patch := fmt.Appendf(nil, `{"spec":{"paused":%t}}`, paused)
 	_, err = clusters.Patch(
 		ctx,
 		clusterName,

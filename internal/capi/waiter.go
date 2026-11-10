@@ -641,6 +641,86 @@ func (w *DynamicWaiter) waitForAllConditions(
 	))
 }
 
+// WaitForMachineNodes waits until every Machine of the cluster has a nodeRef,
+// which clusterctl move requires of each Machine it moves. A timeout is
+// marked ErrWaitTimeout and records each Machine still without a Node.
+func (w *DynamicWaiter) WaitForMachineNodes(
+	ctx context.Context,
+	mgmtCluster *Cluster,
+	clusterName, namespace string,
+	opts WaitOptions,
+) error {
+	const op = "wait-machine-nodes"
+	namespace, timeout, pollInterval := waitDefaults(namespace, opts)
+
+	dynClient, coreVersion, err := w.connect(ctx, mgmtCluster)
+	if err != nil {
+		return &CAPIError{Operation: op, Cluster: clusterName, Err: err}
+	}
+	machines := dynClient.Resource(schema.GroupVersionResource{
+		Group:    "cluster.x-k8s.io",
+		Version:  coreVersion,
+		Resource: "machines",
+	}).Namespace(namespace)
+	selector := meta_v1.ListOptions{LabelSelector: clusterNameLabel + "=" + clusterName}
+
+	deadline := WaitDeadline(ctx, timeout)
+	var pending []unstructured.Unstructured
+	for {
+		list, err := machines.List(ctx, selector)
+		if err != nil {
+			return &CAPIError{
+				Operation: op,
+				Cluster:   clusterName,
+				Err:       fmt.Errorf("listing machines: %w", err),
+			}
+		}
+		pending = pending[:0]
+		for _, m := range list.Items {
+			if node, _, _ := unstructured.NestedString(
+				m.Object,
+				"status",
+				"nodeRef",
+				"name",
+			); node == "" {
+				pending = append(pending, m)
+			}
+		}
+		if len(pending) == 0 {
+			return nil
+		}
+		if time.Now().After(deadline) {
+			break
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(PollDelay(pollInterval, deadline)):
+		}
+	}
+
+	names := make([]string, 0, len(pending))
+	for _, m := range pending {
+		phase, _, _ := unstructured.NestedString(m.Object, "status", "phase")
+		OperationFrom(ctx).Failure(
+			"Machine "+ObjectKey(m.GetNamespace(), m.GetName()),
+			"NoNode",
+			"phase "+phase+": no Node linked yet",
+		)
+		names = append(names, m.GetName()+" ("+phase+")")
+	}
+	return MarkTimedOut(&CAPIError{
+		Operation: op,
+		Cluster:   clusterName,
+		Err: fmt.Errorf(
+			"%w: machines without a Node after %v: %s",
+			ErrClusterNotReady,
+			timeout,
+			strings.Join(names, ", "),
+		),
+	})
+}
+
 // areMachineDeploymentsReady checks if all machine deployments for the cluster have desired replicas ready.
 func (w *DynamicWaiter) areMachineDeploymentsReady(
 	ctx context.Context,

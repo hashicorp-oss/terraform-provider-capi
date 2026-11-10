@@ -903,6 +903,14 @@ func newPivotMocks() (*Manager, *pivotMocks) {
 		record("pause:" + c.Name + ":" + name)
 		return nil
 	}
+	pm.applier.UnpauseFunc = func(_ context.Context, c *Cluster, name, _ string) error {
+		record("unpause:" + c.Name + ":" + name)
+		return nil
+	}
+	pm.waiter.WaitForMachineNodesFunc = func(_ context.Context, c *Cluster, name, _ string, _ WaitOptions) error {
+		record("wait-nodes:" + c.Name + ":" + name)
+		return nil
+	}
 	pm.waiter.WaitForAddonsFunc = func(_ context.Context, c *Cluster, name, _ string, _ WaitOptions) error {
 		record("wait-addons:" + c.Name + ":" + name)
 		return nil
@@ -983,11 +991,14 @@ func TestManager_CreateCluster_Pivot_Sequence(t *testing.T) {
 		"apply:bm-bootstrap:management-manifests",
 		"apply:bm-bootstrap:cluster",
 		"wait-cp:bm-bootstrap",              // phase one: the first control plane machine
+		"unpause:bm-bootstrap:bm",           // a resumed handover finds it paused
+		"wait-nodes:bm-bootstrap:bm",        // clusterctl move needs every Machine's Node
 		"pause:bm-bootstrap:bm",             // no further Machines or Workflows
 		"quiesce:bm-bootstrap",              // in-flight Workflows finish
 		"uninstall:bm-bootstrap:tinkerbell", // the bootstrap responder goes away
 		"wait-addons:bm-bootstrap:bm",       // the workload's own stack (CAAPH) is up
 		"init:bm",
+		"unpause:bm-bootstrap:bm", // clusterctl move refuses a paused Cluster
 		"move:bm-bootstrap>bm",
 		"apply:bm:inventory", // now with the bootstrap machine as a netboot target
 		"apply:bm:management-manifests",

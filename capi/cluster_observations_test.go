@@ -33,6 +33,8 @@ func (clusterStub) Delete(context.Context, *capi.Cluster, string, string) error 
 
 func (clusterStub) Pause(context.Context, *capi.Cluster, string, string) error { return nil }
 
+func (clusterStub) Unpause(context.Context, *capi.Cluster, string, string) error { return nil }
+
 func (clusterStub) Get(
 	_ context.Context,
 	_ *capi.Cluster,
@@ -83,6 +85,15 @@ func (clusterStub) WaitForClusterDeleted(
 }
 
 func (clusterStub) WaitForAddons(
+	context.Context,
+	*capi.Cluster,
+	string, string,
+	capi.WaitOptions,
+) error {
+	return nil
+}
+
+func (clusterStub) WaitForMachineNodes(
 	context.Context,
 	*capi.Cluster,
 	string, string,
