@@ -358,3 +358,42 @@ func TestClusterResource_Schema_BootstrapDescribesInPlaceChanges(t *testing.T) {
 		}
 	}
 }
+
+// A kind other than the one the cluster's objects are rendered under
+// (recorded in private state at every apply) replaces the cluster; the
+// recorded kind, or no record, is an update.
+func TestClusterResource_Plan_KindChangeAgainstTheRecordReplaces(t *testing.T) {
+	ctx := context.Background()
+	state := storedExternalCluster(t)
+	prior := clusterState(t, ctx, &state)
+	withKind := setAt(
+		t,
+		ctx,
+		clusterState(t, ctx, &state),
+		path.Root("infrastructure").AtName("kind"),
+		types.StringValue("DevCluster"),
+	)
+	record := func(kind string) map[string][]byte {
+		raw, err := json.Marshal(templateRecord{
+			Version: templateRecordVersion,
+			Current: map[string]capi.RecordedTemplate{},
+			Kinds:   map[string]string{capi.KindRoleInfrastructure: kind},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return map[string][]byte{privateKeyTemplates: raw}
+	}
+	resp := planThroughServer(t, ctx, prior, withKind, withKind, record("DockerCluster"))
+	if !replaces(resp, "infrastructure", "kind") {
+		t.Errorf("a kind the objects are not rendered under must replace: %v", resp.RequiresReplace)
+	}
+	resp = planThroughServer(t, ctx, prior, withKind, withKind, record("DevCluster"))
+	if len(resp.RequiresReplace) != 0 {
+		t.Errorf("naming the recorded kind is in place, got %v", resp.RequiresReplace)
+	}
+	resp = planThroughServer(t, ctx, prior, withKind, withKind, nil)
+	if len(resp.RequiresReplace) != 0 {
+		t.Errorf("a kind with no record is in place, got %v", resp.RequiresReplace)
+	}
+}

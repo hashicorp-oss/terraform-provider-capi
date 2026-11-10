@@ -117,6 +117,10 @@ func TestReadLiveCluster_DirectOwnTemplate(t *testing.T) {
 	if in.ControlPlaneReplicas == nil || *in.ControlPlaneReplicas != 3 {
 		t.Errorf("replicas = %v, want 3", in.ControlPlaneReplicas)
 	}
+	if in.Kinds[KindRoleInfrastructure] != "DockerCluster" ||
+		in.Kinds[KindRoleControlPlane] != "KubeadmControlPlane" {
+		t.Errorf("kinds = %v, want the live objects' kinds", in.Kinds)
+	}
 	if in.Template != nil || !reflect.DeepEqual(in.MachineSpec, spec) {
 		t.Errorf(
 			"template = %+v, machine spec = %#v; want the spec back",

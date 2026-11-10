@@ -147,10 +147,15 @@ func (r *clusterResource) ImportState(
 	}
 	data, d := importedModel(ctx, namespace, name, in)
 	resp.Diagnostics.Append(d...)
-	if len(in.Recorded) > 0 {
-		// The class's templates keep their live names until their specs change.
-		resp.Diagnostics.Append(
-			saveTemplateRecord(ctx, resp.Private, &templateRecord{Current: in.Recorded})...)
+	if len(in.Recorded) > 0 || len(in.Kinds) > 0 {
+		// The class's templates keep their live names until their specs
+		// change, and the objects their kinds until the configuration names
+		// another.
+		resp.Diagnostics.Append(saveTemplateRecord(
+			ctx,
+			resp.Private,
+			&templateRecord{Current: in.Recorded, Kinds: in.Kinds},
+		)...)
 	}
 	mgmt := nullManagement()
 	mgmt.Kubernetes = conn.Kubernetes

@@ -136,6 +136,7 @@ type autoscalingModel struct {
 // mode: the provider and the spec of the group's own template.
 type nodeGroupSpecModel struct {
 	Provider types.String  `tfsdk:"provider"`
+	Kind     types.String  `tfsdk:"kind"`
 	Spec     types.Dynamic `tfsdk:"spec"`
 }
 
@@ -183,7 +184,11 @@ func autoscalingAttrTypes() map[string]attr.Type {
 }
 
 func nodeGroupSpecAttrTypes() map[string]attr.Type {
-	return map[string]attr.Type{"provider": types.StringType, "spec": types.DynamicType}
+	return map[string]attr.Type{
+		"provider": types.StringType,
+		"kind":     types.StringType,
+		"spec":     types.DynamicType,
+	}
 }
 
 func nodeGroupClassAttrTypes() map[string]attr.Type {
@@ -485,11 +490,18 @@ func (r *machineDeploymentResource) inputs(
 	for _, b := range []struct {
 		obj      types.Object
 		provider *string
+		kind     *string
 		spec     *map[string]any
 		read     func(types.Dynamic) (map[string]any, diag.Diagnostics)
 	}{
-		{data.Infrastructure, &in.InfrastructureProvider, &in.InfrastructureSpec, dynamicToMap},
-		{data.Bootstrap, &in.BootstrapProvider, &in.BootstrapSpec, dynamicToPatch},
+		{
+			data.Infrastructure,
+			&in.InfrastructureProvider,
+			&in.InfrastructureKind,
+			&in.InfrastructureSpec,
+			dynamicToMap,
+		},
+		{data.Bootstrap, &in.BootstrapProvider, &in.BootstrapKind, &in.BootstrapSpec, dynamicToPatch},
 	} {
 		if b.obj.IsNull() || b.obj.IsUnknown() {
 			continue
@@ -497,6 +509,7 @@ func (r *machineDeploymentResource) inputs(
 		var m nodeGroupSpecModel
 		diags.Append(b.obj.As(ctx, &m, basetypes.ObjectAsOptions{})...)
 		*b.provider = m.Provider.ValueString()
+		*b.kind = m.Kind.ValueString()
 		spec, d := b.read(m.Spec)
 		diags.Append(d...)
 		*b.spec = spec
@@ -1651,7 +1664,11 @@ func nodeGroupSpecAttribute(desc, providerDesc, specDesc string) schema.SingleNe
 		Optional:            true,
 		Attributes: map[string]schema.Attribute{
 			"provider": schema.StringAttribute{MarkdownDescription: providerDesc, Required: true},
-			"spec":     schema.DynamicAttribute{MarkdownDescription: specDesc, Optional: true},
+			"kind": schema.StringAttribute{
+				MarkdownDescription: "The template's kind, when the kind the provider's CRDs resolve to by name is not the one wanted (`DevMachineTemplate` for CAPD's in-memory backend). Changed in place: the template is re-rendered under the new kind and the group rolls out.",
+				Optional:            true,
+			},
+			"spec": schema.DynamicAttribute{MarkdownDescription: specDesc, Optional: true},
 		},
 	}
 }

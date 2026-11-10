@@ -75,6 +75,9 @@ type ClusterInputs struct {
 	InfrastructureSpec map[string]any
 	ControlPlaneSpec   map[string]any
 	Recorded           map[string]RecordedTemplate
+	// Kinds are the kinds the live objects have, by kind role, for the
+	// first run's RecordedKinds.
+	Kinds map[string]string
 }
 
 // liveRef is a reference read from an object, in either shape: v1beta2
@@ -249,6 +252,10 @@ func (l *LiveCluster) Inputs() (*ClusterInputs, error) {
 	}
 	if in.ControlPlane, err = provider("controlPlaneRef"); err != nil {
 		return nil, err
+	}
+	in.Kinds = map[string]string{
+		KindRoleInfrastructure: readRef(obj, "spec", "infrastructureRef").GroupKind.Kind,
+		KindRoleControlPlane:   readRef(obj, "spec", "controlPlaneRef").GroupKind.Kind,
 	}
 	if l.ControlPlane != nil {
 		in.KubernetesVersion, _, _ = unstructured.NestedString(

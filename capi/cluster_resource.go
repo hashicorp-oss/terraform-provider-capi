@@ -191,6 +191,11 @@ func (r *clusterResource) ModifyPlan(
 		className(ctx, &state) != className(ctx, &plan) {
 		resp.RequiresReplace = append(resp.RequiresReplace, path.Root("class").AtName("name"))
 	}
+	// A kind the cluster's objects were not rendered under replaces the
+	// cluster (the kind in use is in private state, not an attribute).
+	rec, d := loadTemplateRecord(ctx, req.Private)
+	resp.Diagnostics.Append(d...)
+	resp.RequiresReplace = append(resp.RequiresReplace, changedKinds(ctx, &plan, rec.Kinds)...)
 	replacing, d := plannedReplacements(ctx, req)
 	resp.Diagnostics.Append(d...)
 	replacing = append(replacing, resp.RequiresReplace...)
@@ -268,6 +273,31 @@ func (r *clusterResource) ModifyPlan(
 			}
 		}
 	}
+}
+
+// changedKinds lists the kind attributes the plan sets to a kind other than
+// the one the cluster's objects are rendered under (templateRecord.Kinds).
+func changedKinds(
+	ctx context.Context,
+	plan *clusterResourceModel,
+	recorded map[string]string,
+) []path.Path {
+	var out []path.Path
+	if infra, _ := extractInfrastructure(ctx, plan); infra != nil {
+		if k := infra.Kind; !k.IsNull() && !k.IsUnknown() && k.ValueString() != "" &&
+			recorded[capi.KindRoleInfrastructure] != "" &&
+			recorded[capi.KindRoleInfrastructure] != k.ValueString() {
+			out = append(out, path.Root("infrastructure").AtName("kind"))
+		}
+	}
+	if cp, _ := extractControlPlane(ctx, plan); cp != nil {
+		if k := cp.Kind; !k.IsNull() && !k.IsUnknown() && k.ValueString() != "" &&
+			recorded[capi.KindRoleControlPlane] != "" &&
+			recorded[capi.KindRoleControlPlane] != k.ValueString() {
+			out = append(out, path.Root("control_plane").AtName("kind"))
+		}
+	}
+	return out
 }
 
 // statusMovesOnUpdate reports a status that an update rewrites itself
@@ -493,6 +523,7 @@ func (r *clusterResource) run(
 	diags.Append(d...)
 	if opts != nil {
 		opts.Recorded = rec.Current
+		opts.RecordedKinds = rec.Kinds
 		opts.TakeOver = takeOver
 	}
 	if diags.HasError() {
@@ -610,6 +641,7 @@ func (r *clusterResource) run(
 	result, err := mgr.CreateCluster(ctx, *opts)
 	if err == nil && result != nil {
 		rec.apply(result.Templates)
+		rec.applyKinds(result.Kinds)
 		rec.collect(ctx, opts.ManagementKubeconfig, data.Namespace.ValueString(), diags)
 	}
 	if opts.Checkpoint != nil {

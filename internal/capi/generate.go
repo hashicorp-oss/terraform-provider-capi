@@ -76,7 +76,7 @@ func (g *CatalogManifestGenerator) Render(
 	if err != nil {
 		return nil, err
 	}
-	return &Generated{Manifest: manifest, Templates: b.used}, nil
+	return &Generated{Manifest: manifest, Templates: b.used, Kinds: b.kinds}, nil
 }
 
 // manifestBuilder holds the resolved providers shared by both generation modes.
@@ -89,6 +89,9 @@ type manifestBuilder struct {
 	bootstrap   ProviderConfig
 	// used records every generated template's name and hash, by role.
 	used map[string]RecordedTemplate
+	// kinds records the kinds the cluster's objects are rendered under, by
+	// kind role.
+	kinds map[string]string
 }
 
 // defaultProviderName is what clusterctl init installs when a control-plane
@@ -105,6 +108,7 @@ func newManifestBuilder(catalog *KindCatalog, opts GenerateOptions) (*manifestBu
 		opts:        opts,
 		coreVersion: core,
 		used:        map[string]RecordedTemplate{},
+		kinds:       map[string]string{},
 	}
 	if opts.ClassRef != nil {
 		return b, nil
@@ -132,6 +136,43 @@ func newManifestBuilder(catalog *KindCatalog, opts GenerateOptions) (*manifestBu
 		b.bootstrap = providerNamed(opts.Providers, ProviderTypeBootstrap, name)
 	}
 	return b, nil
+}
+
+// resolveKind resolves a provider's kind for one of the cluster's objects:
+// the explicit kind (ResolveAs) or the catalog's heuristic, recorded under
+// role. Without an explicit kind, a heuristic answer that differs from what
+// the cluster's objects were rendered under (opts.RecordedKinds, or the
+// template recorded for the role) is an error naming the attribute to set,
+// never a silent re-render under another kind.
+func (b *manifestBuilder) resolveKind(
+	role, attribute string,
+	key ProviderKey,
+	suffix, explicit string,
+) (schema.GroupVersionKind, error) {
+	gvk, err := b.catalog.ResolveAs(key, suffix, explicit)
+	if err != nil {
+		return gvk, err
+	}
+	recorded := b.opts.RecordedKinds[role]
+	if recorded == "" {
+		recorded = b.opts.Recorded[role].Kind
+	}
+	if explicit == "" && recorded != "" && recorded != gvk.Kind {
+		return gvk, fmt.Errorf(
+			"generating cluster %s: kind *%s of provider %s now resolves to %s, but the cluster's objects are %s: set %s = %q to keep them, or %q to render %s objects (a cluster or control-plane kind change replaces the cluster)",
+			b.opts.ClusterName,
+			suffix,
+			key.Name,
+			gvk.Kind,
+			recorded,
+			attribute,
+			recorded,
+			gvk.Kind,
+			gvk.Kind,
+		)
+	}
+	b.kinds[role] = gvk.Kind
+	return gvk, nil
 }
 
 // providerNamed returns the configured entry of a type by name (so its
@@ -164,11 +205,23 @@ func (b *manifestBuilder) direct() ([]unstructured.Unstructured, error) {
 	if err != nil {
 		return nil, err
 	}
-	infraClusterGVK, err := b.catalog.Resolve(b.infra.key(), "Cluster")
+	infraClusterGVK, err := b.resolveKind(
+		KindRoleInfrastructure,
+		"infrastructure.kind",
+		b.infra.key(),
+		"Cluster",
+		b.opts.Infrastructure.Kind,
+	)
 	if err != nil {
 		return nil, err
 	}
-	cpGVK, err := b.catalog.Resolve(b.cp.key(), "ControlPlane")
+	cpGVK, err := b.resolveKind(
+		KindRoleControlPlane,
+		"control_plane.kind",
+		b.cp.key(),
+		"ControlPlane",
+		b.opts.ControlPlane.Kind,
+	)
 	if err != nil {
 		return nil, err
 	}
@@ -216,7 +269,13 @@ func (b *manifestBuilder) direct() ([]unstructured.Unstructured, error) {
 	} else {
 		// The template is the cluster's own: hash-named, so a spec change
 		// is a new object and a control-plane rollout.
-		infraMTGVK, err := b.catalog.Resolve(b.infra.key(), "MachineTemplate")
+		infraMTGVK, err := b.resolveKind(
+			RoleControlPlaneMachine,
+			"infrastructure.kind",
+			b.infra.key(),
+			"MachineTemplate",
+			b.opts.Infrastructure.Kind,
+		)
 		if err != nil {
 			return nil, err
 		}

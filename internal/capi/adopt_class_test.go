@@ -117,6 +117,11 @@ func TestReadLiveCluster_TopologyReadsClassAndTemplates(t *testing.T) {
 	if in.TopologyVariables["talosVersion"] != "v1.13" {
 		t.Errorf("topology variables = %v", in.TopologyVariables)
 	}
+	if in.Kinds[KindRoleInfrastructure] != "TinkerbellClusterTemplate" ||
+		in.Kinds[KindRoleControlPlane] != "TalosControlPlaneTemplate" ||
+		in.Kinds[KindRoleBootstrap] != "TalosConfigTemplate" {
+		t.Errorf("kinds = %v, want the class's template kinds", in.Kinds)
+	}
 	if in.ClassSpec.Name != "" || in.ClassSpec.BootstrapProvider != "" {
 		t.Errorf(
 			"defaults must stay unset: name %q bootstrap %q",

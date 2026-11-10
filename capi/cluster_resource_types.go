@@ -37,12 +37,17 @@ func providersAttrTypes() map[string]attr.Type {
 }
 
 func infrastructureSpecAttrTypes() map[string]attr.Type {
-	return map[string]attr.Type{"provider": types.StringType, "spec": types.DynamicType}
+	return map[string]attr.Type{
+		"provider": types.StringType,
+		"kind":     types.StringType,
+		"spec":     types.DynamicType,
+	}
 }
 
 func controlPlaneSpecAttrTypes() map[string]attr.Type {
 	return map[string]attr.Type{
 		"provider": types.StringType,
+		"kind":     types.StringType,
 		"replicas": types.Int64Type,
 		"infrastructure": types.ObjectType{
 			AttrTypes: templateRefAttrTypes(),

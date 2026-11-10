@@ -361,3 +361,45 @@ func TestKindCatalog_ControlPlaneRefShape_UnknownKind(t *testing.T) {
 		t.Fatal("expected an error for a kind the catalog does not hold")
 	}
 }
+
+// ResolveAs takes the kind as given when it carries the suffix, derives the
+// family's kind otherwise (DevCluster → DevMachineTemplate), and finds it
+// exactly or names what the provider serves.
+func TestKindCatalog_ResolveAs(t *testing.T) {
+	c := NewKindCatalog(append(loadTestCRDs(t, "core.yaml", "docker-kubeadm.yaml"),
+		crdYAML(t, "infrastructure-docker", "DevCluster", "v1beta2", "v1beta2*"),
+		crdYAML(t, "infrastructure-docker", "DevMachineTemplate", "v1beta2", "v1beta2*")))
+	docker := ProviderKey{ProviderTypeInfrastructure, "docker"}
+	for _, tc := range []struct{ suffix, kind, want string }{
+		{"Cluster", "", "DockerCluster"},
+		{"Cluster", "DevCluster", "DevCluster"},
+		{"MachineTemplate", "DevCluster", "DevMachineTemplate"},
+		{"MachineTemplate", "DevMachineTemplate", "DevMachineTemplate"},
+		{"MachineTemplate", "DockerCluster", "DockerMachineTemplate"},
+	} {
+		got, err := c.ResolveAs(docker, tc.suffix, tc.kind)
+		if err != nil || got.Kind != tc.want {
+			t.Errorf(
+				"ResolveAs(docker, %s, %q) = %s, %v; want %s",
+				tc.suffix,
+				tc.kind,
+				got.Kind,
+				err,
+				tc.want,
+			)
+		}
+	}
+	_, err := c.ResolveAs(docker, "ClusterTemplate", "FooCluster")
+	if !errors.Is(err, ErrKindNotFound) || !strings.Contains(err.Error(), "FooClusterTemplate") ||
+		!strings.Contains(err.Error(), "DockerClusterTemplate") {
+		t.Errorf("err = %v, want not found naming FooClusterTemplate and the kinds served", err)
+	}
+	for kind, want := range map[string]string{
+		"DevCluster": "Dev", "KubeadmControlPlaneTemplate": "Kubeadm", "TalosConfig": "Talos",
+		"Cluster": "Cluster", "HCloudMachineTemplate": "HCloud",
+	} {
+		if got := kindPrefix(kind); got != want {
+			t.Errorf("kindPrefix(%s) = %s, want %s", kind, got, want)
+		}
+	}
+}

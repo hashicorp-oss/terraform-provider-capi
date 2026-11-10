@@ -430,6 +430,7 @@ func (m *Manager) CreateCluster(
 		},
 		BootstrapCluster: bootstrapCluster,
 		Templates:        generated.Templates,
+		Kinds:            generated.Kinds,
 	}
 	// Surface any provider-specific secrets the bootstrapper generated (e.g. the
 	// Talos machine-secrets bundle) so the caller can persist them in state.
@@ -1743,6 +1744,7 @@ func generateOptions(opts CreateClusterOptions, namespace string) GenerateOption
 		Class:             opts.Class,
 		Variables:         opts.TopologyVariables,
 		Recorded:          opts.Recorded,
+		RecordedKinds:     opts.RecordedKinds,
 	}
 }
 

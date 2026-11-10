@@ -203,3 +203,29 @@ func TestMachineDeployment_TopologyImportFields(t *testing.T) {
 		t.Errorf("annotations = %v", data.Annotations)
 	}
 }
+
+// An explicit kind renders the group's template under it; without one the
+// heuristic must still answer what the recorded template was rendered
+// under, else the attribute to set is named.
+func TestMachineDeployment_RenderTemplates_ExplicitKind(t *testing.T) {
+	catalog := fixtureCatalog(t, "core.yaml", "docker-kubeadm.yaml")
+	in := talosNodeGroup()
+	in.InfrastructureProvider, in.BootstrapProvider = "docker", "kubeadm"
+	in.InfrastructureKind = "DevMachineTemplate"
+	in.BootstrapSpec = nil
+	infra, boot, used, err := nodeGroupTemplates(catalog, &in, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if infra.GetKind() != "DevMachineTemplate" || boot.GetKind() != "KubeadmConfigTemplate" ||
+		used[nodeGroupRoleMachine].Kind != "DevMachineTemplate" {
+		t.Errorf("rendered %s and %s, recorded %+v", infra.GetKind(), boot.GetKind(), used)
+	}
+
+	in.InfrastructureKind = ""
+	_, _, _, err = nodeGroupTemplates(catalog, &in, used)
+	if err == nil || !strings.Contains(err.Error(), `infrastructure.kind = "DevMachineTemplate"`) ||
+		!strings.Contains(err.Error(), "DockerMachineTemplate") {
+		t.Errorf("err = %v, want a refusal naming infrastructure.kind and both kinds", err)
+	}
+}

@@ -138,6 +138,10 @@ func (r *clusterResource) Schema(
 							stringRequiresReplaceIfRecorded(),
 						},
 					},
+					"kind": schema.StringAttribute{
+						MarkdownDescription: "The provider's cluster kind (`DevCluster` for CAPD's in-memory backend), when the kind the provider's CRDs resolve to by name is not the one wanted; the provider's other kinds follow its family (`DevMachineTemplate`). The kind in use is recorded at every apply, and a change of what the CRDs resolve to is refused until it is set. Changing it replaces the cluster.",
+						Optional:            true,
+					},
 					"spec": schema.DynamicAttribute{
 						MarkdownDescription: "The `<Infra>Cluster` spec as an object with the CRD's camelCase keys (Tinkerbell `templateInline`), merged over the provider's defaults and, for a self-managed cluster, over `management.providers.infrastructure.<name>.resource_config` (RFC 7396: nested maps merge, lists and scalars replace, `null` deletes). Applied in place.",
 						Optional:            true,
@@ -154,6 +158,10 @@ func (r *clusterResource) Schema(
 						PlanModifiers: []planmodifier.String{
 							stringRequiresReplaceIfRecorded(),
 						},
+					},
+					"kind": schema.StringAttribute{
+						MarkdownDescription: "The provider's control-plane kind, when the kind the provider's CRDs resolve to by name is not the one wanted. Recorded at every apply like `infrastructure.kind`. Changing it replaces the cluster.",
+						Optional:            true,
 					},
 					"replicas": schema.Int64Attribute{
 						MarkdownDescription: "Number of control plane machines. Use an odd number for HA (1, 3, 5). Scaled in place.",
@@ -212,6 +220,10 @@ func (r *clusterResource) Schema(
 						Attributes: map[string]schema.Attribute{
 							"provider": schema.StringAttribute{
 								MarkdownDescription: "Bootstrap provider name. Default `control_plane.provider` (talos, kubeadm).",
+								Optional:            true,
+							},
+							"kind": schema.StringAttribute{
+								MarkdownDescription: "The bootstrap provider's ConfigTemplate kind, when the kind the provider's CRDs resolve to by name is not the one wanted. Changed in place: the worker classes' ConfigTemplates are re-rendered.",
 								Optional:            true,
 							},
 						},

@@ -25,6 +25,10 @@ type templateRecord struct {
 	Version int                              `json:"v"`
 	Current map[string]capi.RecordedTemplate `json:"current"`
 	Retired []capi.RecordedTemplate          `json:"retired,omitempty"`
+	// Kinds are the kinds the cluster's own objects were rendered under,
+	// by kind role (capi.KindRoleInfrastructure, ...): what the next run
+	// must resolve to again unless the configuration names a kind.
+	Kinds map[string]string `json:"kinds,omitempty"`
 }
 
 // loadTemplateRecord reads the record; an empty one when there is none.
@@ -64,6 +68,17 @@ func retire(prev, next map[string]capi.RecordedTemplate) []capi.RecordedTemplate
 		out = append(out, prev[role])
 	}
 	return out
+}
+
+// applyKinds records the kinds a run rendered the cluster's objects under.
+func (rec *templateRecord) applyKinds(kinds map[string]string) {
+	if len(kinds) == 0 {
+		return
+	}
+	rec.Kinds = map[string]string{}
+	for role, kind := range kinds {
+		rec.Kinds[role] = kind
+	}
 }
 
 // apply records a run's templates: those it replaced join the retired.

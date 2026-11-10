@@ -627,3 +627,57 @@ func TestGenerate_Topology_RequiresKubernetesVersion(t *testing.T) {
 		t.Fatalf("expected an error about kubernetes_version, got %v", err)
 	}
 }
+
+// An explicit kind renders the cluster's objects under it (and its family's
+// templates), is recorded, and a heuristic that later answers differently
+// from the record is refused naming the attribute to set.
+func TestGenerate_Direct_ExplicitAndRecordedKinds(t *testing.T) {
+	gen := generatorFor(t, "core.yaml", "docker-kubeadm.yaml")
+	opts := GenerateOptions{
+		ClusterName:       "dev",
+		Namespace:         "default",
+		KubernetesVersion: "v1.31.0",
+		Infrastructure:    InfrastructureSpec{Provider: "docker", Kind: "DevCluster"},
+		ControlPlane:      ControlPlaneSpec{TemplateSpec: map[string]any{}},
+	}
+	out, err := gen.Render(context.Background(), &Cluster{Name: "mgmt"}, opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if out.Kinds[KindRoleInfrastructure] != "DevCluster" ||
+		out.Kinds[KindRoleControlPlane] != "KubeadmControlPlane" ||
+		out.Kinds[RoleControlPlaneMachine] != "DevMachineTemplate" ||
+		out.Templates[RoleControlPlaneMachine].Kind != "DevMachineTemplate" {
+		t.Errorf("kinds = %v, templates = %v", out.Kinds, out.Templates)
+	}
+	if !strings.Contains(string(out.Manifest), "kind: DevCluster") ||
+		!strings.Contains(string(out.Manifest), "kind: DevMachineTemplate") {
+		t.Errorf("manifest:\n%s", out.Manifest)
+	}
+
+	// The next run, without the explicit kind, would resolve DockerCluster:
+	// refused, naming the attribute and both kinds.
+	opts.Infrastructure.Kind = ""
+	opts.RecordedKinds = out.Kinds
+	_, err = gen.Render(context.Background(), &Cluster{Name: "mgmt"}, opts)
+	if err == nil || !strings.Contains(err.Error(), `infrastructure.kind = "DevCluster"`) ||
+		!strings.Contains(err.Error(), "DockerCluster") {
+		t.Errorf("err = %v, want a refusal naming infrastructure.kind", err)
+	}
+
+	// A recorded template kind guards the same way.
+	opts.RecordedKinds = nil
+	opts.Recorded = map[string]RecordedTemplate{
+		RoleControlPlaneMachine: {Name: "dev-control-plane-x", Kind: "DevMachineTemplate"},
+	}
+	_, err = gen.Render(context.Background(), &Cluster{Name: "mgmt"}, opts)
+	if err == nil || !strings.Contains(err.Error(), "DevMachineTemplate") {
+		t.Errorf("err = %v, want a refusal naming the recorded template kind", err)
+	}
+
+	// With the kind set again (or no record at all) it renders.
+	opts.Infrastructure.Kind = "DevCluster"
+	if _, err := gen.Render(context.Background(), &Cluster{Name: "mgmt"}, opts); err != nil {
+		t.Fatal(err)
+	}
+}

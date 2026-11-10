@@ -319,6 +319,13 @@ func (l *LiveCluster) recordTemplates(in *ClusterInputs) error {
 		byName[o.GetKind()+"/"+o.GetName()] = o
 	}
 	in.Recorded = map[string]RecordedTemplate{}
+	in.Kinds = map[string]string{
+		KindRoleInfrastructure: l.Templates[RoleClusterTemplate].GetKind(),
+		KindRoleControlPlane:   l.Templates[RoleControlPlaneTemplate].GetKind(),
+	}
+	if k := out.Kinds[KindRoleBootstrap]; k != "" {
+		in.Kinds[KindRoleBootstrap] = k
+	}
 	var problems []string
 	roles := make([]string, 0, len(l.Templates))
 	for role := range l.Templates {

@@ -35,11 +35,25 @@ func nodeGroupTemplates(
 		Name: in.InfrastructureProvider,
 	}
 	bootKey := capi.ProviderKey{Type: capi.ProviderTypeBootstrap, Name: in.BootstrapProvider}
-	infraGVK, err := catalog.Resolve(infraKey, "MachineTemplate")
+	infraGVK, err := nodeGroupTemplateKind(
+		catalog,
+		infraKey,
+		"MachineTemplate",
+		"infrastructure.kind",
+		in.InfrastructureKind,
+		recorded[nodeGroupRoleMachine],
+	)
 	if err != nil {
 		return infra, boot, nil, err
 	}
-	bootGVK, err := catalog.Resolve(bootKey, "ConfigTemplate")
+	bootGVK, err := nodeGroupTemplateKind(
+		catalog,
+		bootKey,
+		"ConfigTemplate",
+		"bootstrap.kind",
+		in.BootstrapKind,
+		recorded[nodeGroupRoleBootstrap],
+	)
 	if err != nil {
 		return infra, boot, nil, err
 	}
@@ -77,6 +91,37 @@ func nodeGroupTemplates(
 		nodeGroupRoleMachine:   infraRec,
 		nodeGroupRoleBootstrap: bootRec,
 	}, nil
+}
+
+// nodeGroupTemplateKind resolves a template's kind: the explicit one, or
+// the catalog's heuristic, which must still answer what the recorded
+// template was rendered under (else the attribute to set is named, rather
+// than the group rolling onto another kind unasked).
+func nodeGroupTemplateKind(
+	catalog *capi.KindCatalog,
+	key capi.ProviderKey,
+	suffix, attribute, explicit string,
+	recorded capi.RecordedTemplate,
+) (k8sschema.GroupVersionKind, error) {
+	gvk, err := catalog.ResolveAs(key, suffix, explicit)
+	if err != nil {
+		return gvk, err
+	}
+	if explicit == "" && recorded.Kind != "" && recorded.Kind != gvk.Kind {
+		return gvk, fmt.Errorf(
+			"kind *%s of provider %s now resolves to %s, but the group's template %s is a %s: set %s = %q to keep it, or %q to roll the group onto %s",
+			suffix,
+			key.Name,
+			gvk.Kind,
+			recorded.Name,
+			recorded.Kind,
+			attribute,
+			recorded.Kind,
+			gvk.Kind,
+			gvk.Kind,
+		)
+	}
+	return gvk, nil
 }
 
 // upgradeNodeGroupV1JSON rewrites a version-1 node group (template refs)

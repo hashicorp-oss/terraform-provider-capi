@@ -174,6 +174,10 @@ type ClusterResult struct {
 	// Inputs are the Cluster's live inputs a refresh compares with the
 	// configured ones (GetClusterInfo; nil when they could not be read).
 	Inputs *LiveInputs
+
+	// Kinds are the kinds the cluster's objects were rendered under, by
+	// kind role (Generated.Kinds), for the next run's RecordedKinds.
+	Kinds map[string]string
 }
 
 // CreateClusterOptions configures the full cluster creation workflow.
@@ -213,6 +217,10 @@ type CreateClusterOptions struct {
 
 	// TopologyVariables are spec.topology.variables, by name (with Class).
 	TopologyVariables map[string]any
+
+	// RecordedKinds are the kinds the cluster's objects were last rendered
+	// under, by kind role (GenerateOptions.RecordedKinds).
+	RecordedKinds map[string]string
 
 	// Recorded are the template names in use, by role: a template whose
 	// spec still hashes the same keeps its recorded name.
@@ -407,12 +415,32 @@ type GenerateOptions struct {
 
 	// Recorded are the template names in use, by role.
 	Recorded map[string]RecordedTemplate
+
+	// RecordedKinds are the kinds the cluster's objects were last rendered
+	// under, by kind role (KindRoleInfrastructure, ...). A kind the catalog
+	// now resolves differently, with no explicit Kind set, is an error
+	// rather than a re-render under another kind.
+	RecordedKinds map[string]string
 }
+
+// Kind roles of the cluster's own objects, for GenerateOptions.RecordedKinds
+// and Generated.Kinds: the infrastructure cluster (or ClusterTemplate), the
+// control plane (or ControlPlaneTemplate) and the class's bootstrap
+// ConfigTemplate. The templates' kinds are in their RecordedTemplate.
+const (
+	KindRoleInfrastructure = "infrastructure"
+	KindRoleControlPlane   = "control_plane"
+	KindRoleBootstrap      = "bootstrap"
+)
 
 // InfrastructureSpec is the cluster's infrastructure object in direct mode.
 type InfrastructureSpec struct {
 	// Provider is the infrastructure provider name (tinkerbell, docker).
 	Provider string
+	// Kind, when set, names the provider's cluster kind (`DevCluster` for
+	// CAPD's in-memory backend) instead of the catalog's heuristic; the
+	// provider's other kinds follow its family (`DevMachineTemplate`).
+	Kind string
 	// Spec is merged into the <Infra>Cluster spec over the provider
 	// defaults and the provider entry's ResourceConfig (RFC 7396).
 	Spec map[string]any
@@ -422,6 +450,9 @@ type InfrastructureSpec struct {
 type ControlPlaneSpec struct {
 	// Provider is the control-plane provider name (talos, kubeadm).
 	Provider string
+	// Kind, when set, names the provider's control-plane kind instead of
+	// the catalog's heuristic.
+	Kind string
 	// Replicas is the control plane size; nil leaves the provider default.
 	Replicas *int64
 	// Template is the <Infra>MachineTemplate the control-plane machines are
@@ -860,6 +891,9 @@ type ClassSpec struct {
 	// BootstrapProvider of the worker classes; default the control-plane
 	// provider (talos/talos, kubeadm/kubeadm).
 	BootstrapProvider string
+	// BootstrapKind, when set, names the bootstrap provider's ConfigTemplate
+	// kind instead of the catalog's heuristic.
+	BootstrapKind string
 	// Variables and Patches pass through as CAPI defines them.
 	Variables []any
 	Patches   []any
@@ -901,4 +935,7 @@ func RoleWorkerBootstrap(class string) string { return "worker/" + class + "/boo
 type Generated struct {
 	Manifest  []byte
 	Templates map[string]RecordedTemplate
+	// Kinds are the kinds the cluster's objects were rendered under, by
+	// kind role (KindRoleInfrastructure, ...).
+	Kinds map[string]string
 }

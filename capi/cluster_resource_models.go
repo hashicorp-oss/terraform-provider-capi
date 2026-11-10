@@ -87,12 +87,14 @@ type clusterResourceModel struct {
 // infrastructureSpecModel is the infrastructure block: the <Infra>Cluster.
 type infrastructureSpecModel struct {
 	Provider types.String  `tfsdk:"provider"`
+	Kind     types.String  `tfsdk:"kind"`
 	Spec     types.Dynamic `tfsdk:"spec"`
 }
 
 // controlPlaneSpecModel is the control_plane block.
 type controlPlaneSpecModel struct {
 	Provider       types.String  `tfsdk:"provider"`
+	Kind           types.String  `tfsdk:"kind"`
 	Replicas       types.Int64   `tfsdk:"replicas"`
 	Infrastructure types.Object  `tfsdk:"infrastructure"` // templateRefModel
 	MachineSpec    types.Dynamic `tfsdk:"machine_spec"`
@@ -691,6 +693,7 @@ func classControlPlaneAttrTypes() map[string]attr.Type {
 // classBootstrapModel names the worker classes' bootstrap provider.
 type classBootstrapModel struct {
 	Provider types.String `tfsdk:"provider"`
+	Kind     types.String `tfsdk:"kind"`
 }
 
 func classAttrTypes() map[string]attr.Type {
@@ -707,7 +710,7 @@ func classAttrTypes() map[string]attr.Type {
 }
 
 func classBootstrapAttrTypes() map[string]attr.Type {
-	return map[string]attr.Type{"provider": types.StringType}
+	return map[string]attr.Type{"provider": types.StringType, "kind": types.StringType}
 }
 
 // classWorkerKeys are the attributes of a class.workers entry.
@@ -743,6 +746,7 @@ func extractClassSpec(
 		var b classBootstrapModel
 		diags.Append(m.Bootstrap.As(ctx, &b, basetypes.ObjectAsOptions{})...)
 		spec.BootstrapProvider = b.Provider.ValueString()
+		spec.BootstrapKind = b.Kind.ValueString()
 	}
 	for _, f := range []struct {
 		d    types.Dynamic
@@ -1213,6 +1217,7 @@ func buildCreateOptions(
 	if infra, d := extractInfrastructure(ctx, data); infra != nil {
 		diags.Append(d...)
 		opts.Infrastructure.Provider = infra.Provider.ValueString()
+		opts.Infrastructure.Kind = infra.Kind.ValueString()
 		// Merged over the provider's defaults and resource_config: a null
 		// member deletes.
 		spec, d := dynamicToPatch(infra.Spec)
@@ -1222,6 +1227,7 @@ func buildCreateOptions(
 	if cp, d := extractControlPlane(ctx, data); cp != nil {
 		diags.Append(d...)
 		opts.ControlPlane.Provider = cp.Provider.ValueString()
+		opts.ControlPlane.Kind = cp.Kind.ValueString()
 		if !cp.Replicas.IsNull() && !cp.Replicas.IsUnknown() {
 			v := cp.Replicas.ValueInt64()
 			opts.ControlPlane.Replicas = &v

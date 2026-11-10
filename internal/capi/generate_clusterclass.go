@@ -50,19 +50,43 @@ func (b *manifestBuilder) clusterClass() ([]unstructured.Unstructured, error) {
 	if err != nil {
 		return nil, err
 	}
-	infraCTGVK, err := b.catalog.Resolve(b.infra.key(), "ClusterTemplate")
+	infraCTGVK, err := b.resolveKind(
+		KindRoleInfrastructure,
+		"infrastructure.kind",
+		b.infra.key(),
+		"ClusterTemplate",
+		b.opts.Infrastructure.Kind,
+	)
 	if err != nil {
 		return nil, err
 	}
-	infraMTGVK, err := b.catalog.Resolve(b.infra.key(), "MachineTemplate")
+	infraMTGVK, err := b.resolveKind(
+		RoleControlPlaneMachine,
+		"infrastructure.kind",
+		b.infra.key(),
+		"MachineTemplate",
+		b.opts.Infrastructure.Kind,
+	)
 	if err != nil {
 		return nil, err
 	}
-	cpTGVK, err := b.catalog.Resolve(b.cp.key(), "ControlPlaneTemplate")
+	cpTGVK, err := b.resolveKind(
+		KindRoleControlPlane,
+		"control_plane.kind",
+		b.cp.key(),
+		"ControlPlaneTemplate",
+		b.opts.ControlPlane.Kind,
+	)
 	if err != nil {
 		return nil, err
 	}
-	bootTGVK, err := b.catalog.Resolve(b.bootstrap.key(), "ConfigTemplate")
+	bootTGVK, err := b.resolveKind(
+		KindRoleBootstrap,
+		"class.bootstrap.kind",
+		b.bootstrap.key(),
+		"ConfigTemplate",
+		class.BootstrapKind,
+	)
 	if len(class.Workers) > 0 && err != nil {
 		if errors.Is(err, ErrKindNotFound) {
 			return nil, fmt.Errorf(

@@ -38,8 +38,11 @@ type nodeGroupInputs struct {
 	// Direct mode: the providers and specs of the group's own templates,
 	// and the refs to them once rendered (nodeGroupTemplates).
 	InfrastructureProvider, BootstrapProvider string
-	InfrastructureSpec, BootstrapSpec         map[string]any
-	Cluster, Namespace, Name                  string
+	// InfrastructureKind and BootstrapKind, when set, name the templates'
+	// kinds instead of the catalog's heuristic.
+	InfrastructureKind, BootstrapKind string
+	InfrastructureSpec, BootstrapSpec map[string]any
+	Cluster, Namespace, Name          string
 	// CoreVersion is the core API version of the Cluster object.
 	CoreVersion string
 	// Replicas is nil when the cluster autoscaler owns the count.

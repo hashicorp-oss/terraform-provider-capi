@@ -195,6 +195,80 @@ func (c *KindCatalog) Resolve(p ProviderKey, suffix string) (schema.GroupVersion
 	}, nil
 }
 
+// ResolveAs is Resolve with an explicit kind: the CRD of the provider
+// whose kind is kind when it carries suffix, else kind's family (`DevCluster`
+// for suffix `MachineTemplate` is `DevMachineTemplate`), found exactly or
+// not at all. An empty kind is the heuristic.
+func (c *KindCatalog) ResolveAs(
+	p ProviderKey,
+	suffix, kind string,
+) (schema.GroupVersionKind, error) {
+	if kind == "" {
+		return c.Resolve(p, suffix)
+	}
+	want := kind
+	if !strings.HasSuffix(kind, suffix) {
+		want = kindPrefix(kind) + suffix
+	}
+	label := p.ManifestLabel()
+	var seen []string
+	for _, crd := range c.crds {
+		if crd.Labels[providerLabel] != label {
+			continue
+		}
+		seen = append(seen, crd.Spec.Names.Kind)
+		if crd.Spec.Names.Kind != want {
+			continue
+		}
+		ver, err := c.versionFor(crd)
+		if err != nil {
+			return schema.GroupVersionKind{}, err
+		}
+		return schema.GroupVersionKind{
+			Group:   crd.Spec.Group,
+			Version: ver,
+			Kind:    crd.Spec.Names.Kind,
+		}, nil
+	}
+	sort.Strings(seen)
+	return schema.GroupVersionKind{}, fmt.Errorf(
+		"%w: kind %s (from kind %q) for provider %s (CRDs labelled %s=%s: %v)",
+		ErrKindNotFound,
+		want,
+		kind,
+		label,
+		providerLabel,
+		label,
+		seen,
+	)
+}
+
+// kindSuffixes are the object suffixes a provider's kinds share a family
+// prefix before, longest first.
+var kindSuffixes = []string{
+	"ControlPlaneTemplate",
+	"MachinePoolTemplate",
+	"ClusterTemplate",
+	"MachineTemplate",
+	"ConfigTemplate",
+	"ControlPlane",
+	"MachinePool",
+	"Cluster",
+	"Machine",
+	"Config",
+}
+
+// kindPrefix is a kind's family prefix: the kind without its object suffix
+// (`DevCluster` and `DevMachineTemplate` are both `Dev`).
+func kindPrefix(kind string) string {
+	for _, s := range kindSuffixes {
+		if strings.HasSuffix(kind, s) && len(kind) > len(s) {
+			return strings.TrimSuffix(kind, s)
+		}
+	}
+	return kind
+}
+
 // kindsNamedAfter returns the CRDs whose kind starts with the provider's
 // name, both compared lowercased and without separators (in-cluster:
 // InClusterIPPool).

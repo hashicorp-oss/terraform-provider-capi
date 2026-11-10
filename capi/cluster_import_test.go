@@ -71,6 +71,10 @@ func dockerDirect() *capi.ClusterInputs {
 		Infrastructure:       "docker",
 		ControlPlane:         "kubeadm",
 		ControlPlaneReplicas: &replicas,
+		Kinds: map[string]string{
+			capi.KindRoleInfrastructure: "DockerCluster",
+			capi.KindRoleControlPlane:   "KubeadmControlPlane",
+		},
 		Template: &capi.TypedRef{
 			GVK: k8sschema.GroupVersionKind{
 				Group:   "infrastructure.cluster.x-k8s.io",
@@ -449,6 +453,13 @@ func TestClusterResource_ImportState(t *testing.T) {
 	}
 	if pending, _ := importPending(ctx, fakePrivate(private)); !pending {
 		t.Error("an import marks the state for the first update's check")
+	}
+	// The live kinds are recorded, so the first apply renders under them.
+	if rec, d := loadTemplateRecord(ctx, fakePrivate(private)); d.HasError() {
+		t.Fatal(d)
+	} else if rec.Kinds[capi.KindRoleInfrastructure] != "DockerCluster" ||
+		rec.Kinds[capi.KindRoleControlPlane] != "KubeadmControlPlane" {
+		t.Errorf("recorded kinds = %v", rec.Kinds)
 	}
 
 	if _, st, _ := importViaServer(t, "prod"); st.Raw.IsNull() {
