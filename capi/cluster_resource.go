@@ -845,7 +845,7 @@ func providerNestedObject() schema.NestedAttributeObject {
 				Optional:            true,
 			},
 			"version": schema.StringAttribute{
-				MarkdownDescription: "Release tag to install (e.g. `v0.7.9`). Omit for clusterctl's latest release.",
+				MarkdownDescription: "Release tag to install (e.g. `v0.7.9`). Omit for clusterctl's latest release; a provider already installed on the management cluster is then kept at its installed version rather than re-resolved.",
 				Optional:            true,
 			},
 			"fetch_config": schema.SingleNestedAttribute{
