@@ -378,10 +378,10 @@ func TestManager_CreateCluster_Pivot_BootstrapDeleteFailureIsResumable(t *testin
 	_, err := mgr.CreateCluster(context.Background(), opts)
 	var pe *PhaseError
 	if !errors.As(err, &pe) || pe.Phase != PhaseMoved ||
-		!strings.Contains(err.Error(), "deleting bootstrap cluster bm-bootstrap") {
+		!strings.Contains(err.Error(), "deleting bootstrap cluster tinkerbell-bm-bootstrap") {
 		t.Fatalf("err = %v", err)
 	}
-	if pe.Bootstrap == nil || pe.Bootstrap.Name != "bm-bootstrap" || pe.Result == nil {
+	if pe.Bootstrap == nil || pe.Bootstrap.Name != "tinkerbell-bm-bootstrap" || pe.Result == nil {
 		t.Errorf("the bootstrap and the partial result travel with the error: %+v", pe)
 	}
 	if !cp.Done(StepMoved) || cp.Done(StepBootstrapDeleted) {

@@ -237,7 +237,7 @@ func TestManager_CreateCluster_Pivot_RecordsTheOperation(t *testing.T) {
 	want := []string{
 		"Cluster tinkerbell/bm ControlPlaneInitialized",
 		"machines of cluster tinkerbell/bm nodeRef",
-		"provisioning on bm-bootstrap idle",
+		"provisioning on tinkerbell-bm-bootstrap idle",
 		"addons of cluster tinkerbell/bm HelmReleaseProxy Ready",
 		"Cluster tinkerbell/bm Available or Ready",
 	}
@@ -261,7 +261,7 @@ func TestManager_CreateCluster_RecordsAFailedWait(t *testing.T) {
 	}
 	waits := op.Record().Waits
 	last := waits[len(waits)-1]
-	if last.Target != "provisioning on bm-bootstrap" || last.Outcome != WaitTimedOut ||
+	if last.Target != "provisioning on tinkerbell-bm-bootstrap" || last.Outcome != WaitTimedOut ||
 		!strings.Contains(last.Message, "workflows still running") {
 		t.Errorf("last wait = %+v", last)
 	}

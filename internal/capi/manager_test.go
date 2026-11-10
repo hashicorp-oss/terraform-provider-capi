@@ -1024,24 +1024,24 @@ func TestManager_CreateCluster_Pivot_Sequence(t *testing.T) {
 		t.Fatalf("unexpected error: %v", err)
 	}
 	want := []string{
-		"init:bm-bootstrap",
-		"addons:bm-bootstrap:tinkerbell:prereqs=0", // the bootstrap node's own Tinkerbell
-		"apply:bm-bootstrap:inventory",             // without the bootstrap machine
-		"apply:bm-bootstrap:management-manifests",
-		"apply:bm-bootstrap:cluster",
-		"wait-cp:bm-bootstrap",              // phase one: the first control plane machine
-		"unpause:bm-bootstrap:bm",           // a resumed handover finds it paused
-		"wait-nodes:bm-bootstrap:bm",        // clusterctl move needs every Machine's Node
-		"pause:bm-bootstrap:bm",             // no further Machines or Workflows
-		"quiesce:bm-bootstrap",              // in-flight Workflows finish
-		"uninstall:bm-bootstrap:tinkerbell", // the bootstrap responder goes away
-		"wait-addons:bm-bootstrap:bm",       // the workload's own stack (CAAPH) is up
+		"init:tinkerbell-bm-bootstrap",
+		"addons:tinkerbell-bm-bootstrap:tinkerbell:prereqs=0", // the bootstrap node's own Tinkerbell
+		"apply:tinkerbell-bm-bootstrap:inventory",             // without the bootstrap machine
+		"apply:tinkerbell-bm-bootstrap:management-manifests",
+		"apply:tinkerbell-bm-bootstrap:cluster",
+		"wait-cp:tinkerbell-bm-bootstrap",              // phase one: the first control plane machine
+		"unpause:tinkerbell-bm-bootstrap:bm",           // a resumed handover finds it paused
+		"wait-nodes:tinkerbell-bm-bootstrap:bm",        // clusterctl move needs every Machine's Node
+		"pause:tinkerbell-bm-bootstrap:bm",             // no further Machines or Workflows
+		"quiesce:tinkerbell-bm-bootstrap",              // in-flight Workflows finish
+		"uninstall:tinkerbell-bm-bootstrap:tinkerbell", // the bootstrap responder goes away
+		"wait-addons:tinkerbell-bm-bootstrap:bm",       // the workload's own stack (CAAPH) is up
 		"init:bm",
-		"unpause:bm-bootstrap:bm", // clusterctl move refuses a paused Cluster
-		"move:bm-bootstrap>bm",
+		"unpause:tinkerbell-bm-bootstrap:bm", // clusterctl move refuses a paused Cluster
+		"move:tinkerbell-bm-bootstrap>bm",
 		"apply:bm:inventory", // now with the bootstrap machine as a netboot target
 		"apply:bm:management-manifests",
-		"delete-bootstrap:bm-bootstrap",
+		"delete-bootstrap:tinkerbell-bm-bootstrap",
 		"wait-ready:bm", // phase two on the new management cluster
 	}
 	if got := strings.Join(pm.events, "\n"); got != strings.Join(want, "\n") {
@@ -1185,5 +1185,58 @@ func TestManager_CreateCluster_AddonsWithoutInstallerFail(t *testing.T) {
 	})
 	if err == nil || !strings.Contains(err.Error(), "no addon installer") {
 		t.Fatalf("expected a missing-installer error, got %v", err)
+	}
+}
+
+// The bootstrap cluster is named after the namespace and the cluster, so two
+// clusters of one name never share one; a long pair shortens to a label.
+func TestBootstrapName(t *testing.T) {
+	for _, tc := range []struct{ namespace, name, want string }{
+		{"", "prod", "prod-bootstrap"},
+		{"default", "prod", "prod-bootstrap"},
+		{"tinkerbell", "prod", "tinkerbell-prod-bootstrap"},
+	} {
+		if got := BootstrapName(tc.namespace, tc.name); got != tc.want {
+			t.Errorf("BootstrapName(%q, %q) = %q, want %q", tc.namespace, tc.name, got, tc.want)
+		}
+	}
+	long := BootstrapName(strings.Repeat("n", 40), strings.Repeat("c", 40))
+	if len(long) > 63 || !strings.HasSuffix(long, "-bootstrap") ||
+		long != BootstrapName(strings.Repeat("n", 40), strings.Repeat("c", 40)) {
+		t.Errorf(
+			"long pair = %q (%d), want a stable DNS label ending in -bootstrap",
+			long,
+			len(long),
+		)
+	}
+	if long == BootstrapName(strings.Repeat("n", 40), strings.Repeat("c", 39)+"d") {
+		t.Error("two long pairs must not collide")
+	}
+}
+
+// A resume reuses the bootstrap cluster the checkpoint recorded under its
+// recorded name, even one named by an older derivation.
+func TestManager_CreateCluster_ResumeUsesTheRecordedBootstrapName(t *testing.T) {
+	mgr, pm := newPivotMocks()
+	var created []string
+	pm.bootstrapper.CreateFunc = func(_ context.Context, o BootstrapOptions) (*Cluster, error) {
+		created = append(created, o.Name)
+		return &Cluster{Name: o.Name, KubeconfigPath: "/tmp/" + o.Name}, nil
+	}
+	opts := pivotOptions()
+	opts.Checkpoint = &Checkpoint{Bootstrap: &BootstrapRecord{Type: "kind", Name: "bm-bootstrap"}}
+	if _, err := mgr.CreateCluster(context.Background(), opts); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Join(created, ",") != "bm-bootstrap" {
+		t.Errorf("bootstrap created as %v, want the recorded bm-bootstrap", created)
+	}
+	created = nil
+	opts.Checkpoint = &Checkpoint{}
+	if _, err := mgr.CreateCluster(context.Background(), opts); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Join(created, ",") != "tinkerbell-bm-bootstrap" {
+		t.Errorf("bootstrap created as %v, want tinkerbell-bm-bootstrap", created)
 	}
 }

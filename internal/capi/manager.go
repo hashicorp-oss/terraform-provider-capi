@@ -23,6 +23,8 @@ package capi
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"log"
@@ -293,8 +295,14 @@ func (m *Manager) CreateCluster(
 		var err error
 		// The bootstrap cluster runs the CAPI providers and nothing else; its
 		// Kubernetes version has no relation to the workload cluster's.
+		// A resume reuses the bootstrap cluster the checkpoint recorded,
+		// whatever it was named; a fresh create names it after the cluster.
+		bootstrapName := BootstrapName(namespace, opts.Name)
+		if cp.Bootstrap != nil && cp.Bootstrap.Name != "" {
+			bootstrapName = cp.Bootstrap.Name
+		}
 		bootstrapCluster, err = m.bootstrapper.Create(ctx, BootstrapOptions{
-			Name:            fmt.Sprintf("%s-bootstrap", opts.Name),
+			Name:            bootstrapName,
 			ProviderSecrets: opts.ProviderSecrets,
 		})
 		if err != nil {
@@ -953,7 +961,7 @@ func (m *Manager) deleteSelfManaged(
 		KubeconfigPath: opts.ManagementKubeconfig,
 		Namespace:      namespace,
 	}
-	bootstrapName := fmt.Sprintf("%s-bootstrap", opts.Name)
+	bootstrapName := BootstrapName(namespace, opts.Name)
 	if opts.Checkpoint != nil && opts.Checkpoint.MovedTo != nil &&
 		opts.Checkpoint.MovedTo.Name != "" {
 		return m.resumeDeleteFromBootstrap(
@@ -1243,6 +1251,29 @@ func (m *Manager) GetClusterInfo(
 	}
 
 	return result, nil
+}
+
+// BootstrapName is the name of the bootstrap cluster a self-managed cluster
+// is stood up (and, on destroy, reverse-pivoted) through: `<name>-bootstrap`
+// in the default namespace, `<namespace>-<name>-bootstrap` elsewhere, so two
+// clusters of one name in different namespaces (or two workspaces on one
+// runner) never share a kind cluster. A pair too long for a DNS label is
+// shortened to a prefix and a hash of the pair. Once a create has recorded
+// its bootstrap in the checkpoint, that name is used, never re-derived.
+func BootstrapName(namespace, name string) string {
+	const maxLabel = 63
+	base := name
+	if namespace != "" && namespace != "default" {
+		base = namespace + "-" + name
+	}
+	out := base + "-bootstrap"
+	if len(out) <= maxLabel {
+		return out
+	}
+	sum := sha256.Sum256([]byte(namespace + "/" + name))
+	hash := hex.EncodeToString(sum[:4])
+	keep := maxLabel - len("-"+hash+"-bootstrap")
+	return strings.TrimRight(base[:keep], "-") + "-" + hash + "-bootstrap"
 }
 
 // ClusterConditions flattens an object's status.conditions.

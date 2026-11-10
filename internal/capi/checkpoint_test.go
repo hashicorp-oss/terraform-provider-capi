@@ -64,7 +64,7 @@ func TestManager_CreateCluster_Pivot_RecordsTheCheckpoint(t *testing.T) {
 			t.Errorf("step %s not recorded: %v", s, cp.Steps)
 		}
 	}
-	if cp.Bootstrap == nil || cp.Bootstrap.Name != "bm-bootstrap" ||
+	if cp.Bootstrap == nil || cp.Bootstrap.Name != "tinkerbell-bm-bootstrap" ||
 		!strings.Contains(cp.WorkloadKubeconfig, "server:") {
 		t.Errorf("checkpoint = %+v", cp)
 	}
@@ -106,7 +106,7 @@ func TestManager_CreateCluster_ResumesAfterTheMove(t *testing.T) {
 	opts := pivotOptions()
 	cp := &Checkpoint{
 		Steps:              []Step{StepBootstrapAddonsRemoved, StepMoved},
-		Bootstrap:          &BootstrapRecord{Type: "kind", Name: "bm-bootstrap"},
+		Bootstrap:          &BootstrapRecord{Type: "kind", Name: "tinkerbell-bm-bootstrap"},
 		WorkloadKubeconfig: workloadKubeconfig,
 	}
 	opts.Checkpoint = cp
@@ -119,7 +119,7 @@ func TestManager_CreateCluster_ResumesAfterTheMove(t *testing.T) {
 	want := []string{
 		"apply:bm:inventory",
 		"apply:bm:management-manifests",
-		"delete-bootstrap:bm-bootstrap",
+		"delete-bootstrap:tinkerbell-bm-bootstrap",
 		"wait-ready:bm",
 	}
 	if got := strings.Join(pm.events, "\n"); got != strings.Join(want, "\n") {

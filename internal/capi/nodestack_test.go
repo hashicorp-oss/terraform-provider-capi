@@ -74,14 +74,14 @@ func TestManager_CreateCluster_Pivot_NodeStartedWorkloads(t *testing.T) {
 	}
 	sel := selectorNames(nodeWorkloads())
 	order := []string{
-		"init:bm-bootstrap",
-		"workloads-ready:bm-bootstrap:" + sel,
-		"apply:bm-bootstrap:cluster",
-		"quiesce:bm-bootstrap",
-		"workloads-stop:bm-bootstrap:" + sel,
-		"wait-addons:bm-bootstrap:bm",
-		"move:bm-bootstrap>bm",
-		"delete-bootstrap:bm-bootstrap",
+		"init:tinkerbell-bm-bootstrap",
+		"workloads-ready:tinkerbell-bm-bootstrap:" + sel,
+		"apply:tinkerbell-bm-bootstrap:cluster",
+		"quiesce:tinkerbell-bm-bootstrap",
+		"workloads-stop:tinkerbell-bm-bootstrap:" + sel,
+		"wait-addons:tinkerbell-bm-bootstrap:bm",
+		"move:tinkerbell-bm-bootstrap>bm",
+		"delete-bootstrap:tinkerbell-bm-bootstrap",
 	}
 	at := 0
 	for _, e := range pm.events {
