@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	apiextv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -40,6 +41,8 @@ var testKinds = map[schema.GroupVersionKind]string{
 	{Group: "infrastructure.cluster.x-k8s.io", Version: "v1beta2", Kind: "DockerCluster"}:             "dockerclusters",
 	{Group: "infrastructure.cluster.x-k8s.io", Version: "v1beta2", Kind: "DockerMachineTemplate"}:     "dockermachinetemplates",
 	{Group: "controlplane.cluster.x-k8s.io", Version: "v1beta2", Kind: "KubeadmControlPlane"}:         "kubeadmcontrolplanes",
+	{Group: "apiextensions.k8s.io", Version: "v1", Kind: "CustomResourceDefinition"}:                  "customresourcedefinitions",
+	{Group: "", Version: "v1", Kind: "Namespace"}:                                                     "namespaces",
 }
 
 // newFakeObjectClient builds an ObjectClient on client-go's fake dynamic
@@ -402,6 +405,68 @@ func TestCollectRetiredTemplates(t *testing.T) {
 	}
 }
 
+// A delete that fails keeps its template in the returned list and the
+// collection goes on: the templates after it are still visited, deleted when
+// unreferenced, and every kept one is returned, since callers persist the
+// list and would otherwise forget them.
+func TestCollectRetiredTemplates_KeepsIteratingPastADeleteError(t *testing.T) {
+	ctx := context.Background()
+	md := testObject(
+		gvkMD,
+		"md-0",
+		map[string]any{"template": map[string]any{"spec": map[string]any{
+			"infrastructureRef": map[string]any{
+				"apiGroup": "infrastructure.cluster.x-k8s.io",
+				"kind":     "TinkerbellMachineTemplate",
+				"name":     "worker-referenced",
+			},
+		}}},
+	)
+	client, fake := newFakeObjectClient(t, md)
+	fake.PrependReactor(
+		"delete",
+		"tinkerbellmachinetemplates",
+		func(action k8stesting.Action) (bool, runtime.Object, error) {
+			if action.(k8stesting.DeleteAction).GetName() != "worker-failing" {
+				return false, nil, nil
+			}
+			return true, nil, apierrors.NewTooManyRequests("slow down", 1)
+		},
+	)
+	catalog := NewKindCatalog(
+		loadTestCRDs(t, "core.yaml", "capt.yaml", "cacppt.yaml", "cabpt.yaml"),
+	)
+	template := func(name string) RecordedTemplate {
+		return RecordedTemplate{
+			Name:       name,
+			APIVersion: "infrastructure.cluster.x-k8s.io/v1beta1",
+			Kind:       "TinkerbellMachineTemplate",
+		}
+	}
+	retired := []RecordedTemplate{
+		template("worker-failing"),
+		template("worker-referenced"),
+		template("worker-unreferenced"),
+	}
+	kept, err := CollectRetiredTemplates(ctx, client, catalog, "capi", retired)
+	if err == nil || !strings.Contains(err.Error(), "worker-failing") ||
+		!apierrors.IsTooManyRequests(err) {
+		t.Fatalf("err = %v, want the failed delete", err)
+	}
+	if len(kept) != 2 || kept[0].Name != "worker-failing" || kept[1].Name != "worker-referenced" {
+		t.Errorf("kept = %+v, want the failed and the referenced template, in order", kept)
+	}
+	var deleted []string
+	for _, a := range fake.Actions() {
+		if d, ok := a.(k8stesting.DeleteAction); ok {
+			deleted = append(deleted, d.GetName())
+		}
+	}
+	if len(deleted) != 2 || deleted[1] != "worker-unreferenced" {
+		t.Errorf("deletes = %v, want the later unreferenced template still deleted", deleted)
+	}
+}
+
 func TestDeleteGeneratedClass(t *testing.T) {
 	ctx := context.Background()
 	cc := testObject(
@@ -450,6 +515,144 @@ func TestDeleteGeneratedClass(t *testing.T) {
 	if len(deleted) != 3 || deleted[0] != "clusterclasses/talos" ||
 		deleted[1] != "tinkerbellmachinetemplates/talos-general-live" {
 		t.Errorf("deleted = %v, want the class, then its templates", deleted)
+	}
+}
+
+// crdObjects converts CRD fixtures to the unstructured objects the fake
+// dynamic client serves.
+func crdObjects(t *testing.T, crds []apiextv1.CustomResourceDefinition) []runtime.Object {
+	t.Helper()
+	out := make([]runtime.Object, 0, len(crds))
+	for i := range crds {
+		crds[i].APIVersion, crds[i].Kind = "apiextensions.k8s.io/v1", "CustomResourceDefinition"
+		raw, err := runtime.DefaultUnstructuredConverter.ToUnstructured(&crds[i])
+		if err != nil {
+			t.Fatal(err)
+		}
+		out = append(out, &unstructured.Unstructured{Object: raw})
+	}
+	return out
+}
+
+// Catalog reads the provider CRDs through the client's own dynamic client
+// (no second kubeconfig parse or clientset), only those carrying the
+// provider label.
+func TestObjectClient_Catalog(t *testing.T) {
+	crds := loadTestCRDs(t, "core.yaml", "capt.yaml", "cacppt.yaml", "cabpt.yaml")
+	other := apiextv1.CustomResourceDefinition{}
+	other.Name = "hardware.tinkerbell.org"
+	other.Spec.Group = "tinkerbell.org"
+	other.Spec.Names = apiextv1.CustomResourceDefinitionNames{Kind: "Hardware", Plural: "hardware"}
+	other.Spec.Versions = []apiextv1.CustomResourceDefinitionVersion{
+		{Name: "v1alpha1", Served: true, Storage: true},
+	}
+	client, _ := newFakeObjectClient(t, crdObjects(t, append(crds, other))...)
+
+	catalog, err := client.Catalog(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if v, err := catalog.CoreVersion(); err != nil || v != "v1beta2" {
+		t.Errorf("CoreVersion = %q, %v", v, err)
+	}
+	gvk, err := catalog.Resolve(ProviderKey{ProviderTypeInfrastructure, "tinkerbell"}, "Cluster")
+	if err != nil || gvk.Kind != "TinkerbellCluster" || gvk.Version != "v1beta2" {
+		t.Errorf("Resolve = %v, %v", gvk, err)
+	}
+	if _, err := catalog.ByKind("Hardware"); !errors.Is(err, ErrKindNotFound) {
+		t.Errorf("a CRD without the provider label is not in the catalog: %v", err)
+	}
+}
+
+// failingMapper answers every mapping with err.
+type failingMapper struct {
+	meta.RESTMapper
+	err error
+}
+
+func (m failingMapper) RESTMapping(schema.GroupKind, ...string) (*meta.RESTMapping, error) {
+	return nil, m.err
+}
+
+// A discovery reset cures a kind the cache does not know, not a transport
+// error: the mapper is reset and retried only on NoMatch.
+func TestObjectClient_ResetsTheMapperOnlyWhenNothingMatches(t *testing.T) {
+	ctx := context.Background()
+	resets := 0
+	noMatch := &meta.NoKindMatchError{GroupKind: schema.GroupKind{Group: "x.io", Kind: "Nope"}}
+	client := NewObjectClientFor(
+		&Cluster{Name: "mgmt"},
+		dynamicfake.NewSimpleDynamicClient(runtime.NewScheme()),
+		failingMapper{err: noMatch},
+		func() { resets++ },
+		"test",
+	)
+	if _, err := client.Get(
+		ctx,
+		schema.GroupVersionKind{Group: "x.io", Version: "v1", Kind: "Nope"},
+		"capi",
+		"a",
+	); !errors.Is(
+		err,
+		ErrObjectNotFound,
+	) {
+		t.Errorf("an unknown kind after a reset is not found: %v", err)
+	}
+	if resets != 1 {
+		t.Errorf("%d resets, want one for NoMatch", resets)
+	}
+
+	resets = 0
+	transport := errors.New("dial tcp 10.0.0.10:6443: i/o timeout")
+	client = NewObjectClientFor(
+		&Cluster{Name: "mgmt"},
+		dynamicfake.NewSimpleDynamicClient(runtime.NewScheme()),
+		failingMapper{err: transport},
+		func() { resets++ },
+		"test",
+	)
+	if _, err := client.Get(ctx, gvkMD, "capi", "a"); !errors.Is(err, transport) {
+		t.Errorf("a transport error is returned as it is: %v", err)
+	}
+	if resets != 0 {
+		t.Errorf("%d resets, want none for a transport error", resets)
+	}
+}
+
+func namespaceObject(name, uid string) *unstructured.Unstructured {
+	return &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": "v1",
+		"kind":       "Namespace",
+		"metadata":   map[string]any{"name": name, "uid": uid},
+	}}
+}
+
+// getCore reads a core kind by its fixed resource, without the mapper.
+func TestObjectClient_GetCore(t *testing.T) {
+	ctx := context.Background()
+	client, fake := newFakeObjectClient(t, namespaceObject("kube-system", "uid-ks"))
+	// A mapper that fails everything: a read that consulted it would fail.
+	noMapper := NewObjectClientFor(
+		client.cluster,
+		fake,
+		failingMapper{err: errors.New("discovery is not consulted")},
+		nil,
+		"test",
+	)
+	ns, err := noMapper.getCore(ctx, namespacesGVR, "", "kube-system")
+	if err != nil || string(ns.GetUID()) != "uid-ks" {
+		t.Fatalf("getCore = %v, %v", ns, err)
+	}
+	if _, err := noMapper.getCore(
+		ctx,
+		namespacesGVR,
+		"",
+		"nope",
+	); !errors.Is(
+		err,
+		ErrObjectNotFound,
+	) {
+		t.Errorf("missing: %v", err)
 	}
 }
 

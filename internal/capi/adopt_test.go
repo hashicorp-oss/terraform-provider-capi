@@ -5,7 +5,11 @@ package capi
 
 import (
 	"context"
+	"encoding/base64"
 	"errors"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"reflect"
 	"strings"
 	"testing"
@@ -311,6 +315,76 @@ func TestLiveCluster_TopologyInputs(t *testing.T) {
 	if *in.Class != (ClassRef{Name: "shared", Namespace: "classes"}) ||
 		in.ControlPlaneReplicas != nil {
 		t.Errorf("legacy inputs = %+v", in)
+	}
+}
+
+// kubeconfigSecret is the `<cluster>-kubeconfig` Secret CAPI writes, with a
+// kubeconfig pointing at server.
+func kubeconfigSecret(namespace, cluster, server string) *unstructured.Unstructured {
+	kubeconfig := "apiVersion: v1\nkind: Config\nclusters:\n- name: c\n  cluster:\n" +
+		"    server: " + server + "\ncontexts:\n- name: c\n  context:\n    cluster: c\n" +
+		"    user: u\ncurrent-context: c\nusers:\n- name: u\n  user:\n    token: t\n"
+	return &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": "v1",
+		"kind":       "Secret",
+		"metadata":   map[string]any{"name": cluster + "-kubeconfig", "namespace": namespace},
+		"data": map[string]any{
+			"value": base64.StdEncoding.EncodeToString([]byte(kubeconfig)),
+		},
+	}}
+}
+
+// ManagesItself compares the kube-system UIDs of the management cluster and
+// of the cluster the kubeconfig Secret reaches. The workload API here serves
+// that one Namespace and nothing else (no discovery), and the fake
+// management client holds no REST mapping for Namespaces or Secrets: both
+// reads go by their fixed core resources.
+func TestManagesItself(t *testing.T) {
+	ctx := context.Background()
+	workloadUID := "uid-workload"
+	var requests []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests = append(requests, r.URL.Path)
+		if r.URL.Path != "/api/v1/namespaces/kube-system" {
+			http.NotFound(w, r)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = fmt.Fprintf(w, `{"apiVersion":"v1","kind":"Namespace",`+
+			`"metadata":{"name":"kube-system","uid":%q}}`, workloadUID)
+	}))
+	t.Cleanup(srv.Close)
+
+	client, fake := newFakeObjectClient(
+		t,
+		kubeconfigSecret("capi", "prod", srv.URL),
+		namespaceObject("kube-system", "uid-mgmt"),
+	)
+	self, err := ManagesItself(ctx, client, "capi", "prod")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if self {
+		t.Error("another kube-system UID: the cluster does not manage itself")
+	}
+	if len(requests) != 1 || requests[0] != "/api/v1/namespaces/kube-system" {
+		t.Errorf("workload requests = %v, want the Namespace read alone", requests)
+	}
+
+	workloadUID = "uid-mgmt"
+	if self, err = ManagesItself(ctx, client, "capi", "prod"); err != nil || !self {
+		t.Errorf("same UID: self = %v, %v; want true", self, err)
+	}
+	if _, err := ManagesItself(ctx, client, "capi", "missing"); !errors.Is(err, ErrNoKubeconfig) {
+		t.Errorf("no kubeconfig Secret: %v", err)
+	}
+
+	// Nothing above went through the REST mapper (there is no mapping to
+	// use for Namespaces, which the fake registers as namespaced anyway).
+	for _, a := range fake.Actions() {
+		if a.GetResource().Resource == "namespaces" && a.GetNamespace() != "" {
+			t.Errorf("the management Namespace was read as namespaced: %v", a)
+		}
 	}
 }
 

@@ -192,8 +192,11 @@ func (c *ObjectClient) ListTemplates(
 
 // CollectRetiredTemplates deletes the retired templates nothing in the
 // namespace references any more and returns the ones still referenced
-// (a MachineSet mid-rollout, a ClusterClass), to try again later. What it
-// deleted and kept are events of the context's Operation.
+// (a MachineSet mid-rollout, a ClusterClass), to try again later, together
+// with the ones whose delete failed: every entry is visited, and the errors
+// are joined, so a failure on one template never forgets the ones after it
+// (callers persist the returned list). What it deleted and kept are events
+// of the context's Operation.
 func CollectRetiredTemplates(
 	ctx context.Context,
 	c *ObjectClient,
@@ -233,6 +236,7 @@ func CollectRetiredTemplates(
 			)
 		}
 	}()
+	var errs []error
 	for _, t := range retired {
 		if len(refs.Referrers(t.Kind, t.Name)) > 0 {
 			kept = append(kept, t)
@@ -241,11 +245,12 @@ func CollectRetiredTemplates(
 		gvk := schema.FromAPIVersionAndKind(t.APIVersion, t.Kind)
 		if err := c.Delete(ctx, gvk, namespace, t.Name); err != nil {
 			kept = append(kept, t)
-			return kept, err
+			errs = append(errs, err)
+			continue
 		}
 		deleted = append(deleted, t.Kind+"/"+t.Name)
 	}
-	return kept, nil
+	return kept, errors.Join(errs...)
 }
 
 // DeleteGeneratedClass deletes a cluster's generated ClusterClass and the

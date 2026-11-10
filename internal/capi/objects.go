@@ -11,10 +11,12 @@ import (
 	"strings"
 	"time"
 
+	apiextv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	meta_v1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	k8stypes "k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/discovery"
@@ -112,8 +114,7 @@ func (c *ObjectClient) resource(
 	namespace string,
 ) (dynamic.ResourceInterface, error) {
 	mapping, err := c.mapper.RESTMapping(gvk.GroupKind(), gvk.Version)
-	if err != nil && c.resetMapper != nil {
-		c.resetMapper()
+	if c.retryMapping(err) {
 		mapping, err = c.mapper.RESTMapping(gvk.GroupKind(), gvk.Version)
 	}
 	if err != nil {
@@ -134,6 +135,52 @@ func (c *ObjectClient) resource(
 		return c.dyn.Resource(mapping.Resource).Namespace(namespace), nil
 	}
 	return c.dyn.Resource(mapping.Resource), nil
+}
+
+// retryMapping resets the mapper's discovery cache and reports that a
+// mapping should be tried again, only when the mapper found no match (a
+// CRD installed since the cache was filled). A transport error is not cured
+// by a discovery reset and would only double every connection failure.
+func (c *ObjectClient) retryMapping(err error) bool {
+	if err == nil || c.resetMapper == nil || !meta.IsNoMatchError(err) {
+		return false
+	}
+	c.resetMapper()
+	return true
+}
+
+// Core kinds read by their fixed resources (getCore).
+var (
+	namespacesGVR = schema.GroupVersionResource{Version: "v1", Resource: "namespaces"}
+	secretsGVR    = schema.GroupVersionResource{Version: "v1", Resource: "secrets"}
+)
+
+// getCore reads one object of a built-in kind by its fixed resource (core
+// v1 Namespaces, Secrets), namespaced when namespace is set, without the
+// REST mapper: no discovery round trip, so the read is bounded by ctx
+// alone. A missing object is ErrObjectNotFound.
+func (c *ObjectClient) getCore(
+	ctx context.Context,
+	gvr schema.GroupVersionResource,
+	namespace, name string,
+) (*unstructured.Unstructured, error) {
+	var res dynamic.ResourceInterface = c.dyn.Resource(gvr)
+	if namespace != "" {
+		res = c.dyn.Resource(gvr).Namespace(namespace)
+	}
+	obj, err := res.Get(ctx, name, meta_v1.GetOptions{})
+	if apierrors.IsNotFound(err) {
+		return nil, fmt.Errorf(
+			"%w: %s %s",
+			ErrObjectNotFound,
+			gvr.Resource,
+			ObjectKey(namespace, name),
+		)
+	}
+	if err != nil {
+		return nil, fmt.Errorf("reading %s %s: %w", gvr.Resource, ObjectKey(namespace, name), err)
+	}
+	return obj, nil
 }
 
 // Apply server-side-applies obj under the client's field manager and
@@ -372,9 +419,27 @@ func (c *ObjectClient) WaitForDeletion(
 	}
 }
 
-// Catalog lists the provider CRDs installed on the cluster.
+// Catalog lists the provider CRDs installed on the cluster, through the
+// client's own connection: no second kubeconfig parse or clientset, and
+// never cached, since capi_cluster installs CRDs mid-apply.
 func (c *ObjectClient) Catalog(ctx context.Context) (*KindCatalog, error) {
-	return NewCRDKindResolver().Kinds(ctx, c.cluster)
+	list, err := c.dyn.Resource(crdsGVR).
+		List(ctx, meta_v1.ListOptions{LabelSelector: providerLabel})
+	if err != nil {
+		return nil, fmt.Errorf("listing CRDs on %s: %w", c.cluster.Name, err)
+	}
+	crds := make([]apiextv1.CustomResourceDefinition, 0, len(list.Items))
+	for i := range list.Items {
+		var crd apiextv1.CustomResourceDefinition
+		if err := runtime.DefaultUnstructuredConverter.FromUnstructured(
+			list.Items[i].Object,
+			&crd,
+		); err != nil {
+			return nil, fmt.Errorf("decoding CRD %s: %w", list.Items[i].GetName(), err)
+		}
+		crds = append(crds, crd)
+	}
+	return NewKindCatalog(crds), nil
 }
 
 func allTrue(obj *unstructured.Unstructured, conditions []string) bool {
