@@ -28,10 +28,15 @@ locals {
     ]
   }
 
-  # With two control planes down CACPPT will not touch etcd anyway.
+  # The control planes are checked but never remediated automatically: with
+  # unhealthyLessThanOrEqualTo = 0 any unhealthy machine short-circuits
+  # remediation (RemediationAllowed False) while HealthCheckSucceeded still
+  # reports it. A remediation re-images the board and the control planes hold
+  # local-path volumes, so a failed one waits for a human; etcd keeps quorum
+  # with one of three down. talos runs the same check.
   control_plane_health_check = {
     checks      = local.health_check_checks
-    remediation = { triggerIf = { unhealthyLessThanOrEqualTo = 1 } }
+    remediation = { triggerIf = { unhealthyLessThanOrEqualTo = 0 } }
   }
 
   # Every worker class is a single machine or a few: one re-image at a time.

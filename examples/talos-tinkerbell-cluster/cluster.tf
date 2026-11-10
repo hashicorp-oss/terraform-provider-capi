@@ -68,6 +68,13 @@ resource "capi_cluster" "this" {
   wait     = { conditions = local.pivot ? ["ControlPlaneInitialized"] : ["Available"] }
   timeouts = { create = local.pivot ? "3h" : "90m", update = "90m" }
 
+  # A plan that would destroy or replace the cluster is an error. On talos the
+  # management connection reaches the cluster itself, and destroying it would
+  # delete its own Machines. Apply false before a deliberate destroy; a
+  # removed block with destroy = false stops managing it without deleting
+  # anything.
+  deletion_protection = true
+
   # On the existing management cluster the IPAM instance reads this Secret
   # (ipam.tf); in pivot mode it is a sensitive manifest above.
   depends_on = [kubernetes_secret_v1.unifi_credentials]

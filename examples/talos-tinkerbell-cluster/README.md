@@ -240,6 +240,22 @@ Cilium peers with the router directly, cluster-bootstrap's
 - **Waits.** The original applied with 1-minute timeouts and did not wait. Here
   `capi_cluster` waits up to 90 minutes for the Cluster's `Available` condition,
   and each group waits up to 60 minutes for `Available` and `MachinesUpToDate`.
+- **The cluster is protected.** `deletion_protection = true` makes a plan
+  that would destroy or replace `capi_cluster.this` an error, so a destroy
+  never gets as far as the Hardware. Destroying talos through it would delete
+  its own Cluster object, and with it every Machine, the control planes
+  among them. Left unset, the provider would still refuse it, since the
+  import records that talos manages itself; `true` refuses every cluster.
+  Apply `false` before a deliberate destroy, or stop managing the cluster
+  with a `removed` block (`destroy = false`).
+- **Control planes are never remediated automatically.** Their health check
+  reports an unhealthy machine but `unhealthyLessThanOrEqualTo = 0` keeps it
+  from re-imaging the board, as on talos: the control planes hold local-path
+  volumes, and etcd keeps quorum with one of three down. Worker classes are
+  remediated one machine at a time. A change to what the control plane is
+  built from plans with a warning: the in-place extensions (CABPT, CACPPT)
+  update a machine where they can, and otherwise it is replaced delete-first
+  (`maxSurge: 0`).
 - **Hardware is deleted before the cluster.** Everything builds from
   `capi_cluster.this`, so a destroy removes the Hardware first, and
   `capi_object` deletes it whether or not a machine still owns it. Scale the
@@ -327,7 +343,7 @@ The sequence:
    and after the pivot. Tootles finds a machine's user data by its Hardware's
    lookupID (`instanceEndpoint`), whatever address the request comes from.
 2. **Providers.** Once k3s answers, `clusterctl init` installs the releases
-   talos runs: CAPI v1.14.4, CAPT v0.10.1, CABPT v0.10.3, CACPPT v0.11.1,
+   talos runs: CAPI v1.14.4, CAPT v0.10.1, CABPT v0.10.4, CACPPT v0.11.1,
    UniFi IPAM v0.5.2 and CAAPH v0.6.4. The provider then waits for the node's
    Tinkerbell (`management.bootstrap.coreos.workloads`).
 3. **One machine.** The management manifests go on next:

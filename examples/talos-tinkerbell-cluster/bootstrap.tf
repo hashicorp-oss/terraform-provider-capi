@@ -138,8 +138,8 @@ locals {
     }
     bootstrap = {
       talos = {
-        version      = "v0.10.3"
-        fetch_config = { url = "https://github.com/sidero-community/cluster-api-bootstrap-provider-talos/releases/v0.10.3/bootstrap-components.yaml" }
+        version      = "v0.10.4"
+        fetch_config = { url = "https://github.com/sidero-community/cluster-api-bootstrap-provider-talos/releases/v0.10.4/bootstrap-components.yaml" }
         manager      = { feature_gates = { ClusterTopology = true, MachinePool = true } }
       }
     }
@@ -270,7 +270,7 @@ locals {
     deployment = merge(local.tinkerbell_deployment, {
       envs = merge(local.tinkerbell_deployment.envs, {
         globals = merge(local.tinkerbell_deployment.envs.globals, {
-          publicIpv4 = var.tinkerbell_ip
+          publicIpv4  = var.tinkerbell_ip
           bindAddress = "0.0.0.0" # TINKERBELL_BIND_ADDRESS_V4; the old bindAddr is ignored
         })
       })

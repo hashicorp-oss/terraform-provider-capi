@@ -321,8 +321,13 @@ run "templates_render_their_specs" {
   }
 
   assert {
-    condition     = capi_cluster.this.class.control_plane.health_check.remediation.triggerIf.unhealthyLessThanOrEqualTo == 1 && capi_cluster.this.class.workers["amd64"].health_check.remediation.maxInFlight == 1
-    error_message = "remediation re-images one machine at a time and stops with two control planes down"
+    condition     = capi_cluster.this.class.control_plane.health_check.remediation.triggerIf.unhealthyLessThanOrEqualTo == 0 && capi_cluster.this.class.workers["amd64"].health_check.remediation.maxInFlight == 1
+    error_message = "control planes are never re-imaged automatically; workers one machine at a time"
+  }
+
+  assert {
+    condition     = capi_cluster.this.deletion_protection == true
+    error_message = "a plan that destroys or replaces the cluster is refused"
   }
 
   assert {
@@ -799,7 +804,7 @@ run "pivot_stands_up_through_a_coreos_node" {
       for f in jsondecode(output.bootstrap_ignition).storage.files : (
         yamldecode(yamldecode(base64decode(trimprefix(f.contents.source, "data:;base64,"))).spec.valuesContent).deployment.hostNetwork == true &&
         yamldecode(yamldecode(base64decode(trimprefix(f.contents.source, "data:;base64,"))).spec.valuesContent).service.type == "ClusterIP" &&
-        yamldecode(yamldecode(base64decode(trimprefix(f.contents.source, "data:;base64,"))).spec.valuesContent).deployment.envs.globals.bindAddr == "0.0.0.0" &&
+        yamldecode(yamldecode(base64decode(trimprefix(f.contents.source, "data:;base64,"))).spec.valuesContent).deployment.envs.globals.bindAddress == "0.0.0.0" &&
         yamldecode(yamldecode(base64decode(trimprefix(f.contents.source, "data:;base64,"))).spec.valuesContent).deployment.envs.tootles.instanceEndpoint == true
       ) if endswith(f.path, "/tinkerbell.yaml")
     ])
