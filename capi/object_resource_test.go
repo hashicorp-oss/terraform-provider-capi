@@ -424,6 +424,93 @@ func TestObjectResource_SeedIsNeverReappliedOrCompared(t *testing.T) {
 	}
 }
 
+// Read compares the labels and annotations the configuration names against
+// the live object: a changed or removed one is drift, one a controller adds
+// is not.
+func TestObjectResource_ReadRefreshesLabelsAndAnnotations(t *testing.T) {
+	ctx := context.Background()
+	client, fake := mergingObjectClient(t)
+	stubObjectClient(t, client)
+	s := objectSchema(t)
+	planned := hardwareModel(t, map[string]any{"agentID": seedMAC}, nil)
+	planned.Labels = types.MapValueMust(types.StringType, map[string]attr.Value{
+		"type": types.StringValue("cp"),
+	})
+	planned.Annotations = types.MapValueMust(types.StringType, map[string]attr.Value{
+		"note": types.StringValue("a"),
+	})
+	createResp := &resource.CreateResponse{State: tfsdk.State{
+		Schema: s.Schema,
+		Raw:    tftypes.NewValue(s.Schema.Type().TerraformType(ctx), nil),
+	}}
+	NewObjectResource().Create(ctx, resource.CreateRequest{
+		Plan: tfsdk.Plan{Schema: s.Schema, Raw: rawOf(t, s, &planned)},
+	}, createResp)
+	if createResp.Diagnostics.HasError() {
+		t.Fatal(createResp.Diagnostics)
+	}
+	var prior objectResourceModel
+	if d := createResp.State.Get(ctx, &prior); d.HasError() {
+		t.Fatal(d)
+	}
+	if !prior.Labels.Equal(planned.Labels) || !prior.Annotations.Equal(planned.Annotations) {
+		t.Fatalf("created labels = %v, annotations = %v", prior.Labels, prior.Annotations)
+	}
+
+	read := func() objectResourceModel {
+		t.Helper()
+		readResp := &resource.ReadResponse{
+			State: tfsdk.State{Schema: s.Schema, Raw: rawOf(t, s, &prior)},
+		}
+		NewObjectResource().Read(ctx, resource.ReadRequest{
+			State: tfsdk.State{Schema: s.Schema, Raw: rawOf(t, s, &prior)},
+		}, readResp)
+		if readResp.Diagnostics.HasError() {
+			t.Fatal(readResp.Diagnostics)
+		}
+		var out objectResourceModel
+		if d := readResp.State.Get(ctx, &out); d.HasError() {
+			t.Fatal(d)
+		}
+		return out
+	}
+
+	// A controller adds a label of its own: no drift.
+	live := liveHardware(t, client)
+	labels := live.GetLabels()
+	labels[capi.HardwareOwnerNameLabel] = "prod-workers-abc"
+	live.SetLabels(labels)
+	gvr := gvkHardware.GroupVersion().WithResource("hardwares")
+	if err := fake.Tracker().Update(gvr, live, "tinkerbell"); err != nil {
+		t.Fatal(err)
+	}
+	got := read()
+	if !got.Labels.Equal(prior.Labels) || !got.Annotations.Equal(prior.Annotations) {
+		t.Errorf("read labels = %v, annotations = %v: a controller's label is not drift",
+			got.Labels, got.Annotations)
+	}
+
+	// kubectl relabels the object and strips the annotation: both drift.
+	live = liveHardware(t, client)
+	labels = live.GetLabels()
+	labels["type"] = "worker"
+	live.SetLabels(labels)
+	live.SetAnnotations(nil)
+	if err := fake.Tracker().Update(gvr, live, "tinkerbell"); err != nil {
+		t.Fatal(err)
+	}
+	got = read()
+	wantLabels := types.MapValueMust(types.StringType, map[string]attr.Value{
+		"type": types.StringValue("worker"),
+	})
+	if !got.Labels.Equal(wantLabels) {
+		t.Errorf("read labels = %v, want %v", got.Labels, wantLabels)
+	}
+	if got.Annotations.IsNull() || len(got.Annotations.Elements()) != 0 {
+		t.Errorf("read annotations = %v, want the configured key gone", got.Annotations)
+	}
+}
+
 // An import binds the live object, seeded fields and all, and records no
 // seed: the object was created by something else.
 func TestObjectResource_ImportLeavesSeedNull(t *testing.T) {
@@ -467,6 +554,13 @@ func TestObjectResource_ImportLeavesSeedNull(t *testing.T) {
 	}
 	if !attrs["seed"].IsNull() || !attrs["spec"].IsNull() {
 		t.Errorf("seed = %v, spec = %v: an import copies neither", attrs["seed"], attrs["spec"])
+	}
+	if !attrs["labels"].IsNull() || !attrs["annotations"].IsNull() {
+		t.Errorf(
+			"labels = %v, annotations = %v: an import names no keys to compare",
+			attrs["labels"],
+			attrs["annotations"],
+		)
 	}
 }
 
