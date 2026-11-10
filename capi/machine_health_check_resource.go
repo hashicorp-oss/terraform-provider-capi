@@ -14,8 +14,11 @@ import (
 	"github.com/hashicorp/terraform-plugin-framework-timeouts/resource/timeouts"
 	"github.com/hashicorp/terraform-plugin-framework/attr"
 	"github.com/hashicorp/terraform-plugin-framework/diag"
+	"github.com/hashicorp/terraform-plugin-framework/path"
 	"github.com/hashicorp/terraform-plugin-framework/resource"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema"
+	"github.com/hashicorp/terraform-plugin-framework/resource/schema/listplanmodifier"
+	"github.com/hashicorp/terraform-plugin-framework/resource/schema/objectplanmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/planmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/stringplanmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/schema/validator"
@@ -65,8 +68,13 @@ type machineHealthCheckResourceModel struct {
 	Manifest                   types.String   `tfsdk:"manifest"`
 	Status                     types.Object   `tfsdk:"status"`
 	Conditions                 types.List     `tfsdk:"conditions"`
+	LastOperation              types.Object   `tfsdk:"last_operation"` // lastOperationModel
 	Timeouts                   timeouts.Value `tfsdk:"timeouts"`
 }
+
+// healthCheckObservations are the capi_machine_health_check attributes an
+// update returns as planned (observations.go).
+var healthCheckObservations = []string{"manifest", "status", "conditions"}
 
 // unhealthyConditionModel is one unhealthy node or machine condition.
 type unhealthyConditionModel struct {
@@ -139,11 +147,16 @@ var defaultUnhealthyNodeConditions = []unhealthyCondition{
 	{Type: "Ready", Status: "False", Timeout: 5 * time.Minute},
 }
 
-func unhealthyConditionsAttribute(desc string) schema.ListNestedAttribute {
+// unhealthyConditionsAttribute is unhealthy_node_conditions or
+// unhealthy_machine_conditions; unset is what an apply writes when the
+// configuration leaves it out, which the plan shows instead of unknown (an
+// unknown input would make the manifest unknown on every update).
+func unhealthyConditionsAttribute(desc string, unset types.List) schema.ListNestedAttribute {
 	return schema.ListNestedAttribute{
 		MarkdownDescription: desc,
 		Optional:            true,
 		Computed:            true,
+		PlanModifiers:       []planmodifier.List{plannedWhenUnset{value: unset}},
 		NestedObject: schema.NestedAttributeObject{
 			Attributes: map[string]schema.Attribute{
 				"type": schema.StringAttribute{
@@ -162,6 +175,39 @@ func unhealthyConditionsAttribute(desc string) schema.ListNestedAttribute {
 			},
 		},
 	}
+}
+
+// plannedWhenUnset plans value for a list the configuration leaves unset.
+type plannedWhenUnset struct {
+	value types.List
+}
+
+func (m plannedWhenUnset) Description(context.Context) string {
+	return "Plans what an apply writes when the configuration leaves the list unset."
+}
+
+func (m plannedWhenUnset) MarkdownDescription(ctx context.Context) string {
+	return m.Description(ctx)
+}
+
+func (m plannedWhenUnset) PlanModifyList(
+	_ context.Context,
+	req planmodifier.ListRequest,
+	resp *planmodifier.ListResponse,
+) {
+	if req.Plan.Raw.IsNull() || !req.ConfigValue.IsNull() || !req.PlanValue.IsUnknown() {
+		return
+	}
+	resp.PlanValue = m.value
+}
+
+// unhealthyConditionsListValue is conds as the attribute value.
+func unhealthyConditionsListValue(conds []unhealthyCondition) types.List {
+	if conds == nil {
+		return types.ListNull(types.ObjectType{AttrTypes: unhealthyConditionAttrTypes()})
+	}
+	var diags diag.Diagnostics
+	return unhealthyConditionsValue(context.Background(), conds, &diags)
 }
 
 func (r *machineHealthCheckResource) Metadata(
@@ -228,9 +274,11 @@ func (r *machineHealthCheckResource) Schema(
 			},
 			"unhealthy_node_conditions": unhealthyConditionsAttribute(
 				"Node conditions that make a machine unhealthy. Default: `Ready` `Unknown` or `False` for `5m`.",
+				unhealthyConditionsListValue(defaultUnhealthyNodeConditions),
 			),
 			"unhealthy_machine_conditions": unhealthyConditionsAttribute(
 				"Machine conditions that make a machine unhealthy.",
+				unhealthyConditionsListValue(nil),
 			),
 			"remediation": schema.SingleNestedAttribute{
 				MarkdownDescription: "When and how unhealthy machines are remediated. Without it, the owner replaces each unhealthy machine while at most 100% are unhealthy.",
@@ -261,12 +309,27 @@ func (r *machineHealthCheckResource) Schema(
 			),
 			"wait": objectWaitAttribute(healthCheckWaitDefaults),
 			"manifest": schema.StringAttribute{
-				MarkdownDescription: "The applied object as YAML.",
+				MarkdownDescription: "The applied object as YAML. Kept as it is by an update that changes nothing it renders from.",
 				Computed:            true,
+				PlanModifiers: []planmodifier.String{
+					useStateForUnknownUnlessChanged(
+						path.Root("cluster").AtName("name"),
+						path.Root("cluster").AtName("namespace"),
+						path.Root("name"),
+						path.Root("machine_deployment"),
+						path.Root("control_plane"),
+						path.Root("selector"),
+						path.Root("node_startup_timeout"),
+						path.Root("unhealthy_node_conditions"),
+						path.Root("unhealthy_machine_conditions"),
+						path.Root("remediation"),
+					),
+				},
 			},
 			"status": schema.SingleNestedAttribute{
-				MarkdownDescription: "The object's status.",
+				MarkdownDescription: "The object's status: refreshed by every read, carried over unchanged by a plan.",
 				Computed:            true,
+				PlanModifiers:       []planmodifier.Object{objectplanmodifier.UseStateForUnknown()},
 				Attributes: map[string]schema.Attribute{
 					"expected_machines":    schema.Int64Attribute{Computed: true},
 					"current_healthy":      schema.Int64Attribute{Computed: true},
@@ -278,8 +341,9 @@ func (r *machineHealthCheckResource) Schema(
 				},
 			},
 			"conditions": schema.ListNestedAttribute{
-				MarkdownDescription: "The object's conditions.",
+				MarkdownDescription: "The object's conditions: refreshed by every read, carried over unchanged by a plan.",
 				Computed:            true,
+				PlanModifiers:       []planmodifier.List{listplanmodifier.UseStateForUnknown()},
 				NestedObject: schema.NestedAttributeObject{
 					Attributes: map[string]schema.Attribute{
 						"type":    schema.StringAttribute{Computed: true},
@@ -289,6 +353,7 @@ func (r *machineHealthCheckResource) Schema(
 					},
 				},
 			},
+			"last_operation": lastOperationAttribute(),
 		},
 	}
 }
@@ -873,6 +938,8 @@ func (r *machineHealthCheckResource) Create(
 	if resp.Diagnostics.HasError() {
 		return
 	}
+	ctx, op := startOperation(ctx, operationCreate)
+	op.subject = healthCheckSubject(ctx, &data)
 
 	createTimeout, timeoutDiags := data.Timeouts.Create(ctx, defaultTimeout)
 	resp.Diagnostics.Append(timeoutDiags...)
@@ -885,9 +952,18 @@ func (r *machineHealthCheckResource) Create(
 	if resp.Diagnostics.HasError() {
 		return
 	}
+	lo, d := op.value(ctx, "", resp.Diagnostics)
+	resp.Diagnostics.Append(d...)
+	data.LastOperation = lo
 	resp.Diagnostics.Append(resp.State.Set(ctx, &data)...)
 	resp.Diagnostics.Append(
 		setIdentity(ctx, resp.Identity, namespacedIdentity(data.Namespace, data.Name))...)
+}
+
+// healthCheckSubject names a MachineHealthCheck for its last_operation.
+func healthCheckSubject(ctx context.Context, data *machineHealthCheckResourceModel) string {
+	return "MachineHealthCheck " +
+		capi.ObjectKey(clusterRefNamespace(ctx, data.Cluster), data.Name.ValueString())
 }
 
 func (r *machineHealthCheckResource) Update(
@@ -900,6 +976,16 @@ func (r *machineHealthCheckResource) Update(
 	if resp.Diagnostics.HasError() {
 		return
 	}
+	// The first update after an import takes the fields it applies over
+	// from the managers that applied them before (import_takeover.go).
+	takeOver, d := takeOverAfterImport(ctx, req.Private)
+	resp.Diagnostics.Append(d...)
+	if resp.Diagnostics.HasError() {
+		return
+	}
+	ctx, op := startOperation(ctx, updateAction(takeOver))
+	op.subject = healthCheckSubject(ctx, &data)
+	defer op.finishFailedUpdate(ctx, req, resp)
 
 	updateTimeout, timeoutDiags := data.Timeouts.Update(ctx, defaultTimeout)
 	resp.Diagnostics.Append(timeoutDiags...)
@@ -908,22 +994,20 @@ func (r *machineHealthCheckResource) Update(
 	}
 	ctx, cancel := context.WithTimeout(ctx, updateTimeout)
 	defer cancel()
-	// The first update after an import takes the fields it applies over
-	// from the managers that applied them before (import_takeover.go).
-	takeOver, d := takeOverAfterImport(ctx, req.Private)
-	resp.Diagnostics.Append(d...)
-	if resp.Diagnostics.HasError() {
-		return
-	}
 	r.apply(ctx, &data, takeOver, &resp.Diagnostics)
 	if resp.Diagnostics.HasError() {
 		return
 	}
 	if takeOver != nil {
-		addTakeOverWarning(&resp.Diagnostics, takeOver.Summary())
+		addTakeOverWarning(ctx, &resp.Diagnostics, takeOver.Summary())
 		resp.Diagnostics.Append(clearImportMarker(ctx, resp.Private)...)
 	}
+	lo, d := op.value(ctx, "", resp.Diagnostics)
+	resp.Diagnostics.Append(d...)
+	data.LastOperation = lo
 	resp.Diagnostics.Append(resp.State.Set(ctx, &data)...)
+	resp.Diagnostics.Append(
+		keepPlannedObservations(ctx, req.Plan, &resp.State, healthCheckObservations...)...)
 	resp.Diagnostics.Append(
 		setIdentity(ctx, resp.Identity, namespacedIdentity(data.Namespace, data.Name))...)
 }
@@ -1194,11 +1278,12 @@ func (r *machineHealthCheckResource) ImportState(
 		ID: types.StringValue(
 			strings.TrimSpace(rest),
 		),
-		Cluster:   ref,
-		Namespace: types.StringValue(parts[0]),
-		Name:      types.StringValue(parts[1]),
-		Wait:      types.ObjectNull(objectWaitAttrTypes()),
-		Manifest:  types.StringNull(),
+		Cluster:       ref,
+		Namespace:     types.StringValue(parts[0]),
+		Name:          types.StringValue(parts[1]),
+		Wait:          types.ObjectNull(objectWaitAttrTypes()),
+		Manifest:      types.StringNull(),
+		LastOperation: lastOperationNull(),
 	}
 	resp.Diagnostics.Append(r.setFromLive(ctx, &data, live)...)
 	resp.Diagnostics.Append(r.fill(ctx, &data, obj)...)

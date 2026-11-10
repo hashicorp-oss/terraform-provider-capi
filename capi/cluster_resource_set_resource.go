@@ -16,10 +16,13 @@ import (
 	"github.com/hashicorp/terraform-plugin-framework-validators/stringvalidator"
 	"github.com/hashicorp/terraform-plugin-framework/attr"
 	"github.com/hashicorp/terraform-plugin-framework/diag"
+	"github.com/hashicorp/terraform-plugin-framework/path"
 	"github.com/hashicorp/terraform-plugin-framework/resource"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/booldefault"
+	"github.com/hashicorp/terraform-plugin-framework/resource/schema/listplanmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/mapplanmodifier"
+	"github.com/hashicorp/terraform-plugin-framework/resource/schema/objectplanmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/planmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/stringdefault"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/stringplanmodifier"
@@ -82,8 +85,13 @@ type clusterResourceSetResourceModel struct {
 	Objects         types.List     `tfsdk:"objects"`
 	Status          types.Object   `tfsdk:"status"`
 	Conditions      types.List     `tfsdk:"conditions"`
+	LastOperation   types.Object   `tfsdk:"last_operation"` // lastOperationModel
 	Timeouts        timeouts.Value `tfsdk:"timeouts"`
 }
+
+// resourceSetObservations are the capi_cluster_resource_set attributes an
+// update returns as planned (observations.go).
+var resourceSetObservations = []string{"manifest", "objects", "status", "conditions"}
 
 // resourceSetWaitModel is the wait block.
 type resourceSetWaitModel struct {
@@ -251,12 +259,26 @@ func (r *clusterResourceSetResource) Schema(
 				},
 			},
 			"manifest": schema.StringAttribute{
-				MarkdownDescription: "The applied ClusterResourceSet as YAML.",
+				MarkdownDescription: "The applied ClusterResourceSet as YAML. Kept as it is by an update that changes nothing it renders from.",
 				Computed:            true,
+				PlanModifiers: []planmodifier.String{
+					useStateForUnknownUnlessChanged(
+						path.Root("name"),
+						path.Root("namespace"),
+						path.Root("cluster").AtName("name"),
+						path.Root("cluster_selector"),
+						path.Root("strategy"),
+						path.Root("manifests"),
+						path.Root("secrets"),
+					),
+				},
 			},
 			"objects": schema.ListNestedAttribute{
-				MarkdownDescription: "The objects the manifests define, in order: what `prune` tracks.",
+				MarkdownDescription: "The objects the manifests define, in order: what `prune` tracks. Kept as it is by an update that changes neither `manifests` nor `secrets`.",
 				Computed:            true,
+				PlanModifiers: []planmodifier.List{
+					useStateForUnknownUnlessChanged(path.Root("manifests"), path.Root("secrets")),
+				},
 				NestedObject: schema.NestedAttributeObject{
 					Attributes: map[string]schema.Attribute{
 						"api_version": schema.StringAttribute{Computed: true},
@@ -267,8 +289,9 @@ func (r *clusterResourceSetResource) Schema(
 				},
 			},
 			"status": schema.SingleNestedAttribute{
-				MarkdownDescription: "What each matched cluster's binding reports.",
+				MarkdownDescription: "What each matched cluster's binding reports: refreshed by every read, carried over unchanged by a plan.",
 				Computed:            true,
+				PlanModifiers:       []planmodifier.Object{objectplanmodifier.UseStateForUnknown()},
 				Attributes: map[string]schema.Attribute{
 					"clusters": schema.ListNestedAttribute{
 						Computed: true,
@@ -296,8 +319,9 @@ func (r *clusterResourceSetResource) Schema(
 				},
 			},
 			"conditions": schema.ListNestedAttribute{
-				MarkdownDescription: "The object's conditions.",
+				MarkdownDescription: "The object's conditions: refreshed by every read, carried over unchanged by a plan.",
 				Computed:            true,
+				PlanModifiers:       []planmodifier.List{listplanmodifier.UseStateForUnknown()},
 				NestedObject: schema.NestedAttributeObject{
 					Attributes: map[string]schema.Attribute{
 						"type":    schema.StringAttribute{Computed: true},
@@ -307,6 +331,7 @@ func (r *clusterResourceSetResource) Schema(
 					},
 				},
 			},
+			"last_operation": lastOperationAttribute(),
 		},
 	}
 }
@@ -784,7 +809,9 @@ func (r *clusterResourceSetResource) bindings(
 }
 
 // waitApplied polls until the set's condition is True at its generation
-// and every matched cluster's binding has applied every resource.
+// and every matched cluster's binding has applied every resource. The wait
+// is recorded in the context's operation; a timeout records what it was
+// still waiting for as a failure.
 func (r *clusterResourceSetResource) waitApplied(
 	ctx context.Context,
 	client *capi.ObjectClient,
@@ -792,7 +819,11 @@ func (r *clusterResourceSetResource) waitApplied(
 	in resourceSetInputs,
 	expected []appliedObject,
 	deadline time.Time,
-) error {
+) (err error) {
+	op := capi.OperationFrom(ctx)
+	target := "ClusterResourceSet " + capi.ObjectKey(in.Namespace, in.Name)
+	wait := op.StartWait(target, resourcesAppliedCondition, "bindings applied")
+	defer func() { wait.Done(err) }()
 	for {
 		crs, err := client.Get(ctx, kinds.Set, in.Namespace, in.Name)
 		if err != nil {
@@ -828,12 +859,13 @@ func (r *clusterResourceSetResource) waitApplied(
 			return nil
 		}
 		if time.Now().After(deadline) {
-			return fmt.Errorf(
+			op.Failure(target, "NotApplied", why)
+			return capi.MarkTimedOut(fmt.Errorf(
 				"ClusterResourceSet %s/%s not applied in time: %s",
 				in.Namespace,
 				in.Name,
 				why,
-			)
+			))
 		}
 		select {
 		case <-ctx.Done():
@@ -884,13 +916,19 @@ func (r *clusterResourceSetResource) waitReady(
 	return nil
 }
 
+// waitReadyOn polls one cluster until every applied object is ready. The
+// wait is recorded in the context's operation; a timeout records the object
+// it was still waiting for as a failure.
 func (r *clusterResourceSetResource) waitReadyOn(
 	ctx context.Context,
 	workload *capi.ObjectClient,
 	cluster string,
 	objects []appliedObject,
 	deadline time.Time,
-) error {
+) (err error) {
+	op := capi.OperationFrom(ctx)
+	wait := op.StartWait(fmt.Sprintf("%d object(s) on cluster %s", len(objects), cluster), "ready")
+	defer func() { wait.Done(err) }()
 	for {
 		why := ""
 		for _, o := range objects {
@@ -911,7 +949,8 @@ func (r *clusterResourceSetResource) waitReadyOn(
 			return nil
 		}
 		if time.Now().After(deadline) {
-			return fmt.Errorf("on %s, not ready in time: %s", cluster, why)
+			op.Failure("cluster "+cluster, "NotReady", why)
+			return capi.MarkTimedOut(fmt.Errorf("on %s, not ready in time: %s", cluster, why))
 		}
 		select {
 		case <-ctx.Done():
@@ -948,6 +987,7 @@ func (r *clusterResourceSetResource) prune(
 			cluster,
 			capi.DefaultFieldManager,
 		)
+		op := capi.OperationFrom(ctx)
 		if errors.Is(err, capi.ErrNoKubeconfig) {
 			diags.AddWarning(
 				"Prune skipped",
@@ -956,12 +996,19 @@ func (r *clusterResourceSetResource) prune(
 					cluster,
 				),
 			)
+			op.Eventf(
+				capi.EventWarning,
+				"PruneSkipped",
+				"cluster %s has no kubeconfig Secret; its objects were not deleted",
+				cluster,
+			)
 			continue
 		}
 		if err != nil {
 			diags.AddError("Connecting to "+cluster, err.Error())
 			return
 		}
+		var pruned []string
 		for i := len(objects) - 1; i >= 0; i-- {
 			o := objects[i]
 			if err := workload.Delete(
@@ -971,9 +1018,20 @@ func (r *clusterResourceSetResource) prune(
 				o.Name,
 			); err != nil {
 				diags.AddError("Pruning "+o.String()+" on "+cluster, err.Error())
+				continue
 			}
+			pruned = append(pruned, o.String())
 		}
 		cleanup()
+		if len(pruned) > 0 {
+			op.Eventf(
+				capi.EventNormal,
+				"Pruned",
+				"deleted from cluster %s: %s",
+				cluster,
+				strings.Join(pruned, ", "),
+			)
+		}
 		if diags.HasError() {
 			return
 		}
@@ -992,6 +1050,9 @@ func (r *clusterResourceSetResource) Create(
 	if resp.Diagnostics.HasError() {
 		return
 	}
+	ctx, op := startOperation(ctx, operationCreate)
+	op.subject = "ClusterResourceSet " +
+		capi.ObjectKey(data.Namespace.ValueString(), data.Name.ValueString())
 
 	createTimeout, timeoutDiags := data.Timeouts.Create(ctx, defaultTimeout)
 	resp.Diagnostics.Append(timeoutDiags...)
@@ -1004,6 +1065,9 @@ func (r *clusterResourceSetResource) Create(
 	if resp.Diagnostics.HasError() {
 		return
 	}
+	lo, d := op.value(ctx, "", resp.Diagnostics)
+	resp.Diagnostics.Append(d...)
+	data.LastOperation = lo
 	resp.Diagnostics.Append(resp.State.Set(ctx, &data)...)
 	resp.Diagnostics.Append(
 		setIdentity(ctx, resp.Identity, namespacedIdentity(data.Namespace, data.Name))...)
@@ -1020,6 +1084,17 @@ func (r *clusterResourceSetResource) Update(
 	if resp.Diagnostics.HasError() {
 		return
 	}
+	// The first update after an import takes the fields it applies over
+	// from the managers that applied them before (import_takeover.go).
+	takeOver, d := takeOverAfterImport(ctx, req.Private)
+	resp.Diagnostics.Append(d...)
+	if resp.Diagnostics.HasError() {
+		return
+	}
+	ctx, op := startOperation(ctx, updateAction(takeOver))
+	op.subject = "ClusterResourceSet " +
+		capi.ObjectKey(data.Namespace.ValueString(), data.Name.ValueString())
+	defer op.finishFailedUpdate(ctx, req, resp)
 
 	updateTimeout, timeoutDiags := data.Timeouts.Update(ctx, defaultTimeout)
 	resp.Diagnostics.Append(timeoutDiags...)
@@ -1028,22 +1103,20 @@ func (r *clusterResourceSetResource) Update(
 	}
 	ctx, cancel := context.WithTimeout(ctx, updateTimeout)
 	defer cancel()
-	// The first update after an import takes the fields it applies over
-	// from the managers that applied them before (import_takeover.go).
-	takeOver, d := takeOverAfterImport(ctx, req.Private)
-	resp.Diagnostics.Append(d...)
-	if resp.Diagnostics.HasError() {
-		return
-	}
 	r.apply(ctx, &data, &prior, takeOver, &resp.Diagnostics)
 	if resp.Diagnostics.HasError() {
 		return
 	}
 	if takeOver != nil {
-		addTakeOverWarning(&resp.Diagnostics, takeOver.Summary())
+		addTakeOverWarning(ctx, &resp.Diagnostics, takeOver.Summary())
 		resp.Diagnostics.Append(clearImportMarker(ctx, resp.Private)...)
 	}
+	lo, d := op.value(ctx, "", resp.Diagnostics)
+	resp.Diagnostics.Append(d...)
+	data.LastOperation = lo
 	resp.Diagnostics.Append(resp.State.Set(ctx, &data)...)
+	resp.Diagnostics.Append(
+		keepPlannedObservations(ctx, req.Plan, &resp.State, resourceSetObservations...)...)
 	resp.Diagnostics.Append(
 		setIdentity(ctx, resp.Identity, namespacedIdentity(data.Namespace, data.Name))...)
 }
@@ -1506,8 +1579,9 @@ func (r *clusterResourceSetResource) ImportState(
 		Prune: types.BoolValue(
 			false,
 		),
-		Wait:     types.ObjectNull(resourceSetWaitAttrTypes()),
-		Manifest: types.StringNull(),
+		Wait:          types.ObjectNull(resourceSetWaitAttrTypes()),
+		Manifest:      types.StringNull(),
+		LastOperation: lastOperationNull(),
 	}
 	clusterName := types.StringNull()
 	if len(selector) == 1 && selector[clusterNameLabel] != "" {

@@ -5,6 +5,7 @@ package capi
 
 import (
 	"context"
+	"strings"
 
 	"github.com/hashicorp/terraform-plugin-framework/diag"
 	"github.com/tinkerbell-community/terraform-provider-capi/internal/capi"
@@ -39,11 +40,20 @@ func takeOverAfterImport(
 
 // addTakeOverWarning reports what an update took over (a TakeOverReport
 // summary), once: the tool that applied these objects before should know it
-// no longer owns those fields.
-func addTakeOverWarning(diags *diag.Diagnostics, summary string) {
+// no longer owns those fields. The summary is an event of the operation
+// too.
+func addTakeOverWarning(ctx context.Context, diags *diag.Diagnostics, summary string) {
 	if summary == "" {
 		return
 	}
+	lines := strings.Split(summary, "\n")
+	capi.OperationFrom(ctx).Eventf(
+		capi.EventNormal,
+		"FieldsTakenOver",
+		"took the configured fields over from other field managers on %d object(s): %s",
+		len(lines),
+		strings.Join(lines, "; "),
+	)
 	diags.AddWarning(
 		"Fields taken over from other field managers",
 		"This is the first apply since the import. The field managers that applied these "+

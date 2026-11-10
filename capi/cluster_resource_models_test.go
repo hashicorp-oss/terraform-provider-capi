@@ -249,6 +249,7 @@ func baseModel(t *testing.T, ctx context.Context) *clusterResourceModel {
 		Status:          types.ObjectNull(statusAttrTypes()),
 		ProviderSecrets: types.DynamicNull(),
 		Ref:             types.ObjectNull(clusterRefAttrTypes()),
+		LastOperation:   lastOperationNull(),
 		Timeouts:        timeoutsNullValue(),
 	}
 }

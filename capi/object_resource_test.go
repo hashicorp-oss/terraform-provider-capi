@@ -182,6 +182,7 @@ func hardwareModel(t *testing.T, spec, seed map[string]any) objectResourceModel 
 		Manifest:       types.StringUnknown(),
 		UID:            types.StringUnknown(),
 		Status:         types.DynamicUnknown(),
+		LastOperation:  types.ObjectUnknown(lastOperationAttrTypes()),
 		Timeouts:       timeoutsNullValue(),
 	}
 }
@@ -515,6 +516,7 @@ func TestObjectResource_ValidateConfigRefusesOverlap(t *testing.T) {
 		m := hardwareModel(t, spec, hardwareSeed())
 		m.ID, m.Manifest, m.UID, m.Status = types.StringNull(), types.StringNull(),
 			types.StringNull(), types.DynamicNull()
+		m.LastOperation = lastOperationNull()
 		resp := &resource.ValidateConfigResponse{}
 		(&objectResource{}).ValidateConfig(
 			ctx,

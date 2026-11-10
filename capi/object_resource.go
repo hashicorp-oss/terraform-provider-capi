@@ -17,6 +17,7 @@ import (
 	"github.com/hashicorp/terraform-plugin-framework/resource"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/booldefault"
+	"github.com/hashicorp/terraform-plugin-framework/resource/schema/dynamicplanmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/planmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/stringdefault"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/stringplanmodifier"
@@ -80,8 +81,13 @@ type objectResourceModel struct {
 	Manifest       types.String   `tfsdk:"manifest"`
 	UID            types.String   `tfsdk:"uid"`
 	Status         types.Dynamic  `tfsdk:"status"`
+	LastOperation  types.Object   `tfsdk:"last_operation"` // lastOperationModel
 	Timeouts       timeouts.Value `tfsdk:"timeouts"`
 }
+
+// objectObservations are the capi_object attributes an update returns as
+// planned (observations.go).
+var objectObservations = []string{"manifest", "status"}
 
 // objectSeedModel is capi_object's `seed`.
 type objectSeedModel struct {
@@ -188,8 +194,19 @@ func (r *objectResource) Schema(
 			),
 			"wait": objectWaitAttribute(nil),
 			"manifest": schema.StringAttribute{
-				MarkdownDescription: "The applied object as YAML.",
+				MarkdownDescription: "The applied object as YAML. Kept as it is by an update that changes none of `api_version`, `kind`, `name`, `namespace`, `labels`, `annotations` and `spec`.",
 				Computed:            true,
+				PlanModifiers: []planmodifier.String{
+					useStateForUnknownUnlessChanged(
+						path.Root("api_version"),
+						path.Root("kind"),
+						path.Root("name"),
+						path.Root("namespace"),
+						path.Root("labels"),
+						path.Root("annotations"),
+						path.Root("spec"),
+					),
+				},
 			},
 			"uid": schema.StringAttribute{
 				MarkdownDescription: "The object's UID.",
@@ -197,9 +214,13 @@ func (r *objectResource) Schema(
 				PlanModifiers:       []planmodifier.String{stringplanmodifier.UseStateForUnknown()},
 			},
 			"status": schema.DynamicAttribute{
-				MarkdownDescription: "The object's `status`, as read.",
+				MarkdownDescription: "The object's `status`, as read: refreshed by every read, carried over unchanged by a plan.",
 				Computed:            true,
+				PlanModifiers: []planmodifier.Dynamic{
+					dynamicplanmodifier.UseStateForUnknown(),
+				},
 			},
+			"last_operation": lastOperationAttribute(),
 		},
 	}
 }
@@ -306,6 +327,8 @@ func (r *objectResource) Create(
 	if resp.Diagnostics.HasError() {
 		return
 	}
+	ctx, op := startOperation(ctx, operationCreate)
+	op.subject = objectSubject(&data)
 
 	createTimeout, timeoutDiags := data.Timeouts.Create(ctx, defaultTimeout)
 	resp.Diagnostics.Append(timeoutDiags...)
@@ -318,6 +341,9 @@ func (r *objectResource) Create(
 	if resp.Diagnostics.HasError() {
 		return
 	}
+	lo, d := op.value(ctx, "", resp.Diagnostics)
+	resp.Diagnostics.Append(d...)
+	data.LastOperation = lo
 	resp.Diagnostics.Append(resp.State.Set(ctx, &data)...)
 	resp.Diagnostics.Append(
 		setIdentity(ctx, resp.Identity, objectIdentity(data.Kind, data.Namespace, data.Name))...)
@@ -333,6 +359,16 @@ func (r *objectResource) Update(
 	if resp.Diagnostics.HasError() {
 		return
 	}
+	// The first update after an import takes the fields it applies over
+	// from the managers that applied them before (import_takeover.go).
+	takeOver, d := takeOverAfterImport(ctx, req.Private)
+	resp.Diagnostics.Append(d...)
+	if resp.Diagnostics.HasError() {
+		return
+	}
+	ctx, op := startOperation(ctx, updateAction(takeOver))
+	op.subject = objectSubject(&data)
+	defer op.finishFailedUpdate(ctx, req, resp)
 
 	updateTimeout, timeoutDiags := data.Timeouts.Update(ctx, defaultTimeout)
 	resp.Diagnostics.Append(timeoutDiags...)
@@ -341,24 +377,28 @@ func (r *objectResource) Update(
 	}
 	ctx, cancel := context.WithTimeout(ctx, updateTimeout)
 	defer cancel()
-	// The first update after an import takes the fields it applies over
-	// from the managers that applied them before (import_takeover.go).
-	takeOver, d := takeOverAfterImport(ctx, req.Private)
-	resp.Diagnostics.Append(d...)
-	if resp.Diagnostics.HasError() {
-		return
-	}
 	r.apply(ctx, &data, takeOver, false, &resp.Diagnostics)
 	if resp.Diagnostics.HasError() {
 		return
 	}
 	if takeOver != nil {
-		addTakeOverWarning(&resp.Diagnostics, takeOver.Summary())
+		addTakeOverWarning(ctx, &resp.Diagnostics, takeOver.Summary())
 		resp.Diagnostics.Append(clearImportMarker(ctx, resp.Private)...)
 	}
+	lo, d := op.value(ctx, "", resp.Diagnostics)
+	resp.Diagnostics.Append(d...)
+	data.LastOperation = lo
 	resp.Diagnostics.Append(resp.State.Set(ctx, &data)...)
 	resp.Diagnostics.Append(
+		keepPlannedObservations(ctx, req.Plan, &resp.State, objectObservations...)...)
+	resp.Diagnostics.Append(
 		setIdentity(ctx, resp.Identity, objectIdentity(data.Kind, data.Namespace, data.Name))...)
+}
+
+// objectSubject names a capi_object's object for its last_operation.
+func objectSubject(data *objectResourceModel) string {
+	return data.Kind.ValueString() + " " +
+		capi.ObjectKey(data.Namespace.ValueString(), data.Name.ValueString())
 }
 
 // apply renders, applies and waits, then fills the computed attributes. On
@@ -776,6 +816,7 @@ func importedObjectModel(
 		Manifest:       types.StringNull(),
 		UID:            types.StringValue(string(live.GetUID())),
 		Status:         types.DynamicNull(),
+		LastOperation:  lastOperationNull(),
 	}
 }
 

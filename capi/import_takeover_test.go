@@ -48,12 +48,12 @@ func TestTakeOverAfterImport(t *testing.T) {
 
 func TestAddTakeOverWarning(t *testing.T) {
 	var diags diag.Diagnostics
-	addTakeOverWarning(&diags, "")
+	addTakeOverWarning(context.Background(), &diags, "")
 	if diags.WarningsCount() != 0 {
 		t.Errorf("warned with nothing taken: %v", diags)
 	}
 
-	addTakeOverWarning(&diags, "Cluster tinkerbell/talos from terraform")
+	addTakeOverWarning(context.Background(), &diags, "Cluster tinkerbell/talos from terraform")
 	if diags.WarningsCount() != 1 ||
 		!strings.Contains(diags[0].Detail(), "Cluster tinkerbell/talos from terraform") {
 		t.Errorf("diags = %v, want one warning naming the Cluster and the old manager", diags)

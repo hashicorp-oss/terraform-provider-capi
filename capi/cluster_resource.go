@@ -619,8 +619,9 @@ func (r *clusterResource) Schema(
 
 			// --- status ---
 			"status": schema.SingleNestedAttribute{
-				MarkdownDescription: "Computed cluster status.",
+				MarkdownDescription: "Computed cluster status: refreshed by every read, carried over unchanged by a plan, except one whose apply moves it itself (a create that stopped at a phase and resumes, or a status that still names a bootstrap cluster or an error), where it is unknown.",
 				Computed:            true,
+				PlanModifiers:       []planmodifier.Object{objectplanmodifier.UseStateForUnknown()},
 				Attributes: map[string]schema.Attribute{
 					"phase": schema.StringAttribute{
 						Computed:            true,
@@ -661,6 +662,7 @@ func (r *clusterResource) Schema(
 					},
 				},
 			},
+			"last_operation": lastOperationAttribute(),
 		},
 	}
 }
@@ -1247,6 +1249,28 @@ func (r *clusterResource) ModifyPlan(
 	if resp.Diagnostics.HasError() {
 		return
 	}
+	// An update is planned already (the configuration changed): status
+	// carries over unless this update moves it itself.
+	updating := !req.Plan.Raw.Equal(req.State.Raw)
+	defer func() {
+		// Whatever plans an update (a resume included) plans a new
+		// last_operation.
+		if !resp.Diagnostics.HasError() && !resp.Plan.Raw.Equal(req.State.Raw) {
+			resp.Diagnostics.Append(resp.Plan.SetAttribute(
+				ctx,
+				path.Root("last_operation"),
+				types.ObjectUnknown(lastOperationAttrTypes()),
+			)...)
+		}
+	}()
+	if updating && statusMovesOnUpdate(status) {
+		resp.Diagnostics.Append(
+			resp.Plan.SetAttribute(
+				ctx,
+				path.Root("status"),
+				types.ObjectUnknown(statusAttrTypes()),
+			)...)
+	}
 	// Switching between class and direct mode replaces the cluster. A state
 	// that records neither (imported before import read the cluster) says
 	// nothing about the mode, so it is updated, not replaced.
@@ -1313,6 +1337,15 @@ func (r *clusterResource) ModifyPlan(
 	}
 }
 
+// statusMovesOnUpdate reports a status that an update rewrites itself
+// rather than carrying over (beyond a non-terminal phase, which plans a
+// resume on its own): none recorded, no phase (run sets `ready`), an error,
+// or a bootstrap cluster still named (a finished run clears both).
+func statusMovesOnUpdate(status *statusModel) bool {
+	return status == nil || status.Phase.IsNull() || status.Phase.ValueString() == "" ||
+		!status.Error.IsNull() || !status.BootstrapCluster.IsNull()
+}
+
 // --- CRUD ---
 
 func (r *clusterResource) Create(
@@ -1326,6 +1359,8 @@ func (r *clusterResource) Create(
 	if resp.Diagnostics.HasError() {
 		return
 	}
+	ctx, op := startOperation(ctx, operationCreate)
+	op.subject = clusterSubject(&data)
 
 	createTimeout, timeoutDiags := data.Timeouts.Create(ctx, defaultClusterCreateTimeout)
 	resp.Diagnostics.Append(timeoutDiags...)
@@ -1362,9 +1397,47 @@ func (r *clusterResource) Create(
 	}
 	resp.Diagnostics.Append(saveCheckpoint(ctx, resp.Private, keptCheckpoint(cp))...)
 	resp.Diagnostics.Append(setRef(ctx, &data)...)
+	lo, d := op.value(ctx, runOutcome(ctx, &data), resp.Diagnostics)
+	resp.Diagnostics.Append(d...)
+	data.LastOperation = lo
 	resp.Diagnostics.Append(resp.State.Set(ctx, &data)...)
 	resp.Diagnostics.Append(
 		setIdentity(ctx, resp.Identity, namespacedIdentity(data.Namespace, data.Name))...)
+}
+
+// clusterSubject names a cluster for its last_operation.
+func clusterSubject(data *clusterResourceModel) string {
+	return "Cluster " + capi.ObjectKey(data.Namespace.ValueString(), data.Name.ValueString())
+}
+
+// stoppedAtPhase reports a status whose create stopped at a phase short of
+// ready, kept for the next apply to resume.
+func stoppedAtPhase(st *statusModel) bool {
+	return st != nil && !st.Phase.IsNull() && !st.Phase.IsUnknown() &&
+		st.Phase.ValueString() != "" && st.Phase.ValueString() != string(capi.PhaseReady)
+}
+
+// runOutcome is a run's outcome when it returned no error: resumable when it
+// stopped at a phase and kept it for the next apply, else derived from the
+// diagnostics.
+func runOutcome(ctx context.Context, data *clusterResourceModel) string {
+	if stoppedAtPhase(extractStatus(ctx, data)) {
+		return outcomeResumable
+	}
+	return ""
+}
+
+// clusterUpdateAction is the action an update records: `resume` for a
+// create that stopped at a phase, `adopt` for the first update after an
+// import, else `update`.
+func clusterUpdateAction(ctx context.Context, state *clusterResourceModel, imported bool) string {
+	switch {
+	case stoppedAtPhase(extractStatus(ctx, state)):
+		return operationResume
+	case imported:
+		return operationAdopt
+	}
+	return operationUpdate
 }
 
 func (r *clusterResource) Update(
@@ -1379,6 +1452,17 @@ func (r *clusterResource) Update(
 	if resp.Diagnostics.HasError() {
 		return
 	}
+	imported, d := importPending(ctx, req.Private)
+	resp.Diagnostics.Append(d...)
+	if resp.Diagnostics.HasError() {
+		return
+	}
+	ctx, op := startOperation(ctx, clusterUpdateAction(ctx, &state, imported))
+	op.subject = clusterSubject(&plan)
+	defer op.finishFailedUpdate(ctx, req, resp)
+	// The status this update plans: the prior one unless ModifyPlan planned
+	// it unknown (observations.go); the update returns exactly that.
+	plannedStatus := plan.Status
 
 	updateTimeout, timeoutDiags := plan.Timeouts.Update(ctx, defaultClusterUpdateTimeout)
 	resp.Diagnostics.Append(timeoutDiags...)
@@ -1396,8 +1480,6 @@ func (r *clusterResource) Update(
 	seedSecrets, d := providerSecretsFromDynamic(ctx, state.ProviderSecrets)
 	resp.Diagnostics.Append(d...)
 	cp, d := loadCheckpoint(ctx, req.Private)
-	resp.Diagnostics.Append(d...)
-	imported, d := importPending(ctx, req.Private)
 	resp.Diagnostics.Append(d...)
 	if resp.Diagnostics.HasError() {
 		return
@@ -1433,7 +1515,7 @@ func (r *clusterResource) Update(
 		return
 	}
 	if imported {
-		addTakeOverWarning(&resp.Diagnostics, takeOver.Summary())
+		addTakeOverWarning(ctx, &resp.Diagnostics, takeOver.Summary())
 		resp.Diagnostics.Append(clearImportMarker(ctx, resp.Private)...)
 	}
 	// run always sets provider_secrets; a null it set (a CoreOS PKI dropped
@@ -1441,7 +1523,16 @@ func (r *clusterResource) Update(
 	if plan.ProviderSecrets.IsUnknown() {
 		plan.ProviderSecrets = state.ProviderSecrets
 	}
+	outcome := runOutcome(ctx, &plan)
+	// A status the plan carried over is returned as planned (Read refreshes
+	// it), and the ref is derived from that.
+	if !plannedStatus.IsUnknown() {
+		plan.Status = plannedStatus
+	}
 	resp.Diagnostics.Append(setRef(ctx, &plan)...)
+	lo, d := op.value(ctx, outcome, resp.Diagnostics)
+	resp.Diagnostics.Append(d...)
+	plan.LastOperation = lo
 	resp.Diagnostics.Append(resp.State.Set(ctx, &plan)...)
 	resp.Diagnostics.Append(
 		setIdentity(ctx, resp.Identity, namespacedIdentity(plan.Namespace, plan.Name))...)
@@ -1590,6 +1681,16 @@ func (r *clusterResource) run(
 	if err != nil {
 		var pe *capi.PhaseError
 		moved := cp.Done(capi.StepMoved)
+		subject := clusterSubject(data)
+		if errors.As(err, &pe) {
+			capi.OperationFrom(ctx).Failure(
+				subject,
+				fmt.Sprintf("stopped at phase %s", pe.Phase),
+				pe.Err.Error(),
+			)
+		} else {
+			capi.OperationFrom(ctx).Failure(subject, "CreateClusterFailed", err.Error())
+		}
 		// Once management moved, a failure is always kept for the resume:
 		// replacing the resource would provision the machines a second time
 		// while the cluster already manages them.

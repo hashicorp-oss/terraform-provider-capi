@@ -76,6 +76,7 @@ type clusterResourceModel struct {
 	Inventory      types.Object   `tfsdk:"inventory"`
 	Wait           types.Object   `tfsdk:"wait"`
 	Status         types.Object   `tfsdk:"status"`
+	LastOperation  types.Object   `tfsdk:"last_operation"` // lastOperationModel
 	Timeouts       timeouts.Value `tfsdk:"timeouts"`
 }
 

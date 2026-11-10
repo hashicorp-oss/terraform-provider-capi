@@ -203,6 +203,7 @@ func importedModel(
 		Ref:               types.ObjectNull(clusterRefAttrTypes()),
 		Manifests:         types.ObjectNull(manifestsAttrTypes()),
 		Inventory:         types.ObjectNull(inventoryAttrTypes()),
+		LastOperation:     lastOperationNull(),
 		Timeouts:          timeoutsNullValue(),
 	}
 

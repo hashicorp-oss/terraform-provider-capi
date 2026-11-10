@@ -17,6 +17,7 @@ import (
 	"github.com/hashicorp/terraform-plugin-framework-validators/listvalidator"
 	"github.com/hashicorp/terraform-plugin-framework/attr"
 	"github.com/hashicorp/terraform-plugin-framework/diag"
+	"github.com/hashicorp/terraform-plugin-framework/path"
 	"github.com/hashicorp/terraform-plugin-framework/resource"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/booldefault"
@@ -58,20 +59,26 @@ type hardwareResource struct {
 
 // hardwareResourceModel is the capi_hardware model.
 type hardwareResourceModel struct {
-	ID        types.String   `tfsdk:"id"`
-	Name      types.String   `tfsdk:"name"`
-	Namespace types.String   `tfsdk:"namespace"`
-	Cluster   types.Object   `tfsdk:"cluster"` // clusterRefModel
-	Network   types.Object   `tfsdk:"network"`
-	Disk      types.Object   `tfsdk:"disk"`
-	BMC       types.Object   `tfsdk:"bmc"`
-	Labels    types.Map      `tfsdk:"labels"`
-	Adopted   types.Bool     `tfsdk:"adopted"`
-	Force     types.Bool     `tfsdk:"force"`
-	Manifest  types.String   `tfsdk:"manifest"`
-	Status    types.Object   `tfsdk:"status"`
-	Timeouts  timeouts.Value `tfsdk:"timeouts"`
+	ID        types.String `tfsdk:"id"`
+	Name      types.String `tfsdk:"name"`
+	Namespace types.String `tfsdk:"namespace"`
+	Cluster   types.Object `tfsdk:"cluster"` // clusterRefModel
+	Network   types.Object `tfsdk:"network"`
+	Disk      types.Object `tfsdk:"disk"`
+	BMC       types.Object `tfsdk:"bmc"`
+	Labels    types.Map    `tfsdk:"labels"`
+	Adopted   types.Bool   `tfsdk:"adopted"`
+	Force     types.Bool   `tfsdk:"force"`
+	Manifest  types.String `tfsdk:"manifest"`
+	Status    types.Object `tfsdk:"status"`
+	// LastOperation is lastOperationModel.
+	LastOperation types.Object   `tfsdk:"last_operation"`
+	Timeouts      timeouts.Value `tfsdk:"timeouts"`
 }
+
+// hardwareObservations are the capi_hardware attributes an update returns
+// as planned (observations.go).
+var hardwareObservations = []string{"manifest", "status"}
 
 // hardwareStatusModel is the status block.
 type hardwareStatusModel struct {
@@ -210,12 +217,27 @@ func (r *hardwareResource) Schema(
 				Default:             booldefault.StaticBool(false),
 			},
 			"manifest": schema.StringAttribute{
-				MarkdownDescription: "The applied objects as YAML, the Secret's credentials redacted.",
+				MarkdownDescription: "The applied objects as YAML, the Secret's credentials redacted. Kept as it is by an update that changes nothing it renders from.",
 				Computed:            true,
+				PlanModifiers: []planmodifier.String{
+					useStateForUnknownUnlessChanged(
+						path.Root("name"),
+						path.Root("namespace"),
+						path.Root("cluster").AtName("name"),
+						path.Root("network"),
+						path.Root("disk"),
+						path.Root("bmc"),
+						path.Root("labels"),
+						path.Root("adopted"),
+					),
+				},
 			},
 			"status": schema.SingleNestedAttribute{
-				MarkdownDescription: "What CAPT has done with the Hardware.",
+				MarkdownDescription: "What CAPT has done with the Hardware: refreshed by every read, carried over unchanged by a plan that does not change `adopted` (which sets `provisioned` and `allow_pxe`).",
 				Computed:            true,
+				PlanModifiers: []planmodifier.Object{
+					useStateForUnknownUnlessChanged(path.Root("adopted")),
+				},
 				Attributes: map[string]schema.Attribute{
 					"owner": schema.StringAttribute{
 						MarkdownDescription: "The TinkerbellMachine that claimed it, if any.",
@@ -229,6 +251,7 @@ func (r *hardwareResource) Schema(
 					"allow_pxe": schema.BoolAttribute{Computed: true},
 				},
 			},
+			"last_operation": lastOperationAttribute(),
 		},
 	}
 }
@@ -504,6 +527,8 @@ func (r *hardwareResource) Create(
 	if resp.Diagnostics.HasError() {
 		return
 	}
+	ctx, op := startOperation(ctx, operationCreate)
+	op.subject = "Hardware " + capi.ObjectKey(data.Namespace.ValueString(), data.Name.ValueString())
 
 	createTimeout, timeoutDiags := data.Timeouts.Create(ctx, defaultTimeout)
 	resp.Diagnostics.Append(timeoutDiags...)
@@ -516,6 +541,9 @@ func (r *hardwareResource) Create(
 	if resp.Diagnostics.HasError() {
 		return
 	}
+	lo, d := op.value(ctx, "", resp.Diagnostics)
+	resp.Diagnostics.Append(d...)
+	data.LastOperation = lo
 	resp.Diagnostics.Append(resp.State.Set(ctx, &data)...)
 	resp.Diagnostics.Append(
 		setIdentity(ctx, resp.Identity, namespacedIdentity(data.Namespace, data.Name))...)
@@ -532,6 +560,16 @@ func (r *hardwareResource) Update(
 	if resp.Diagnostics.HasError() {
 		return
 	}
+	// The first update after an import takes the fields it applies over
+	// from the managers that applied them before (import_takeover.go).
+	takeOver, d := takeOverAfterImport(ctx, req.Private)
+	resp.Diagnostics.Append(d...)
+	if resp.Diagnostics.HasError() {
+		return
+	}
+	ctx, op := startOperation(ctx, updateAction(takeOver))
+	op.subject = "Hardware " + capi.ObjectKey(data.Namespace.ValueString(), data.Name.ValueString())
+	defer op.finishFailedUpdate(ctx, req, resp)
 
 	updateTimeout, timeoutDiags := data.Timeouts.Update(ctx, defaultTimeout)
 	resp.Diagnostics.Append(timeoutDiags...)
@@ -540,19 +578,12 @@ func (r *hardwareResource) Update(
 	}
 	ctx, cancel := context.WithTimeout(ctx, updateTimeout)
 	defer cancel()
-	// The first update after an import takes the fields it applies over
-	// from the managers that applied them before (import_takeover.go).
-	takeOver, d := takeOverAfterImport(ctx, req.Private)
-	resp.Diagnostics.Append(d...)
-	if resp.Diagnostics.HasError() {
-		return
-	}
 	r.apply(ctx, &data, takeOver, &resp.Diagnostics)
 	if resp.Diagnostics.HasError() {
 		return
 	}
 	if takeOver != nil {
-		addTakeOverWarning(&resp.Diagnostics, takeOver.Summary())
+		addTakeOverWarning(ctx, &resp.Diagnostics, takeOver.Summary())
 		resp.Diagnostics.Append(clearImportMarker(ctx, resp.Private)...)
 	}
 	// A BMC removed from the configuration takes its objects with it.
@@ -570,7 +601,16 @@ func (r *hardwareResource) Update(
 			)
 		}
 	}
+	if resp.Diagnostics.HasError() {
+		// finishFailedUpdate records the failure into the prior state.
+		return
+	}
+	lo, d := op.value(ctx, "", resp.Diagnostics)
+	resp.Diagnostics.Append(d...)
+	data.LastOperation = lo
 	resp.Diagnostics.Append(resp.State.Set(ctx, &data)...)
+	resp.Diagnostics.Append(
+		keepPlannedObservations(ctx, req.Plan, &resp.State, hardwareObservations...)...)
 	resp.Diagnostics.Append(
 		setIdentity(ctx, resp.Identity, namespacedIdentity(data.Namespace, data.Name))...)
 }
@@ -851,14 +891,15 @@ func (r *hardwareResource) ImportState(
 		ID: types.StringValue(
 			strings.TrimSpace(rest),
 		),
-		Name:      types.StringValue(parts[1]),
-		Namespace: types.StringValue(parts[0]),
-		Cluster:   ref,
-		Network:   types.ObjectNull(networkAttrTypes()),
-		Disk:      types.ObjectNull(diskAttrTypes()),
-		BMC:       types.ObjectNull(bmcAttrTypes()),
-		Force:     types.BoolValue(false),
-		Manifest:  types.StringNull(),
+		Name:          types.StringValue(parts[1]),
+		Namespace:     types.StringValue(parts[0]),
+		Cluster:       ref,
+		Network:       types.ObjectNull(networkAttrTypes()),
+		Disk:          types.ObjectNull(diskAttrTypes()),
+		BMC:           types.ObjectNull(bmcAttrTypes()),
+		Force:         types.BoolValue(false),
+		Manifest:      types.StringNull(),
+		LastOperation: lastOperationNull(),
 	}
 	labels, d := types.MapValueFrom(ctx, types.StringType, f.Labels)
 	resp.Diagnostics.Append(d...)

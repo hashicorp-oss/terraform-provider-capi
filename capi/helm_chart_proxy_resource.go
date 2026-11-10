@@ -15,9 +15,12 @@ import (
 	"github.com/hashicorp/terraform-plugin-framework-validators/stringvalidator"
 	"github.com/hashicorp/terraform-plugin-framework/attr"
 	"github.com/hashicorp/terraform-plugin-framework/diag"
+	"github.com/hashicorp/terraform-plugin-framework/path"
 	"github.com/hashicorp/terraform-plugin-framework/resource"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/booldefault"
+	"github.com/hashicorp/terraform-plugin-framework/resource/schema/listplanmodifier"
+	"github.com/hashicorp/terraform-plugin-framework/resource/schema/objectplanmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/planmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/stringdefault"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/stringplanmodifier"
@@ -80,8 +83,13 @@ type helmChartProxyResourceModel struct {
 	Manifest        types.String   `tfsdk:"manifest"`
 	Status          types.Object   `tfsdk:"status"`
 	Conditions      types.List     `tfsdk:"conditions"`
+	LastOperation   types.Object   `tfsdk:"last_operation"` // lastOperationModel
 	Timeouts        timeouts.Value `tfsdk:"timeouts"`
 }
+
+// helmChartProxyObservations are the capi_helm_chart_proxy attributes an
+// update returns as planned (observations.go).
+var helmChartProxyObservations = []string{"manifest", "status", "conditions"}
 
 // helmChartModel is the chart block.
 type helmChartModel struct {
@@ -457,12 +465,27 @@ func (r *helmChartProxyResource) Schema(
 				Default:             booldefault.StaticBool(false),
 			},
 			"manifest": schema.StringAttribute{
-				MarkdownDescription: "The applied object as YAML.",
+				MarkdownDescription: "The applied object as YAML. Kept as it is by an update that changes nothing it renders from.",
 				Computed:            true,
+				PlanModifiers: []planmodifier.String{
+					useStateForUnknownUnlessChanged(
+						path.Root("name"),
+						path.Root("namespace"),
+						path.Root("cluster").AtName("name"),
+						path.Root("cluster_selector"),
+						path.Root("chart"),
+						path.Root("release"),
+						path.Root("strategy"),
+						path.Root("options"),
+						path.Root("credentials"),
+						path.Root("tls"),
+					),
+				},
 			},
 			"status": schema.SingleNestedAttribute{
-				MarkdownDescription: "The clusters matched and the release on each.",
+				MarkdownDescription: "The clusters matched and the release on each: refreshed by every read, carried over unchanged by a plan.",
 				Computed:            true,
+				PlanModifiers:       []planmodifier.Object{objectplanmodifier.UseStateForUnknown()},
 				Attributes: map[string]schema.Attribute{
 					"matching_clusters": schema.ListAttribute{
 						ElementType: types.StringType,
@@ -489,8 +512,9 @@ func (r *helmChartProxyResource) Schema(
 				},
 			},
 			"conditions": schema.ListNestedAttribute{
-				MarkdownDescription: "The object's conditions.",
+				MarkdownDescription: "The object's conditions: refreshed by every read, carried over unchanged by a plan.",
 				Computed:            true,
+				PlanModifiers:       []planmodifier.List{listplanmodifier.UseStateForUnknown()},
 				NestedObject: schema.NestedAttributeObject{
 					Attributes: map[string]schema.Attribute{
 						"type":    schema.StringAttribute{Computed: true},
@@ -500,6 +524,7 @@ func (r *helmChartProxyResource) Schema(
 					},
 				},
 			},
+			"last_operation": lastOperationAttribute(),
 		},
 	}
 }
@@ -1345,7 +1370,9 @@ func (r *helmChartProxyResource) releases(
 	return out, list, nil
 }
 
-// waitReleases polls until the proxy and its releases are ready.
+// waitReleases polls until the proxy and its releases are ready. The wait
+// is recorded in the context's operation, and a timeout records each release
+// that is not ready as a failure.
 func (r *helmChartProxyResource) waitReleases(
 	ctx context.Context,
 	client *capi.ObjectClient,
@@ -1353,7 +1380,15 @@ func (r *helmChartProxyResource) waitReleases(
 	namespace, name string,
 	conditions []string,
 	timeout time.Duration,
-) (*unstructured.Unstructured, []helmRelease, error) {
+) (_ *unstructured.Unstructured, _ []helmRelease, err error) {
+	if len(conditions) > 0 {
+		op := capi.OperationFrom(ctx)
+		wait := op.StartWait(
+			"HelmChartProxy "+capi.ObjectKey(namespace, name),
+			append(append([]string(nil), conditions...), "HelmReleaseProxy Ready")...,
+		)
+		defer func() { wait.Done(err) }()
+	}
 	deadline := time.Now().Add(timeout)
 	for {
 		obj, err := client.Get(ctx, proxyGVK, namespace, name)
@@ -1386,7 +1421,19 @@ func (r *helmChartProxyResource) waitReleases(
 			if len(lines) > 0 {
 				msg += "\nreleases:\n" + strings.Join(lines, "\n")
 			}
-			return obj, releases, errors.New(msg)
+			op := capi.OperationFrom(ctx)
+			op.Failure("HelmChartProxy "+capi.ObjectKey(namespace, name), "NotReady", why)
+			for _, rel := range releases {
+				if rel.Ready {
+					continue
+				}
+				op.Failure(
+					fmt.Sprintf("HelmReleaseProxy for cluster %s", rel.Cluster),
+					orDefault(rel.Status, "NotReady"),
+					rel.String(),
+				)
+			}
+			return obj, releases, capi.MarkTimedOut(errors.New(msg))
 		}
 		select {
 		case <-ctx.Done():
@@ -1408,6 +1455,11 @@ func (r *helmChartProxyResource) Create(
 	if resp.Diagnostics.HasError() {
 		return
 	}
+	ctx, op := startOperation(ctx, operationCreate)
+	op.subject = "HelmChartProxy " + capi.ObjectKey(
+		data.Namespace.ValueString(),
+		data.Name.ValueString(),
+	)
 
 	createTimeout, timeoutDiags := data.Timeouts.Create(ctx, defaultTimeout)
 	resp.Diagnostics.Append(timeoutDiags...)
@@ -1420,6 +1472,9 @@ func (r *helmChartProxyResource) Create(
 	if resp.Diagnostics.HasError() {
 		return
 	}
+	lo, d := op.value(ctx, "", resp.Diagnostics)
+	resp.Diagnostics.Append(d...)
+	data.LastOperation = lo
 	resp.Diagnostics.Append(resp.State.Set(ctx, &data)...)
 	resp.Diagnostics.Append(
 		setIdentity(ctx, resp.Identity, namespacedIdentity(data.Namespace, data.Name))...)
@@ -1435,6 +1490,19 @@ func (r *helmChartProxyResource) Update(
 	if resp.Diagnostics.HasError() {
 		return
 	}
+	// The first update after an import takes the fields it applies over
+	// from the managers that applied them before (import_takeover.go).
+	takeOver, d := takeOverAfterImport(ctx, req.Private)
+	resp.Diagnostics.Append(d...)
+	if resp.Diagnostics.HasError() {
+		return
+	}
+	ctx, op := startOperation(ctx, updateAction(takeOver))
+	op.subject = "HelmChartProxy " + capi.ObjectKey(
+		data.Namespace.ValueString(),
+		data.Name.ValueString(),
+	)
+	defer op.finishFailedUpdate(ctx, req, resp)
 
 	updateTimeout, timeoutDiags := data.Timeouts.Update(ctx, defaultTimeout)
 	resp.Diagnostics.Append(timeoutDiags...)
@@ -1443,22 +1511,20 @@ func (r *helmChartProxyResource) Update(
 	}
 	ctx, cancel := context.WithTimeout(ctx, updateTimeout)
 	defer cancel()
-	// The first update after an import takes the fields it applies over
-	// from the managers that applied them before (import_takeover.go).
-	takeOver, d := takeOverAfterImport(ctx, req.Private)
-	resp.Diagnostics.Append(d...)
-	if resp.Diagnostics.HasError() {
-		return
-	}
 	r.apply(ctx, &data, takeOver, &resp.Diagnostics)
 	if resp.Diagnostics.HasError() {
 		return
 	}
 	if takeOver != nil {
-		addTakeOverWarning(&resp.Diagnostics, takeOver.Summary())
+		addTakeOverWarning(ctx, &resp.Diagnostics, takeOver.Summary())
 		resp.Diagnostics.Append(clearImportMarker(ctx, resp.Private)...)
 	}
+	lo, d := op.value(ctx, "", resp.Diagnostics)
+	resp.Diagnostics.Append(d...)
+	data.LastOperation = lo
 	resp.Diagnostics.Append(resp.State.Set(ctx, &data)...)
+	resp.Diagnostics.Append(
+		keepPlannedObservations(ctx, req.Plan, &resp.State, helmChartProxyObservations...)...)
 	resp.Diagnostics.Append(
 		setIdentity(ctx, resp.Identity, namespacedIdentity(data.Namespace, data.Name))...)
 }
@@ -1824,8 +1890,9 @@ func (r *helmChartProxyResource) ImportState(
 		Wait: types.ObjectNull(
 			objectWaitAttrTypes(),
 		),
-		ForceDelete: types.BoolValue(false),
-		Manifest:    types.StringNull(),
+		ForceDelete:   types.BoolValue(false),
+		Manifest:      types.StringNull(),
+		LastOperation: lastOperationNull(),
 	}
 	// The reference names the selected cluster when the selector is one
 	// cluster's name; otherwise its name is left to the configuration.
