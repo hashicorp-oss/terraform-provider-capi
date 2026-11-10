@@ -68,6 +68,7 @@ func coreosData(
 			Ignition:   types.StringNull(),
 			KernelArgs: types.ListNull(types.StringType),
 			Serve:      types.ObjectNull(coreosServeAttrTypes()),
+			Upload:     types.BoolNull(),
 			Workloads:  nullWorkloads(),
 		},
 		iso: &coreosISOModel{
@@ -144,6 +145,15 @@ func TestClusterResource_Schema_CoreOS(t *testing.T) {
 			t.Errorf("coreos.serve.%s must be required and validated", name)
 		}
 	}
+	upload, ok := c.Attributes["upload"].(schema.BoolAttribute)
+	if !ok || !upload.Optional || upload.Computed ||
+		!strings.Contains(upload.MarkdownDescription, "TransferMethod = Upload") ||
+		!strings.Contains(upload.MarkdownDescription, "CA keys") ||
+		!strings.Contains(upload.MarkdownDescription, "EjectMedia") {
+		t.Error(
+			"coreos.upload must be an optional bool describing the upload, the keys and the eject",
+		)
+	}
 	k3s, ok := c.Attributes["k3s"].(schema.SingleNestedAttribute)
 	if !ok {
 		t.Fatal("coreos.k3s must be a SingleNestedAttribute")
@@ -215,8 +225,9 @@ func TestBuildCoreOSBootstrapConfig(t *testing.T) {
 		!reflect.DeepEqual(cfg.KernelArgs, []string{"console=ttyS0,115200n8"}) {
 		t.Errorf("ignition %q, kernel args %v", cfg.Ignition, cfg.KernelArgs)
 	}
-	if cfg.Serve != (coreos.Serve{Listen: "0.0.0.0:8087", URL: "http://10.0.0.2:8087"}) {
-		t.Errorf("serve = %+v", cfg.Serve)
+	if cfg.Serve != (coreos.Serve{Listen: "0.0.0.0:8087", URL: "http://10.0.0.2:8087"}) ||
+		cfg.Upload {
+		t.Errorf("serve = %+v, upload = %v", cfg.Serve, cfg.Upload)
 	}
 	if cfg.Boot.Method != bmc.BootMethodVirtualMedia || cfg.Boot.Attempts != 2 ||
 		cfg.Boot.Device != bmc.BootDeviceUSB || cfg.Boot.Timeout.Minutes() != 10 {
@@ -247,6 +258,15 @@ func TestBuildCoreOSBootstrapConfig(t *testing.T) {
 		t.Errorf("secrets = %v", cfg.Secrets)
 	}
 
+	upload := coreosData(ctx, t, true, func(p *coreosParts) {
+		p.serve = nil
+		p.c.Upload = types.BoolValue(true)
+	})
+	cfg, diags = buildCoreOSBootstrapConfig(ctx, upload)
+	if diags.HasError() || !cfg.Upload || cfg.Serve != (coreos.Serve{}) {
+		t.Errorf("upload: %+v %v", cfg, diags)
+	}
+
 	kind := tinkerbellTestData(ctx, t, buildTestBootstrap(ctx, t, "kind"), nil)
 	if cfg, diags := buildCoreOSBootstrapConfig(ctx, kind); cfg != nil || diags.HasError() {
 		t.Errorf("a kind bootstrap must yield no coreos config: %+v %v", cfg, diags)
@@ -266,6 +286,28 @@ func TestValidateManagementBootstrap_CoreOS(t *testing.T) {
 	if diags := runValidate(t, noServe); diags.HasError() {
 		t.Errorf("serve is checked at boot (an AMT BMC needs none): %v", diags)
 	}
+	for _, upload := range []types.Bool{types.BoolValue(true), types.BoolValue(false)} {
+		alone := coreosData(ctx, t, true, func(p *coreosParts) {
+			p.serve = nil
+			p.c.Upload = upload
+		})
+		if diags := runValidate(t, alone); diags.HasError() {
+			t.Errorf("upload = %v without serve: %v", upload, diags)
+		}
+	}
+	serveAndNoUpload := coreosData(ctx, t, true, func(p *coreosParts) {
+		p.c.Upload = types.BoolValue(false)
+	})
+	if diags := runValidate(t, serveAndNoUpload); diags.HasError() {
+		t.Errorf("serve with upload = false: %v", diags)
+	}
+	assertErrorContains(
+		t,
+		runValidate(t, coreosData(ctx, t, true, func(p *coreosParts) {
+			p.c.Upload = types.BoolValue(true)
+		})),
+		"coreos.serve and upload = true are exclusive",
+	)
 	localISO := coreosData(ctx, t, true, func(p *coreosParts) {
 		p.iso.URL = types.StringValue("/srv/fcos-live.iso")
 		p.iso.SHA256 = types.StringNull()
@@ -360,6 +402,19 @@ func TestValidateManagementBootstrap_CoreOSManualBoot(t *testing.T) {
 	data := manual(types.StringValue("/tmp/bootstrap.iso"))
 	if diags := runValidate(t, data); diags.HasError() {
 		t.Errorf("a manual boot needs no BMC, only the output: %v", diags)
+	}
+	unused := coreosData(ctx, t, true, func(p *coreosParts) {
+		p.bs.Boot = mustObject(t, ctx, bootAttrTypes(), bootModel{
+			Method:   types.StringValue("manual"),
+			Timeout:  types.StringNull(),
+			Attempts: types.Int64Null(),
+			Device:   types.StringNull(),
+		})
+		p.iso.Output = types.StringValue("/tmp/bootstrap.iso")
+		p.c.Upload = types.BoolValue(true)
+	})
+	if diags := validateConfig(t, ctx, unused); diags.HasError() {
+		t.Errorf("a manual boot uses neither serve nor upload: %v", diags)
 	}
 	cfg, diags := buildCoreOSBootstrapConfig(ctx, data)
 	if diags.HasError() || cfg.Boot.Method != bmc.BootMethodManual ||
@@ -548,6 +603,32 @@ func TestClusterResource_ValidateConfig_CoreOS(t *testing.T) {
 	}()
 	if diags := validateConfig(t, ctx, unknownISO); diags.HasError() {
 		t.Errorf("an iso known only at apply is not an error at plan: %v", diags)
+	}
+
+	both := coreosData(ctx, t, true, func(p *coreosParts) { p.c.Upload = types.BoolValue(true) })
+	if diags := validateConfig(t, ctx, both); !hasErrorContaining(
+		diags,
+		"coreos.serve and upload = true are exclusive",
+	) {
+		t.Errorf("serve with upload fails the plan: %v", diags)
+	}
+	unknownUpload := coreosData(ctx, t, true, func(p *coreosParts) {
+		p.c.Upload = types.BoolUnknown()
+	})
+	if diags := validateConfig(t, ctx, unknownUpload); diags.HasError() {
+		t.Errorf("an upload known only at apply is not an error at plan: %v", diags)
+	}
+	unknownMethod := coreosData(ctx, t, true, func(p *coreosParts) {
+		p.c.Upload = types.BoolValue(true)
+		p.bs.Boot = mustObject(t, ctx, bootAttrTypes(), bootModel{
+			Method:   types.StringUnknown(),
+			Timeout:  types.StringNull(),
+			Attempts: types.Int64Null(),
+			Device:   types.StringNull(),
+		})
+	})
+	if diags := validateConfig(t, ctx, unknownMethod); diags.HasError() {
+		t.Errorf("a boot method known only at apply may be manual: %v", diags)
 	}
 }
 

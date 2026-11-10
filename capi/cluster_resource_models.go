@@ -166,7 +166,8 @@ type coreosModel struct {
 	K3s        types.Object `tfsdk:"k3s"` // coreosK3sModel
 	Ignition   types.String `tfsdk:"ignition"`
 	KernelArgs types.List   `tfsdk:"kernel_args"`
-	Serve      types.Object `tfsdk:"serve"`     // coreosServeModel
+	Serve      types.Object `tfsdk:"serve"` // coreosServeModel
+	Upload     types.Bool   `tfsdk:"upload"`
 	Workloads  types.List   `tfsdk:"workloads"` // []workloadSelectorModel
 }
 
@@ -454,6 +455,7 @@ func coreosAttrTypes() map[string]attr.Type {
 		"ignition":    types.StringType,
 		"kernel_args": types.ListType{ElemType: types.StringType},
 		"serve":       types.ObjectType{AttrTypes: coreosServeAttrTypes()},
+		"upload":      types.BoolType,
 		"workloads": types.ListType{
 			ElemType: types.ObjectType{AttrTypes: workloadSelectorAttrTypes()},
 		},

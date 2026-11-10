@@ -24,7 +24,7 @@ import (
 // coreosAttribute is management.bootstrap.coreos.
 func coreosAttribute() schema.SingleNestedAttribute {
 	return schema.SingleNestedAttribute{
-		MarkdownDescription: "Disposable live node for `type = \"coreos\"`: the stock Fedora CoreOS live ISO, customized by the provider in place (no external tools) with an Ignition config that runs k3s entirely from RAM and the kernel arguments `coreos.liveiso.fromram` (the root image is copied to RAM, so the media is not read after boot) and `enforcing=0` (SELinux permissive: k3s runs without its SELinux policy on a node that is thrown away after the pivot), booted from virtual media through the machine's BMC or by hand with `boot.method = \"manual\"`. Nothing is written to its disk. The provider generates the k3s certificate authorities and reaches the node over the Kubernetes API with its own admin certificate; there is no SSH. Until the pivot the authorities are kept in `provider_secrets` (keys under `coreos/`), so a resumed apply reaches the same node. The provider uses the node as the management cluster until the pivot, then ejects the media and powers it off. Requires `management.self_managed = true`.",
+		MarkdownDescription: "Disposable live node for `type = \"coreos\"`: the stock Fedora CoreOS live ISO, customized by the provider in place (no external tools) with an Ignition config that runs k3s entirely from RAM and the kernel arguments `coreos.liveiso.fromram` (the root image is copied to RAM, so the media is not read after boot) and `enforcing=0` (SELinux permissive: k3s runs without its SELinux policy on a node that is thrown away after the pivot), booted from virtual media through the machine's BMC or by hand with `boot.method = \"manual\"`. Nothing is written to its disk. The provider generates the k3s certificate authorities and reaches the node over the Kubernetes API with its own admin certificate; there is no SSH. Until the pivot the authorities are kept in `provider_secrets` (keys under `coreos/`), so a resumed apply reaches the same node. The media is ejected as soon as the node answers (the customized ISO holds the authorities' keys, and nothing reads it once the root image is in RAM). The provider uses the node as the management cluster until the pivot, then powers it off. Requires `management.self_managed = true`.",
 		Optional:            true,
 		Attributes: map[string]schema.Attribute{
 			"iso": schema.SingleNestedAttribute{
@@ -85,7 +85,7 @@ func coreosAttribute() schema.SingleNestedAttribute {
 				},
 			},
 			"serve": schema.SingleNestedAttribute{
-				MarkdownDescription: "How a BMC fetches the customized ISO: an HTTP server (with range requests) on the machine running Terraform, up only while the node boots. Required for a BMC that fetches virtual media over HTTP (Redfish); Intel AMT streams the local copy over storage redirection without it, and a manual boot does not use it. A create on another BMC without it fails naming it. The ISO holds the cluster's CA keys: serve it on a network only the BMC reaches.",
+				MarkdownDescription: "How a BMC fetches the customized ISO: an HTTP server (with range requests) on the machine running Terraform, up only while the node boots. A BMC that fetches virtual media over HTTP (Redfish) needs this or `upload = true`, not both; Intel AMT streams the local copy over storage redirection without either, and a manual boot uses neither. A create on another BMC with neither fails naming them. The ISO holds the cluster's CA keys: serve it on a network only the BMC reaches.",
 				Optional:            true,
 				Attributes: map[string]schema.Attribute{
 					"listen": schema.StringAttribute{
@@ -99,6 +99,10 @@ func coreosAttribute() schema.SingleNestedAttribute {
 						Validators:          []validator.String{validators.HTTPURLValidator()},
 					},
 				},
+			},
+			"upload": schema.BoolAttribute{
+				MarkdownDescription: "Push the customized ISO to the BMC with Redfish `VirtualMedia.InsertMedia` (`TransferMethod = Upload`, a multipart POST to the CD virtual media) instead of serving it: the BMC never has to reach the machine running Terraform, and `serve` is not set (one of the two is, unless `boot.method = \"manual\"`). It uses the machine's `bmc` address and credentials (HTTP basic auth, https with the BMC's self-signed certificate accepted). An upload takes minutes on a slow BMC (about 2.7 MB/s on a NanoKVM, so 6 minutes for a live ISO); it gets 30 minutes, more for a larger image, and each attempt's `boot.timeout` starts after it; a retry boots the image the BMC still holds instead of uploading it again. The ISO holds the cluster's CA keys: it is ejected as soon as the node answers, and on BMCs that stage uploads (NanoKVM) `VirtualMedia.EjectMedia` deletes it. Intel AMT streams the local copy over storage redirection either way.",
+				Optional:            true,
 			},
 			"workloads": bootstrapWorkloadsAttribute("its extra Ignition config installs"),
 		},
@@ -212,6 +216,7 @@ func buildCoreOSBootstrapConfig(
 	if serve != nil {
 		cfg.Serve = coreos.Serve{Listen: serve.Listen.ValueString(), URL: serve.URL.ValueString()}
 	}
+	cfg.Upload = c.Upload.ValueBool()
 	cfg.Boot, d = bootConfigFromModel(ctx, bs)
 	diags.Append(d...)
 
@@ -335,7 +340,36 @@ func validateCoreOSBlock(
 			"management.bootstrap.coreos.k3s.url and sha256 are set together: Ignition verifies the binary against the hash.",
 		)
 	}
+	validateCoreOSDelivery(ctx, bs, c, manual, diags)
 	validateWorkloadSelectors(ctx, "management.bootstrap.coreos.workloads", c.Workloads, diags)
+}
+
+// validateCoreOSDelivery checks how the BMC gets the customized ISO: serve
+// and upload = true are exclusive unless the boot is manual (which uses
+// neither). Having neither is left to the boot, where only a BMC that
+// fetches over HTTP needs one (Intel AMT streams the local copy).
+func validateCoreOSDelivery(
+	ctx context.Context,
+	bs *managementBootstrapModel,
+	c *coreosModel,
+	manual bool,
+	diags *diag.Diagnostics,
+) {
+	if manual || c.Serve.IsNull() || c.Serve.IsUnknown() || c.Upload.IsUnknown() ||
+		!c.Upload.ValueBool() {
+		return
+	}
+	if bs.Boot.IsUnknown() {
+		return
+	}
+	if boot, d := extractBoot(ctx, bs); d.HasError() || boot != nil && boot.Method.IsUnknown() {
+		diags.Append(d...)
+		return
+	}
+	diags.AddError(
+		"Invalid bootstrap configuration",
+		"management.bootstrap.coreos.serve and upload = true are exclusive: the BMC either fetches the customized ISO from the server or receives it in the upload. Set one.",
+	)
 }
 
 // validateCoreOSConfig is the plan-time part of the coreos checks, for
