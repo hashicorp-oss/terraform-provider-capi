@@ -5,6 +5,7 @@ package capi
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"testing"
@@ -72,15 +73,61 @@ nodes:
 	}
 }
 
-func TestKindBootstrapper_Exists_ClusterNotFound(t *testing.T) {
-	b := NewKindBootstrapper()
-	exists, err := b.Exists(context.Background(), "nonexistent-cluster-12345")
-	if err != nil {
-		// Docker may not be available - skip gracefully
-		t.Skip("Docker may not be available:", err)
+// The node image never follows the workload cluster's version: kind has no
+// image for every version a workload cluster may run, and the bootstrap
+// cluster only runs the CAPI providers.
+func TestKindBootstrapper_ImageIgnoresTheWorkloadVersion(t *testing.T) {
+	if got := NewKindBootstrapper().imageFor(BootstrapOptions{KubernetesVersion: "v1.37.0"}); got != "" {
+		t.Errorf("image = %q, want kind's own default", got)
 	}
-	if exists {
-		t.Error("expected cluster to not exist")
+	b := NewKindBootstrapperWithNodeImage("registry.local/kindest/node:v1.36.1")
+	if got := b.imageFor(BootstrapOptions{KubernetesVersion: "v1.37.0"}); got != b.nodeImage {
+		t.Errorf("image = %q, want the explicit %q", got, b.nodeImage)
+	}
+}
+
+// TestKindBootstrapper_E2E drives a real kind cluster through Create, Exists
+// and Delete: Docker and the kindest/node image are needed, so it runs only
+// with KIND_E2E set (KIND_E2E_NAME names the cluster; default
+// capi-tf-kind-e2e). The unit run never touches the Docker daemon.
+func TestKindBootstrapper_E2E(t *testing.T) {
+	if os.Getenv("KIND_E2E") == "" {
+		t.Skip("set KIND_E2E=1 to run the kind bootstrapper against Docker")
+	}
+	name := os.Getenv("KIND_E2E_NAME")
+	if name == "" {
+		name = "capi-tf-kind-e2e"
+	}
+	ctx := context.Background()
+	b := NewKindBootstrapper()
+	if exists, err := b.Exists(ctx, name); err != nil {
+		t.Fatalf("listing kind clusters: %v", err)
+	} else if exists {
+		t.Fatalf("kind cluster %s exists already; delete it first", name)
+	}
+	cluster, err := b.Create(ctx, BootstrapOptions{Name: name, KubernetesVersion: "v9.9.9"})
+	if err != nil {
+		t.Fatalf("creating %s (the workload version must not pick the image): %v", name, err)
+	}
+	t.Cleanup(func() { _ = b.Delete(ctx, cluster) })
+	if _, err := os.Stat(cluster.KubeconfigPath); err != nil {
+		t.Fatalf("kubeconfig %s: %v", cluster.KubeconfigPath, err)
+	}
+	if exists, err := b.Exists(ctx, name); err != nil || !exists {
+		t.Fatalf("exists = %v, %v after create", exists, err)
+	}
+	again, err := b.Create(ctx, BootstrapOptions{Name: name})
+	if err != nil || again.Name != name {
+		t.Fatalf("a second create reuses the cluster: %+v, %v", again, err)
+	}
+	if err := b.Delete(ctx, cluster); err != nil {
+		t.Fatalf("deleting %s: %v", name, err)
+	}
+	if exists, err := b.Exists(ctx, name); err != nil || exists {
+		t.Fatalf("exists = %v, %v after delete", exists, err)
+	}
+	if _, err := os.Stat(cluster.KubeconfigPath); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("the kubeconfig goes with the cluster: %v", err)
 	}
 }
 

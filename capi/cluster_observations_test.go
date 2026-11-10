@@ -18,7 +18,11 @@ import (
 	"github.com/hashicorp/terraform-plugin-go/tfprotov6"
 	"github.com/hashicorp/terraform-plugin-go/tftypes"
 	"github.com/tinkerbell-community/terraform-provider-capi/internal/capi"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime"
+	k8sschema "k8s.io/apimachinery/pkg/runtime/schema"
+	k8stesting "k8s.io/client-go/testing"
 )
 
 // clusterStub serves a capi.Manager for an external cluster without a
@@ -59,6 +63,43 @@ func (s clusterStub) Get(
 			map[string]any{"type": "Available", "status": "True", "reason": "Fresh"},
 		}},
 	}}, nil
+}
+
+// objectClients serves the manager's object client (GetClusterInfo reads
+// the Cluster through it) from a fake holding what Get would answer: the
+// Cluster for every name, or nothing (NotFound) and a failing get for the
+// stub's getErr.
+func (s clusterStub) objectClients(t *testing.T) func(*capi.Cluster) (*capi.ObjectClient, error) {
+	t.Helper()
+	gvk := k8sschema.GroupVersionKind{
+		Group:   "cluster.x-k8s.io",
+		Version: "v1beta2",
+		Kind:    "Cluster",
+	}
+	client, fake := fakeObjectClient(t, gvk)
+	fake.PrependReactor(
+		"get",
+		"clusters",
+		func(action k8stesting.Action) (bool, runtime.Object, error) {
+			ga, ok := action.(k8stesting.GetAction)
+			if !ok {
+				return false, nil, nil
+			}
+			if s.getErr != nil {
+				if errors.Is(s.getErr, capi.ErrClusterNotFound) {
+					return true, nil, apierrors.NewNotFound(
+						k8sschema.GroupResource{Group: gvk.Group, Resource: "clusters"},
+						ga.GetName(),
+					)
+				}
+				return true, nil, s.getErr
+			}
+			obj, _ := s.Get(context.Background(), nil, ga.GetName(), ga.GetNamespace())
+			obj.SetGroupVersionKind(gvk)
+			return true, obj, nil
+		},
+	)
+	return func(*capi.Cluster) (*capi.ObjectClient, error) { return client, nil }
 }
 
 func (clusterStub) WaitForControlPlane(
@@ -154,6 +195,7 @@ func stubClusterManager(t *testing.T, stub clusterStub, extra ...capi.ManagerOpt
 			capi.WithWaiter(stub),
 			capi.WithInfoRetriever(stub),
 			capi.WithDescriber(stub),
+			capi.WithObjectClients(stub.objectClients(t)),
 		}
 		return capi.NewManager(append(opts, extra...)...)
 	}

@@ -6,6 +6,7 @@ package capi
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -56,13 +57,8 @@ func (b *KindBootstrapper) Create(ctx context.Context, opts BootstrapOptions) (*
 	// Build kind create options
 	var createOpts []kindcluster.CreateOption
 
-	// Set node image from explicit override or kubernetes version
-	nodeImage := b.nodeImage
-	if opts.KubernetesVersion != "" {
-		nodeImage = fmt.Sprintf("kindest/node:%s", opts.KubernetesVersion)
-	}
-	if nodeImage != "" {
-		createOpts = append(createOpts, kindcluster.CreateWithNodeImage(nodeImage))
+	if image := b.imageFor(opts); image != "" {
+		createOpts = append(createOpts, kindcluster.CreateWithNodeImage(image))
 	}
 
 	// If extra port mappings are needed, generate a kind config
@@ -88,7 +84,18 @@ func (b *KindBootstrapper) Create(ctx context.Context, opts BootstrapOptions) (*
 	return b.clusterFromName(name)
 }
 
-// Delete deletes a kind bootstrap cluster.
+// imageFor is the node image the bootstrap cluster runs: the one the
+// bootstrapper was built with, else "" for kind's own pinned default, the
+// image the vendored kind release is tested with. The workload cluster's
+// Kubernetes version (BootstrapOptions.KubernetesVersion) plays no part: the
+// bootstrap cluster only runs the CAPI providers, and kind has no image for
+// every version a workload cluster may run.
+func (b *KindBootstrapper) imageFor(BootstrapOptions) string {
+	return b.nodeImage
+}
+
+// Delete deletes a kind bootstrap cluster and the kubeconfig written for it
+// (an admin credential that would otherwise stay in the temp dir).
 func (b *KindBootstrapper) Delete(ctx context.Context, cluster *Cluster) error {
 	provider := kindcluster.NewProvider()
 
@@ -97,6 +104,15 @@ func (b *KindBootstrapper) Delete(ctx context.Context, cluster *Cluster) error {
 			ClusterName: cluster.Name,
 			Operation:   "delete",
 			Err:         fmt.Errorf("%w: %v", ErrBootstrapClusterDelete, err),
+		}
+	}
+	if path, err := kindKubeconfigPath(cluster.Name); err == nil {
+		if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return &BootstrapError{
+				ClusterName: cluster.Name,
+				Operation:   "remove-kubeconfig",
+				Err:         err,
+			}
 		}
 	}
 

@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestManager_CreateCluster_FullWorkflow(t *testing.T) {
@@ -570,21 +571,19 @@ func TestManager_DeleteCluster_NoManagementKubeconfig(t *testing.T) {
 }
 
 func TestManager_GetClusterInfo(t *testing.T) {
-	retriever := &MockKubeconfigRetriever{
-		GetKubeconfigFunc: func(ctx context.Context, mgmtCluster *Cluster, clusterName, namespace string) (string, error) {
-			return "mock-kubeconfig-content", nil
-		},
-	}
 	describer := &MockClusterDescriber{
 		DescribeFunc: func(ctx context.Context, mgmtCluster *Cluster, clusterName, namespace string) (string, error) {
 			return "NAME: test\nSTATUS: Ready", nil
 		},
 	}
-
+	client, _ := newFakeObjectClient(
+		t,
+		liveCluster("default", "test-cluster", ""),
+		kubeconfigSecret("default", "test-cluster", "mock-kubeconfig-content"),
+	)
 	mgr := NewManager(
-		WithInfoRetriever(retriever),
+		WithObjectClients(func(*Cluster) (*ObjectClient, error) { return client, nil }),
 		WithDescriber(describer),
-		WithApplier(&MockApplier{}),
 	)
 
 	ctx := context.Background()
@@ -598,6 +597,9 @@ func TestManager_GetClusterInfo(t *testing.T) {
 	}
 	if result.ClusterDescription != "NAME: test\nSTATUS: Ready" {
 		t.Errorf("expected mock description, got %q", result.ClusterDescription)
+	}
+	if result.Phase != PhaseReady {
+		t.Errorf("phase = %s", result.Phase)
 	}
 }
 
@@ -617,6 +619,7 @@ func TestManager_CreateCluster_SelfManaged(t *testing.T) {
 		WithWaiter(&MockWaiter{}),
 		WithInfoRetriever(retriever),
 		WithDescriber(&MockClusterDescriber{}),
+		WithSecretReader(&MockSecretReader{}),
 	)
 
 	ctx := context.Background()
@@ -685,7 +688,9 @@ func TestManager_CreateCluster_SelfManaged_RetriesMoveTransientErrors(t *testing
 		WithWaiter(&MockWaiter{}),
 		WithInfoRetriever(retriever),
 		WithDescriber(&MockClusterDescriber{}),
+		WithSecretReader(&MockSecretReader{}),
 	)
+	mgr.retryBackoff = time.Millisecond
 
 	ctx := context.Background()
 	_, err := mgr.CreateCluster(ctx, CreateClusterOptions{
@@ -700,6 +705,39 @@ func TestManager_CreateCluster_SelfManaged_RetriesMoveTransientErrors(t *testing
 
 	if moveCalls != 3 {
 		t.Fatalf("expected move to be retried 3 times, got %d", moveCalls)
+	}
+}
+
+// Four transient failures exhaust the move's attempts and return the last
+// error; a context that ends during the backoff returns its error at once.
+func TestManager_MoveWithRetry_ExhaustsAttemptsAndHonoursTheContext(t *testing.T) {
+	moveCalls := 0
+	mover := &MockMover{
+		MoveFunc: func(context.Context, *Cluster, *Cluster, MoveOptions) error {
+			moveCalls++
+			return fmt.Errorf("connection reset by peer (%d)", moveCalls)
+		},
+	}
+	mgr := NewManager(WithApplier(&MockApplier{}), WithMover(mover))
+	mgr.retryBackoff = time.Millisecond
+	from, to := &Cluster{Name: "a"}, &Cluster{Name: "b"}
+	err := mgr.moveWithRetry(context.Background(), from, to, "c", MoveOptions{})
+	if err == nil || moveCalls != 4 || !strings.Contains(err.Error(), "(4)") {
+		t.Fatalf("err = %v after %d attempts, want the fourth attempt's error", err, moveCalls)
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	moveCalls = 0
+	mover.MoveFunc = func(context.Context, *Cluster, *Cluster, MoveOptions) error {
+		moveCalls++
+		cancel()
+		return fmt.Errorf("connection reset by peer")
+	}
+	mgr.retryBackoff = time.Hour
+	start := time.Now()
+	err = mgr.moveWithRetry(ctx, from, to, "c", MoveOptions{})
+	if !errors.Is(err, context.Canceled) || moveCalls != 1 || time.Since(start) > 10*time.Second {
+		t.Fatalf("err = %v after %d attempts in %s", err, moveCalls, time.Since(start))
 	}
 }
 
@@ -785,6 +823,7 @@ func TestManager_CreateCluster_PivotLeavesBootstrapMachineOutOfInventory(t *test
 		WithDescriber(&MockClusterDescriber{}),
 		WithMover(&MockMover{}),
 		WithQuiescer(&MockQuiescer{}),
+		WithSecretReader(&MockSecretReader{}),
 	)
 	_, err := mgr.CreateCluster(context.Background(), CreateClusterOptions{
 		Name:             "bm",

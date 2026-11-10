@@ -5,7 +5,6 @@ package capi
 
 import (
 	"context"
-	"encoding/base64"
 	"errors"
 	"fmt"
 	"net/http"
@@ -318,20 +317,13 @@ func TestLiveCluster_TopologyInputs(t *testing.T) {
 	}
 }
 
-// kubeconfigSecret is the `<cluster>-kubeconfig` Secret CAPI writes, with a
-// kubeconfig pointing at server.
-func kubeconfigSecret(namespace, cluster, server string) *unstructured.Unstructured {
+// serverKubeconfigSecret is kubeconfigSecret with a kubeconfig pointing at
+// server.
+func serverKubeconfigSecret(namespace, cluster, server string) *unstructured.Unstructured {
 	kubeconfig := "apiVersion: v1\nkind: Config\nclusters:\n- name: c\n  cluster:\n" +
 		"    server: " + server + "\ncontexts:\n- name: c\n  context:\n    cluster: c\n" +
 		"    user: u\ncurrent-context: c\nusers:\n- name: u\n  user:\n    token: t\n"
-	return &unstructured.Unstructured{Object: map[string]any{
-		"apiVersion": "v1",
-		"kind":       "Secret",
-		"metadata":   map[string]any{"name": cluster + "-kubeconfig", "namespace": namespace},
-		"data": map[string]any{
-			"value": base64.StdEncoding.EncodeToString([]byte(kubeconfig)),
-		},
-	}}
+	return kubeconfigSecret(namespace, cluster, kubeconfig)
 }
 
 // ManagesItself compares the kube-system UIDs of the management cluster and
@@ -357,7 +349,7 @@ func TestManagesItself(t *testing.T) {
 
 	client, fake := newFakeObjectClient(
 		t,
-		kubeconfigSecret("capi", "prod", srv.URL),
+		serverKubeconfigSecret("capi", "prod", srv.URL),
 		namespaceObject("kube-system", "uid-mgmt"),
 	)
 	self, err := ManagesItself(ctx, client, "capi", "prod")
