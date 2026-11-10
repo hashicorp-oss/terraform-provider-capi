@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -110,19 +111,22 @@ func (f *ISOFetcher) download(ctx context.Context, ref, sum, dst string) error {
 	if client == nil {
 		client = http.DefaultClient
 	}
+	// The request keeps ref whole (userinfo is the Basic auth a mirror may
+	// need); everything reported about it is redacted, since errors reach
+	// status.error and last_operation.
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, ref, nil)
 	if err != nil {
-		return fmt.Errorf("downloading %s: %w", ref, err)
+		return fmt.Errorf("downloading %s: %w", redactedURL(ref), err)
 	}
-	f.logf("downloading %s", ref)
+	f.logf("downloading %s", redactedURL(ref))
 	start := time.Now()
 	resp, err := client.Do(req)
 	if err != nil {
-		return fmt.Errorf("downloading %s: %w", ref, err)
+		return fmt.Errorf("downloading %s: %w", redactedURL(ref), err)
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("downloading %s: %s", ref, resp.Status)
+		return fmt.Errorf("downloading %s: %s", redactedURL(ref), resp.Status)
 	}
 	tmp, err := os.CreateTemp(filepath.Dir(dst), ".download-*.iso")
 	if err != nil {
@@ -138,10 +142,10 @@ func (f *ISOFetcher) download(ctx context.Context, ref, sum, dst string) error {
 	h := sha256.New()
 	n, err := io.Copy(io.MultiWriter(tmp, h), resp.Body)
 	if err != nil {
-		return fmt.Errorf("downloading %s: %w", ref, err)
+		return fmt.Errorf("downloading %s: %w", redactedURL(ref), err)
 	}
 	if got := hex.EncodeToString(h.Sum(nil)); got != sum {
-		return fmt.Errorf("downloaded %s has SHA-256 %s, want %s", ref, got, sum)
+		return fmt.Errorf("downloaded %s has SHA-256 %s, want %s", redactedURL(ref), got, sum)
 	}
 	if err := tmp.Close(); err != nil {
 		return err
@@ -150,8 +154,24 @@ func (f *ISOFetcher) download(ctx context.Context, ref, sum, dst string) error {
 		return err
 	}
 	keep = true
-	f.logf("downloaded %s (%d MiB in %s)", ref, n>>20, time.Since(start).Round(time.Second))
+	f.logf(
+		"downloaded %s (%d MiB in %s)",
+		redactedURL(ref),
+		n>>20,
+		time.Since(start).Round(time.Second),
+	)
 	return nil
+}
+
+// redactedURL is ref with the password of its userinfo replaced by "xxxxx"
+// (url.URL.Redacted), as net/http reports its own errors; an unparsable ref
+// is returned as it is.
+func redactedURL(ref string) string {
+	u, err := url.Parse(ref)
+	if err != nil {
+		return ref
+	}
+	return u.Redacted()
 }
 
 // CustomizeOptions is what a customized ISO carries.

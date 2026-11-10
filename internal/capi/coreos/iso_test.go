@@ -127,6 +127,42 @@ func TestISOFetcher_RefusesAMismatch(t *testing.T) {
 	}
 }
 
+// A URL with userinfo is a working configuration (a mirror behind Basic
+// auth); the password reaches the request and nothing else, since the
+// errors end up in status.error and last_operation.
+func TestISOFetcher_RedactsCredentials(t *testing.T) {
+	var auth atomic.Value
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		auth.Store(r.Header.Get("Authorization"))
+		http.Error(w, "forbidden", http.StatusForbidden)
+	}))
+	t.Cleanup(srv.Close)
+	ref := strings.Replace(srv.URL, "http://", "http://svc:S3cret@", 1) + "/fcos.iso"
+	var logged []string
+	f := &ISOFetcher{
+		Dir:  filepath.Join(t.TempDir(), "cache"),
+		Logf: func(format string, args ...any) { logged = append(logged, fmt.Sprintf(format, args...)) },
+	}
+	_, err := f.Fetch(context.Background(), ref, strings.Repeat("ab", 32))
+	if err == nil || !strings.Contains(err.Error(), "403") {
+		t.Fatalf("err = %v, want the 403", err)
+	}
+	if got, _ := auth.Load().(string); !strings.HasPrefix(got, "Basic ") {
+		t.Errorf("Authorization = %q, want the userinfo sent as Basic auth", got)
+	}
+	for _, s := range append(logged, err.Error()) {
+		if strings.Contains(s, "S3cret") {
+			t.Errorf("%q carries the password", s)
+		}
+		if !strings.Contains(s, "svc:xxxxx@") {
+			t.Errorf("%q does not name the redacted URL", s)
+		}
+	}
+	if redactedURL("::not a url") != "::not a url" {
+		t.Error("an unparsable ref is reported as it is")
+	}
+}
+
 func TestISOFetcher_LocalPath(t *testing.T) {
 	p, _, sum := fixtureISO(t)
 	f := &ISOFetcher{Dir: t.TempDir()}
