@@ -427,7 +427,7 @@ func TestCollectRetiredTemplates_KeepsIteratingPastADeleteError(t *testing.T) {
 		"delete",
 		"tinkerbellmachinetemplates",
 		func(action k8stesting.Action) (bool, runtime.Object, error) {
-			if action.(k8stesting.DeleteAction).GetName() != "worker-failing" {
+			if d, ok := action.(k8stesting.DeleteAction); !ok || d.GetName() != "worker-failing" {
 				return false, nil, nil
 			}
 			return true, nil, apierrors.NewTooManyRequests("slow down", 1)

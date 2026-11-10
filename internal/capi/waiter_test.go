@@ -181,12 +181,12 @@ func failingReads(fake *dynamicfake.FakeDynamicClient, err error) *atomic.Int32 
 }
 
 var (
-	forbidden = apierrors.NewForbidden(
+	errForbidden = apierrors.NewForbidden(
 		schema.GroupResource{Group: "cluster.x-k8s.io", Resource: "clusters"},
 		"acc",
-		errors.New("User \"ci\" cannot get resource \"clusters\""),
+		errors.New("user \"ci\" cannot get resource \"clusters\""),
 	)
-	connectionRefused = errors.New("dial tcp 10.0.0.10:6443: connect: connection refused")
+	errConnectionRefused = errors.New("dial tcp 10.0.0.10:6443: connect: connection refused")
 )
 
 // A read the API refuses cannot heal by waiting: the wait ends on the first
@@ -210,7 +210,7 @@ func TestDynamicWaiter_FailsFastWhenTheReadIsForbidden(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			w, fake := fakeWaiterClient(t, "v1beta2", clusterObject("v1beta2", "acc", "capi"))
-			reads := failingReads(fake, forbidden)
+			reads := failingReads(fake, errForbidden)
 			start := time.Now()
 			err := wait(w, context.Background())
 			if err == nil || !apierrors.IsForbidden(err) ||
@@ -268,7 +268,7 @@ func TestDynamicWaiter_TimeoutReportsTheLastReadError(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			w, fake := fakeWaiterClient(t, "v1beta2", clusterObject("v1beta2", "acc", "capi"))
-			failingReads(fake, connectionRefused)
+			failingReads(fake, errConnectionRefused)
 			op := NewOperation()
 			err := w.WaitForClusterReady(
 				WithOperation(context.Background(), op),
@@ -277,7 +277,7 @@ func TestDynamicWaiter_TimeoutReportsTheLastReadError(t *testing.T) {
 				"capi",
 				opts,
 			)
-			if !errors.Is(err, ErrWaitTimeout) || !errors.Is(err, connectionRefused) ||
+			if !errors.Is(err, ErrWaitTimeout) || !errors.Is(err, errConnectionRefused) ||
 				!strings.Contains(err.Error(), "last read failed: dial tcp") ||
 				strings.Contains(err.Error(), "object not found") {
 				t.Fatalf("err = %v, want a timeout carrying the read failure", err)
@@ -335,7 +335,7 @@ func TestDynamicWaiter_WaitForClusterDeleted(t *testing.T) {
 	// Reads that keep failing: the Cluster is not confirmed gone, and the
 	// timeout says why.
 	unread, fake := fakeWaiterClient(t, "v1beta2", clusterObject("v1beta2", "acc", "capi"))
-	failingReads(fake, connectionRefused)
+	failingReads(fake, errConnectionRefused)
 	err = unread.WaitForClusterDeleted(context.Background(), &Cluster{}, "acc", "capi", fastWait)
 	if !errors.Is(err, ErrClusterNotDeleted) || !errors.Is(err, ErrWaitTimeout) ||
 		!strings.Contains(err.Error(), "not confirmed gone") ||
@@ -344,15 +344,15 @@ func TestDynamicWaiter_WaitForClusterDeleted(t *testing.T) {
 	}
 }
 
-func helmChartProxyObject(name, namespace string, matching ...string) *unstructured.Unstructured {
+func helmChartProxyObject(name string, matching ...string) *unstructured.Unstructured {
 	refs := make([]any, 0, len(matching))
 	for _, m := range matching {
-		refs = append(refs, map[string]any{"name": m, "namespace": namespace})
+		refs = append(refs, map[string]any{"name": m, "namespace": "capi"})
 	}
 	return &unstructured.Unstructured{Object: map[string]any{
 		"apiVersion": "addons.cluster.x-k8s.io/v1alpha1",
 		"kind":       "HelmChartProxy",
-		"metadata":   map[string]any{"name": name, "namespace": namespace},
+		"metadata":   map[string]any{"name": name, "namespace": "capi"},
 		"status":     map[string]any{"matchingClusters": refs},
 	}}
 }
@@ -398,18 +398,18 @@ func TestDynamicWaiter_WaitForAddons(t *testing.T) {
 		{"no CAAPH objects", nil, ""},
 		{
 			"proxy for another cluster",
-			[]*unstructured.Unstructured{helmChartProxyObject("cilium", "capi", "other")},
+			[]*unstructured.Unstructured{helmChartProxyObject("metallb", "other")},
 			"",
 		},
 		{
 			"no release yet",
-			[]*unstructured.Unstructured{helmChartProxyObject("cilium", "capi", "acc")},
+			[]*unstructured.Unstructured{helmChartProxyObject("cilium", "acc")},
 			"cilium: no HelmReleaseProxy yet",
 		},
 		{
 			"release not ready",
 			[]*unstructured.Unstructured{
-				helmChartProxyObject("cilium", "capi", "acc"),
+				helmChartProxyObject("cilium", "acc"),
 				helmReleaseProxyObject("cilium-acc", "capi", "cilium", "acc",
 					"failed", "False", "chart not found"),
 			},
@@ -418,7 +418,7 @@ func TestDynamicWaiter_WaitForAddons(t *testing.T) {
 		{
 			"release of another proxy",
 			[]*unstructured.Unstructured{
-				helmChartProxyObject("cilium", "capi", "acc"),
+				helmChartProxyObject("cilium", "acc"),
 				helmReleaseProxyObject(
 					"metallb-acc",
 					"capi",
@@ -434,7 +434,7 @@ func TestDynamicWaiter_WaitForAddons(t *testing.T) {
 		{
 			"release ready",
 			[]*unstructured.Unstructured{
-				helmChartProxyObject("cilium", "capi", "acc", "other"),
+				helmChartProxyObject("cilium", "acc", "other"),
 				helmReleaseProxyObject(
 					"cilium-acc",
 					"capi",
@@ -469,7 +469,7 @@ func TestDynamicWaiter_WaitForAddons(t *testing.T) {
 // Without the HelmReleaseProxy CRD the releases list is NotFound: a matched
 // proxy is pending (no release can exist), not a nil dereference.
 func TestDynamicWaiter_WaitForAddons_WithoutTheReleaseCRD(t *testing.T) {
-	w, fake := fakeWaiterClient(t, "v1beta2", helmChartProxyObject("cilium", "capi", "acc"))
+	w, fake := fakeWaiterClient(t, "v1beta2", helmChartProxyObject("cilium", "acc"))
 	fake.PrependReactor(
 		"list",
 		"helmreleaseproxies",

@@ -224,14 +224,14 @@ var gvkTestCluster = schema.GroupVersionKind{
 	Kind:    "Cluster",
 }
 
-func coOwnedCluster(t *testing.T, manager string) *unstructured.Unstructured {
+func coOwnedCluster(t *testing.T) *unstructured.Unstructured {
 	t.Helper()
 	obj := testObject(gvkTestCluster, "talos", map[string]any{
 		"topology": map[string]any{"version": "v1.37.0"},
 	})
 	obj.SetResourceVersion("7")
 	obj.SetManagedFields([]meta_v1.ManagedFieldsEntry{
-		fieldsEntry(t, manager, meta_v1.ManagedFieldsOperationApply, clusterV1beta2,
+		fieldsEntry(t, "test-manager", meta_v1.ManagedFieldsOperationApply, clusterV1beta2,
 			`{"f:spec":{"f:topology":{"f:version":{}}}}`),
 		fieldsEntry(t, "terraform", meta_v1.ManagedFieldsOperationApply, clusterV1beta2,
 			`{"f:spec":{"f:topology":{"f:version":{},"f:classRef":{}}}}`),
@@ -250,7 +250,7 @@ func storedFields(t *testing.T, client *ObjectClient) any {
 }
 
 func TestObjectClient_TakeOver(t *testing.T) {
-	client, _ := newFakeObjectClient(t, coOwnedCluster(t, "test-manager"))
+	client, _ := newFakeObjectClient(t, coOwnedCluster(t))
 
 	taken, err := client.TakeOver(context.Background(), gvkTestCluster, "capi", "talos")
 	if err != nil {
@@ -266,7 +266,7 @@ func TestObjectClient_TakeOver(t *testing.T) {
 }
 
 func TestObjectClient_ApplyTakesOverInTakeOverMode(t *testing.T) {
-	client, _ := newFakeObjectClient(t, coOwnedCluster(t, "test-manager"))
+	client, _ := newFakeObjectClient(t, coOwnedCluster(t))
 	report := &TakeOverReport{}
 
 	obj := testObject(gvkTestCluster, "talos", map[string]any{
@@ -286,7 +286,7 @@ func TestObjectClient_ApplyTakesOverInTakeOverMode(t *testing.T) {
 	}
 
 	// Without take-over mode an apply leaves the other manager's share.
-	client2, _ := newFakeObjectClient(t, coOwnedCluster(t, "test-manager"))
+	client2, _ := newFakeObjectClient(t, coOwnedCluster(t))
 	if _, err := client2.Apply(context.Background(), obj, false); err != nil {
 		t.Fatal(err)
 	}
@@ -321,7 +321,7 @@ func conflictOnce(fake *dynamicfake.FakeDynamicClient) {
 // A conflict on the managedFields patch re-reads the object and retries;
 // a failed re-read is an error naming the object, not a panic.
 func TestObjectClient_TakeOver_RetriesAfterAConflict(t *testing.T) {
-	client, fake := newFakeObjectClient(t, coOwnedCluster(t, "test-manager"))
+	client, fake := newFakeObjectClient(t, coOwnedCluster(t))
 	conflictOnce(fake)
 	taken, err := client.TakeOver(context.Background(), gvkTestCluster, "capi", "talos")
 	if err != nil {
@@ -331,7 +331,7 @@ func TestObjectClient_TakeOver_RetriesAfterAConflict(t *testing.T) {
 		t.Errorf("taken = %v, want [terraform] after the retry", taken)
 	}
 
-	client, fake = newFakeObjectClient(t, coOwnedCluster(t, "test-manager"))
+	client, fake = newFakeObjectClient(t, coOwnedCluster(t))
 	conflictOnce(fake)
 	reads := 0
 	fake.PrependReactor(

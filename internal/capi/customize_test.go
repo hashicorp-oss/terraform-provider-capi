@@ -221,7 +221,14 @@ func TestCustomizeArgs_Deterministic(t *testing.T) {
 		containers, _, _ := unstructured.NestedSlice(
 			objs[0].Object, "spec", "template", "spec", "containers",
 		)
-		args := containers[0].(map[string]any)["args"].([]any)
+		manager, ok := containers[0].(map[string]any)
+		if !ok {
+			t.Fatalf("container = %T", containers[0])
+		}
+		args, ok := manager["args"].([]any)
+		if !ok {
+			t.Fatalf("args = %T", manager["args"])
+		}
 		return args, args
 	}
 	want := []any{
