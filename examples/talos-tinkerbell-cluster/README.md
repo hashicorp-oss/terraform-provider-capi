@@ -215,7 +215,7 @@ Cilium peers with the router directly, cluster-bootstrap's
 | `module.data_lookup`: Image Factory schematics, `operating_systems`, version lookups | none: CABPT registers `imageFactory` (TalosConfig `status.imageFactory`); versions are pinned |
 | `module.data_lookup`: `bgp`, `local_path_volume` outputs (core, addons) | outputs `bgp` and `local_path_volume` |
 | `module.secrets`: machine secrets, talosconfig (1Password) | the cluster's own `<cluster>-talos` and `-talosconfig` Secrets, read by `modules/cluster-credentials` |
-| `module.bootstrap`: the first node (Redfish media, `talos_machine_configuration_apply`, bootstrap) | `bootstrap` (pivot mode, bootstrap.tf) for a new cluster; nothing for a running one |
+| `module.bootstrap`: the first node (Redfish media, `talos_machine_configuration_apply`, bootstrap) | `bootstrap` (pivot mode through a Fedora CoreOS live node, bootstrap.tf) for a new cluster; nothing for a running one |
 | `module.bootstrap`: kubeconfig (root providers, core, 1Password) | `modules/cluster-credentials` (`kubernetes`, `kubeconfig`) |
 | `module.user_data` | nothing: no module calls it |
 | Cilium `helm_release` (core module) | a `HelmChartProxy` in `capi_cluster.this` `manifests.management`, opt-in (`cilium`) |
@@ -272,47 +272,64 @@ These are not covered yet:
   rendered manifests, so the multi-document YAML used as input to
   `clusterctl alpha topology plan` is not produced.
 
-## Pivot mode: standing the cluster up through Kairos
+## Pivot mode: standing the cluster up through a Fedora CoreOS live node
 
 Set `bootstrap` and the module stands the cluster up itself instead of
 managing it on the existing management cluster `management` names. A spare
-node boots a Kairos live ISO from its BMC's virtual media, the node runs k3s
-from RAM as the first management cluster, and CAPI pivots into the new
-cluster. Then the node is powered off and becomes an ordinary node. With
-`bootstrap` set, `import.tf` turns itself off.
+node boots the stock Fedora CoreOS live ISO from its BMC's virtual media and
+runs k3s entirely from RAM as the first management cluster, and CAPI pivots
+into the new cluster. Then the node is powered off and becomes an ordinary
+node. Nothing is written to its disk, and nothing logs in to it: the provider
+reaches k3s over its API with credentials it generated. With `bootstrap` set,
+`import.tf` turns itself off.
 
 ```hcl
 cilium = { version = "1.20.2" } # a new cluster needs its CNI before any node is Ready
 
 bootstrap = {
-  machine = "talos-b8-ae-ed-76-79-61" # boots the ISO; not the first control plane
-  iso     = "http://files.lab.internal/kairos-bootstrap.iso"
-  address = "10.1.40.50" # reserve it for the machine's MAC in DHCP
-  ssh = {
-    private_key_file    = "~/.ssh/kairos-bootstrap" # or private_key = <content>
-    authorized_key_file = "~/.ssh/kairos-bootstrap.pub"
-  }
+  machine = "talos-b8-ae-ed-7e-3f-6e" # boots the ISO; not the first control plane
+  address = "10.1.40.22"              # UniFi's reservation for its MAC
+  # How the BMC gets the customized ISO: pushed to it (Redfish InsertMedia,
+  # TransferMethod Upload; the pi-bmc NanoKVM firmware takes it), or served
+  # from this machine for the BMC to fetch. One of the two, unless
+  # boot.method = "manual".
+  upload = true
+  # serve = { listen = "0.0.0.0:8087", url = "http://10.1.40.5:8087" }
+  # iso = { url = "<another FCOS live ISO>", sha256 = "...", output = "./bootstrap.iso" }
+  # ssh_authorized_key_file = "~/.ssh/id_ed25519.pub" # optional: log in as core to debug
   # boot = { method = "virtual_media", device = "cdrom", timeout = "15m", attempts = 3 }
 }
 ```
 
 The sequence:
 
-1. **The node.** Its cloud-config (the `bootstrap_cloud_config` output) starts
-   k3s with Traefik off. It writes Tinkerbell on host networking as a k3s
-   auto-deploy `HelmChart`, from the chart and values talos runs. Once the
-   network is up, the node takes `tinkerbell_ip` as a /32 on its
-   default-route interface, and Tinkerbell binds every address.
+1. **The ISO.** The provider downloads the stock live ISO (`iso`, pinned by
+   sha256 and cached), and writes into the areas the image reserves for them,
+   without rebuilding it:
+   - an Ignition config that fetches k3s (pinned by digest), writes the CA
+     files of credentials the provider generated, and starts k3s with the
+     `native` snapshotter (the live root is overlayfs). The
+     `bootstrap_ignition` output is merged into it: Tinkerbell on host
+     networking as a k3s auto-deploy `HelmChart`, from the chart and values
+     talos runs, a unit that puts `tinkerbell_ip` on the default-route
+     interface before k3s starts, and the hostname.
+   - the kernel arguments `coreos.liveiso.fromram`, which copies the root
+     image into RAM so the media is no longer read once booted, and
+     `enforcing=0`: k3s runs without its SELinux policy on this disposable
+     node.
 
-   The iPXE script, smee's TFTP host and the metadata URL in the install
-   Task's `talos.config` all name `tinkerbell_ip`, so a machine reaches the
-   same address before and after the pivot. Tootles finds a machine's user
-   data by its Hardware's lookupID (`instanceEndpoint`), whatever address the
-   request comes from.
-2. **Providers.** `clusterctl init` installs the releases talos runs: CAPI
-   v1.14.4, CAPT v0.10.1, CABPT v0.10.3, CACPPT v0.11.1, UniFi IPAM v0.5.2 and
-   CAAPH v0.6.4. The provider then waits for the node's Tinkerbell
-   (`management.bootstrap.kairos.workloads`).
+   It uploads the result to the BMC (`upload`), or serves it from `serve`
+   for the BMC to fetch, and the BMC boots it. Once k3s answers the media is
+   ejected: the root image is in RAM, and ejecting deletes an uploaded image,
+   which holds the CA keys, from the BMC. The iPXE script,
+   smee's TFTP host and the metadata URL in the install Task's `talos.config`
+   all name `tinkerbell_ip`, so a machine reaches the same address before
+   and after the pivot. Tootles finds a machine's user data by its Hardware's
+   lookupID (`instanceEndpoint`), whatever address the request comes from.
+2. **Providers.** Once k3s answers, `clusterctl init` installs the releases
+   talos runs: CAPI v1.14.4, CAPT v0.10.1, CABPT v0.10.3, CACPPT v0.11.1,
+   UniFi IPAM v0.5.2 and CAAPH v0.6.4. The provider then waits for the node's
+   Tinkerbell (`management.bootstrap.coreos.workloads`).
 3. **One machine.** The management manifests go on next:
    - the IPAM instance and pool, the install Task and Cilium;
    - the first control plane's Hardware (`control_plane_nodes[0]`, matching
@@ -339,26 +356,17 @@ The sequence:
 6. **Teardown.** The node's media is ejected and the node powered off.
 
 The create waits for `ControlPlaneInitialized` only. Every other Hardware,
-the Kairos machine's among them, builds from `capi_cluster.this.ref` once the
-create returns, so the cluster's own Tinkerbell provisions the remaining
+the bootstrap machine's among them, builds from `capi_cluster.this.ref` once
+the create returns, so the cluster's own Tinkerbell provisions the remaining
 control planes and the workers. A failed run keeps what exists
-(`on_failure = "resume"`), and the next apply continues from
-`status.phase`.
+(`on_failure = "resume"`), and the next apply continues from `status.phase`,
+reaching the node with the credentials kept in `provider_secrets`.
 
-**Building the ISO.** The ISO must exist before the apply that boots it.
-1. Render the cloud-config without touching anything:
-
-   ```sh
-   terraform apply -refresh-only            # records the output
-   terraform output -raw bootstrap_cloud_config > kairos-cloud-config.yaml
-   ```
-
-2. Build the ISO with AuroraBoot from a `standard` (k3s) Kairos image, with
-   `kairos.ram` on the live command line. The provider's
-   `examples/resources/capi_cluster/kairos-cloud-config.yaml` has the
-   command, and the GRUB fix for images whose default entry is the
-   installer's.
-3. Serve the ISO over HTTP for the BMC, and set `bootstrap.iso` to its URL.
+**Why Fedora CoreOS.** Its live ISO runs entirely from RAM and reserves areas
+for an Ignition config and kernel arguments, the format `coreos-installer iso
+customize` writes, so the stock image is customized in place. Kairos v4.4 has
+no such mode: its live CD runs neither user stages nor its k3s provider, and
+its in-RAM mode needs partitions on a local disk. Talos needs a disk too.
 
 **Applying.** The `kubernetes` provider is configured from the cluster's
 kubeconfig, which exists only once the pivot has finished. Apply the cluster

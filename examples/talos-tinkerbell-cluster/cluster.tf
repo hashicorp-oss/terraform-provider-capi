@@ -1,7 +1,7 @@
 # The Cluster: the root every other resource builds from. talos holds its own
 # Cluster object, so its management cluster is itself, reached through the
 # kubeconfig context var.management names. With var.bootstrap the cluster is
-# stood up through a disposable Kairos node instead and pivots into itself
+# stood up through a disposable Fedora CoreOS node instead and pivots into itself
 # (bootstrap.tf).
 resource "capi_cluster" "this" {
   name               = var.cluster_name
@@ -15,7 +15,7 @@ resource "capi_cluster" "this" {
     }
     self_managed = local.pivot ? true : null
     providers    = local.pivot ? local.capi_providers : null
-    bootstrap    = local.kairos_bootstrap
+    bootstrap    = local.coreos_bootstrap
   }
 
   network = {
@@ -59,7 +59,7 @@ resource "capi_cluster" "this" {
     secrets    = local.pivot ? [for o in local.pivot_secrets : yamlencode(o)] : null
   }
 
-  # Pivot mode: the Kairos machine's BMC boots the ISO.
+  # Pivot mode: the bootstrap machine's BMC boots the live ISO.
   inventory = local.bootstrap_inventory
 
   # Bare-metal provisioning: imaging and the first boot take a while. A pivot
@@ -75,11 +75,11 @@ resource "capi_cluster" "this" {
   lifecycle {
     precondition {
       condition     = !local.pivot || local.bootstrap_node_spec != null
-      error_message = "bootstrap.machine must name a node of control_plane_nodes or worker_nodes: its BMC boots the Kairos ISO."
+      error_message = "bootstrap.machine must name a node of control_plane_nodes or worker_nodes: its BMC boots the live ISO."
     }
     precondition {
       condition     = !local.pivot || try(var.bootstrap.machine != local.seed_node, true)
-      error_message = "bootstrap.machine cannot be the first control plane: the Kairos node provisions that machine."
+      error_message = "bootstrap.machine cannot be the first control plane: the bootstrap node provisions that machine."
     }
     precondition {
       condition     = !local.pivot || try(var.bootstrap.boot.method == "manual", false) || try(local.bootstrap_node_spec.bmc.auth != null, false)
@@ -91,11 +91,11 @@ resource "capi_cluster" "this" {
     }
     precondition {
       condition     = !local.pivot || try(var.bootstrap.address != var.tinkerbell_ip, true)
-      error_message = "bootstrap.address and tinkerbell_ip must differ: the Kairos node holds tinkerbell_ip next to its own address."
+      error_message = "bootstrap.address and tinkerbell_ip must differ: the bootstrap node holds tinkerbell_ip next to its own address."
     }
     precondition {
-      condition     = !local.pivot || (local.bootstrap_private_key != null && local.bootstrap_authorized_key != null)
-      error_message = "bootstrap.ssh needs the private key (private_key, or a readable private_key_file) and the public key (authorized_key, or a readable authorized_key_file)."
+      condition     = !local.pivot || try(var.bootstrap.boot.method == "manual", false) || try((var.bootstrap.serve != null) != var.bootstrap.upload, false)
+      error_message = "Set exactly one way to hand the BMC the customized ISO, unless bootstrap.boot.method = \"manual\": bootstrap.upload = true pushes it (Redfish InsertMedia, TransferMethod Upload), or bootstrap.serve serves it (listen on this machine, url as the BMC reaches it)."
     }
     precondition {
       condition = alltrue([

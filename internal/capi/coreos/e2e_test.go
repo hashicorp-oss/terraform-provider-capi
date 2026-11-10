@@ -22,8 +22,10 @@ import (
 // TestE2E builds a customized ISO from a real stock Fedora CoreOS live ISO
 // for a VM the caller boots, then waits for that VM's Kubernetes API to
 // answer /readyz to the generated admin credentials and for its node to be
-// Ready. It boots nothing itself (boot method manual). Skipped unless
-// COREOS_E2E_ISO is set.
+// Ready. Without COREOS_E2E_BMC it boots nothing itself (boot method
+// manual); with it, the bootstrapper uploads the ISO to that Redfish BMC
+// (InsertMedia, TransferMethod=Upload), arms a one-shot CD boot and powers
+// the machine, as a pivot does. Skipped unless COREOS_E2E_ISO is set.
 //
 //	COREOS_E2E_ISO       the stock live ISO (a local path, or an https URL with COREOS_E2E_SHA256)
 //	COREOS_E2E_OUT       where the customized ISO is written (required)
@@ -31,8 +33,21 @@ import (
 //	                     run reaches a VM booted from an earlier run's ISO
 //	COREOS_E2E_ADDRESS   address the API is reached at (default 127.0.0.1)
 //	COREOS_E2E_PORT      port the API is reached at (default 16443, forwarded to the VM's 6443)
-//	COREOS_E2E_WAIT      how long to wait for /readyz (default 5m, at most 5m); 0 only builds
+//	COREOS_E2E_WAIT      how long to wait for /readyz (default 5m, at most 5m, or 20m with a
+//	                     BMC); 0 only builds
 //	COREOS_E2E_IGNITION  optional file with an extra Ignition config to merge
+//	COREOS_E2E_HOSTNAME  the node's hostname (default coreos-e2e)
+//	COREOS_E2E_BMC       host:port of a Redfish BMC that takes uploads; with
+//	                     COREOS_E2E_BMC_USER and COREOS_E2E_BMC_PASSWORD
+//	COREOS_E2E_DELETE    tear the node down afterwards (eject, power off)
+//
+// Against a real machine (it is powered off or cycled, but nothing is
+// written to its disk), e.g. a NUC behind a pi-bmc NanoKVM:
+//
+//	COREOS_E2E_ISO=$PWD/fcos-live.iso COREOS_E2E_OUT=/tmp/hw/bootstrap.iso \
+//	  COREOS_E2E_ADDRESS=10.1.40.22 COREOS_E2E_PORT=6443 COREOS_E2E_WAIT=15m \
+//	  COREOS_E2E_BMC=10.0.147.7:443 COREOS_E2E_BMC_USER=... COREOS_E2E_BMC_PASSWORD=... \
+//	  go test ./internal/capi/coreos -run TestE2E -v -timeout 55m
 //
 // The admin kubeconfig is left next to the ISO as coreos-e2e-kubeconfig.
 // Build, boot, wait (the build and the wait can also be one run, booting
@@ -72,7 +87,15 @@ func TestE2E(t *testing.T) {
 	if err != nil {
 		t.Fatalf("COREOS_E2E_WAIT: %v", err)
 	}
-	wait = min(wait, 5*time.Minute)
+	// With a real BMC (COREOS_E2E_BMC) the bootstrapper uploads the ISO,
+	// boots it and powers the machine itself; a first boot over a slow
+	// virtual CD takes minutes, so the cap is higher than for a VM.
+	bmcAddress := os.Getenv("COREOS_E2E_BMC")
+	if bmcAddress != "" {
+		wait = min(wait, 20*time.Minute)
+	} else {
+		wait = min(wait, 5*time.Minute)
+	}
 	var extra string
 	if p := os.Getenv("COREOS_E2E_IGNITION"); p != "" {
 		raw, err := os.ReadFile(p)
@@ -88,7 +111,7 @@ func TestE2E(t *testing.T) {
 
 	cfg := Config{
 		Machine: Machine{
-			Hostname: "coreos-e2e",
+			Hostname: envOr("COREOS_E2E_HOSTNAME", "coreos-e2e"),
 			Address:  envOr("COREOS_E2E_ADDRESS", "127.0.0.1"),
 		},
 		Boot:     bmc.BootConfig{Method: bmc.BootMethodManual, Timeout: wait, Attempts: 1},
@@ -96,6 +119,22 @@ func TestE2E(t *testing.T) {
 		Ignition: extra,
 		Secrets:  secrets,
 		APIPort:  port,
+	}
+	if bmcAddress != "" {
+		user, pass := os.Getenv("COREOS_E2E_BMC_USER"), os.Getenv("COREOS_E2E_BMC_PASSWORD")
+		if user == "" || pass == "" {
+			t.Fatal("COREOS_E2E_BMC needs COREOS_E2E_BMC_USER and COREOS_E2E_BMC_PASSWORD")
+		}
+		cfg.Machine.BMC = bmc.Credentials{Address: bmcAddress, Username: user, Password: pass}
+		cfg.Boot = bmc.BootConfig{
+			Method:   bmc.BootMethodVirtualMedia,
+			Device:   bmc.BootDeviceCDROM,
+			Timeout:  wait,
+			Attempts: 1,
+		}
+		// Pushed to the BMC; nothing is written beside the ISO for a hand boot.
+		cfg.Upload = true
+		cfg.ISO.Output = ""
 	}
 	if cfg.Boot.Timeout == 0 {
 		cfg.Boot.Timeout = time.Minute // unused: the build-only run returns first
@@ -125,7 +164,13 @@ func TestE2E(t *testing.T) {
 		t.Logf("boot %s, then run again without COREOS_E2E_WAIT=0", out)
 		return
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), wait+3*time.Minute)
+	// The upload has its own budget (see bmc's upload timeout), on top of the
+	// boot wait.
+	budget := wait + 3*time.Minute
+	if bmcAddress != "" {
+		budget += 30 * time.Minute
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), budget)
 	defer cancel()
 	cluster, err := b.Create(ctx, capi.BootstrapOptions{Name: name, ProviderSecrets: p.Secrets()})
 	if err != nil {
@@ -136,6 +181,16 @@ func TestE2E(t *testing.T) {
 		b.server(),
 		cluster.KubeconfigPath,
 	)
+	// COREOS_E2E_DELETE tears the node down the way the provider does:
+	// eject the media, power the machine off.
+	if os.Getenv("COREOS_E2E_DELETE") != "" {
+		dctx, dcancel := context.WithTimeout(context.Background(), 5*time.Minute)
+		defer dcancel()
+		if err := b.Delete(dctx, cluster); err != nil {
+			t.Fatal(err)
+		}
+		t.Log("bootstrap node torn down: media ejected, machine powered off")
+	}
 }
 
 func envOr(key, def string) string {

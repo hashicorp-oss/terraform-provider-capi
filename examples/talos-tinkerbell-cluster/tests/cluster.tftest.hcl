@@ -694,38 +694,41 @@ run "rejects_shared_asns" {
   expect_failures = [var.bgp]
 }
 
-# Pivot mode: the cluster is stood up through a Kairos node booted from
-# virtual media, whose cloud-config runs Tinkerbell as a k3s HelmChart on host
-# networking and gives the node tinkerbell_ip. The node's Tinkerbell installs
-# only the first control plane.
-run "pivot_stands_up_through_a_kairos_node" {
+# Pivot mode: the cluster is stood up through a Fedora CoreOS node booted from
+# virtual media, the stock live ISO customized by the provider, whose Ignition
+# runs Tinkerbell as a k3s HelmChart on host networking and gives the node
+# tinkerbell_ip. The node's Tinkerbell installs only the first control plane.
+run "pivot_stands_up_through_a_coreos_node" {
   command = plan
 
   variables {
     cilium = { version = "1.20.2" }
     bootstrap = {
-      machine = "talos-b8-ae-ed-76-79-61"
-      iso     = "http://files.lab.internal/kairos-bootstrap.iso"
-      address = "10.1.40.50"
-      ssh = {
-        private_key    = "-----BEGIN OPENSSH PRIVATE KEY-----\nx\n-----END OPENSSH PRIVATE KEY-----\n"
-        authorized_key = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAItest kairos-bootstrap"
-      }
+      machine            = "talos-b8-ae-ed-76-79-61"
+      address            = "10.1.40.50"
+      serve              = { listen = "0.0.0.0:8087", url = "http://10.1.40.5:8087" }
+      ssh_authorized_key = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAItest bootstrap"
     }
   }
 
   assert {
-    condition     = capi_cluster.this.management.self_managed == true && capi_cluster.this.management.kubernetes == null && capi_cluster.this.management.bootstrap.type == "kairos"
-    error_message = "a pivot makes the cluster self-managed through a Kairos node, with no existing management cluster"
+    condition     = capi_cluster.this.management.self_managed == true && capi_cluster.this.management.kubernetes == null && capi_cluster.this.management.bootstrap.type == "coreos"
+    error_message = "a pivot makes the cluster self-managed through a CoreOS node, with no existing management cluster"
   }
 
   assert {
-    condition     = capi_cluster.this.management.bootstrap.boot.method == "virtual_media" && capi_cluster.this.management.bootstrap.kairos.iso == "http://files.lab.internal/kairos-bootstrap.iso"
-    error_message = "the BMC boots the ISO from virtual media by default"
+    condition = (
+      capi_cluster.this.management.bootstrap.boot.method == "virtual_media" &&
+      endswith(capi_cluster.this.management.bootstrap.coreos.iso.url, "fedora-coreos-44.20261023.3.1-live-iso.x86_64.iso") &&
+      length(capi_cluster.this.management.bootstrap.coreos.iso.sha256) == 64 &&
+      capi_cluster.this.management.bootstrap.coreos.serve.url == "http://10.1.40.5:8087" &&
+      capi_cluster.this.management.bootstrap.coreos.address == "10.1.40.50"
+    )
+    error_message = "the BMC boots the stock live ISO, pinned by digest, from what the provider serves"
   }
 
   assert {
-    condition     = [for w in capi_cluster.this.management.bootstrap.kairos.workloads : "${w.namespace}/${w.selector}"] == ["tinkerbell/app.kubernetes.io/instance=tinkerbell"]
+    condition     = [for w in capi_cluster.this.management.bootstrap.coreos.workloads : "${w.namespace}/${w.selector}"] == ["tinkerbell/app.kubernetes.io/instance=tinkerbell"]
     error_message = "the node's Tinkerbell is the workload waited for and scaled to zero in the handover"
   }
 
@@ -736,7 +739,7 @@ run "pivot_stands_up_through_a_kairos_node" {
 
   assert {
     condition     = capi_cluster.this.inventory.manage == false && capi_cluster.this.inventory.machine[0].hostname == "talos-b8-ae-ed-76-79-61" && capi_cluster.this.inventory.machine[0].bmc.address == "10.0.197.82:443" && capi_cluster.this.inventory.machine[0].network.ip_address == "10.1.40.50"
-    error_message = "the inventory only supplies the Kairos machine's BMC and address; it renders no Hardware"
+    error_message = "the inventory only supplies the bootstrap machine's BMC and address; it renders no Hardware"
   }
 
   assert {
@@ -773,48 +776,46 @@ run "pivot_stands_up_through_a_kairos_node" {
   }
 
   assert {
-    condition     = strcontains(yamldecode(trimprefix(output.bootstrap_cloud_config, "#cloud-config\n")).stages.network[0].commands[0], "ip addr replace 10.1.1.111/32 dev")
-    error_message = "the node holds tinkerbell_ip itself, so its host-network Tinkerbell answers on it with no load balancer in between"
+    condition     = jsondecode(output.bootstrap_ignition).ignition.version == "3.4.0" && jsondecode(output.bootstrap_ignition).passwd.users[0].sshAuthorizedKeys[0] == "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAItest bootstrap"
+    error_message = "the debugging key reaches core; the provider itself never logs in"
   }
 
   assert {
-    condition     = [for f in yamldecode(trimprefix(output.bootstrap_cloud_config, "#cloud-config\n")).stages.boot[0].files : basename(f.path)] == ["tinkerbell.yaml"]
-    error_message = "Tinkerbell is the only stack the node starts"
+    condition = (
+      jsondecode(output.bootstrap_ignition).systemd.units[0].name == "tinkerbell-ip.service" &&
+      strcontains(jsondecode(output.bootstrap_ignition).systemd.units[0].contents, "ip addr replace 10.1.1.111/32 dev $$(ip -4 route show default | awk '{print $$5; exit}')") &&
+      strcontains(jsondecode(output.bootstrap_ignition).systemd.units[0].contents, "Before=k3s.service")
+    )
+    error_message = "the node holds tinkerbell_ip itself before k3s starts, with systemd's $ doubled"
+  }
+
+  assert {
+    condition     = [for f in jsondecode(output.bootstrap_ignition).storage.files : f.path if startswith(f.path, "/var/lib/rancher/k3s/server/manifests/")] == ["/var/lib/rancher/k3s/server/manifests/tinkerbell.yaml"]
+    error_message = "Tinkerbell is the only stack the node starts, as a k3s auto-deployed manifest"
   }
 
   assert {
     condition = alltrue([
-      for f in yamldecode(trimprefix(output.bootstrap_cloud_config, "#cloud-config\n")).stages.boot[0].files :
-      startswith(f.path, "/var/lib/rancher/k3s/server/manifests/")
+      for f in jsondecode(output.bootstrap_ignition).storage.files : (
+        yamldecode(yamldecode(base64decode(trimprefix(f.contents.source, "data:;base64,"))).spec.valuesContent).deployment.hostNetwork == true &&
+        yamldecode(yamldecode(base64decode(trimprefix(f.contents.source, "data:;base64,"))).spec.valuesContent).service.type == "ClusterIP" &&
+        yamldecode(yamldecode(base64decode(trimprefix(f.contents.source, "data:;base64,"))).spec.valuesContent).deployment.envs.globals.bindAddr == "0.0.0.0" &&
+        yamldecode(yamldecode(base64decode(trimprefix(f.contents.source, "data:;base64,"))).spec.valuesContent).deployment.envs.tootles.instanceEndpoint == true
+      ) if endswith(f.path, "/tinkerbell.yaml")
     ])
-    error_message = "the stack is k3s auto-deployed manifests"
-  }
-
-  assert {
-    condition = yamldecode(yamldecode([
-      for f in yamldecode(trimprefix(output.bootstrap_cloud_config, "#cloud-config\n")).stages.boot[0].files : f.content
-      if endswith(f.path, "/tinkerbell.yaml")
-      ][0]).spec.valuesContent).deployment.hostNetwork == true && yamldecode(yamldecode([
-      for f in yamldecode(trimprefix(output.bootstrap_cloud_config, "#cloud-config\n")).stages.boot[0].files : f.content
-      if endswith(f.path, "/tinkerbell.yaml")
-      ][0]).spec.valuesContent).service.type == "ClusterIP" && yamldecode(yamldecode([
-      for f in yamldecode(trimprefix(output.bootstrap_cloud_config, "#cloud-config\n")).stages.boot[0].files : f.content
-      if endswith(f.path, "/tinkerbell.yaml")
-    ][0]).spec.valuesContent).deployment.envs.globals.bindAddr == "0.0.0.0"
-    error_message = "the node's Tinkerbell runs on host networking, bound to every address, behind a ClusterIP Service"
+    error_message = "the node's Tinkerbell runs on host networking, bound to every address, behind a ClusterIP Service, serving the per-Hardware NoCloud path"
   }
 }
 
-run "pivot_rejects_the_seed_as_the_kairos_machine" {
+run "pivot_rejects_the_seed_as_the_bootstrap_machine" {
   command = plan
 
   variables {
     cilium = { version = "1.20.2" }
     bootstrap = {
       machine = "talos-10-1-40-32"
-      iso     = "http://files.lab.internal/kairos-bootstrap.iso"
       address = "10.1.40.50"
-      ssh     = { private_key = "k", authorized_key = "ssh-ed25519 AAAA" }
+      serve   = { listen = "0.0.0.0:8087", url = "http://10.1.40.5:8087" }
     }
   }
 
@@ -827,9 +828,56 @@ run "pivot_needs_a_cni" {
   variables {
     bootstrap = {
       machine = "talos-b8-ae-ed-76-79-61"
-      iso     = "http://files.lab.internal/kairos-bootstrap.iso"
       address = "10.1.40.50"
-      ssh     = { private_key = "k", authorized_key = "ssh-ed25519 AAAA" }
+      serve   = { listen = "0.0.0.0:8087", url = "http://10.1.40.5:8087" }
+    }
+  }
+
+  expect_failures = [capi_cluster.this]
+}
+
+run "pivot_needs_somewhere_to_serve_the_iso" {
+  command = plan
+
+  variables {
+    cilium = { version = "1.20.2" }
+    bootstrap = {
+      machine = "talos-b8-ae-ed-76-79-61"
+      address = "10.1.40.50"
+    }
+  }
+
+  expect_failures = [capi_cluster.this]
+}
+
+run "pivot_uploads_the_iso_to_the_bmc" {
+  command = plan
+
+  variables {
+    cilium = { version = "1.20.2" }
+    bootstrap = {
+      machine = "talos-b8-ae-ed-76-79-61"
+      address = "10.1.40.50"
+      upload  = true
+    }
+  }
+
+  assert {
+    condition     = capi_cluster.this.management.bootstrap.coreos.upload == true && capi_cluster.this.management.bootstrap.coreos.serve == null
+    error_message = "with upload the provider pushes the ISO to the BMC and serves nothing"
+  }
+}
+
+run "pivot_takes_upload_or_serve_not_both" {
+  command = plan
+
+  variables {
+    cilium = { version = "1.20.2" }
+    bootstrap = {
+      machine = "talos-b8-ae-ed-76-79-61"
+      address = "10.1.40.50"
+      upload  = true
+      serve   = { listen = "0.0.0.0:8087", url = "http://10.1.40.5:8087" }
     }
   }
 

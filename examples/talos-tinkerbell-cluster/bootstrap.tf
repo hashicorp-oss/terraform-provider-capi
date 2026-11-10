@@ -1,16 +1,20 @@
-# Pivot mode: stand the cluster up through a disposable Kairos node instead of
-# managing it on an existing management cluster (var.bootstrap, null by
-# default). capi_cluster.this becomes self-managed and runs the pivot:
+# Pivot mode: stand the cluster up through a disposable Fedora CoreOS node
+# instead of managing it on an existing management cluster (var.bootstrap,
+# null by default). capi_cluster.this becomes self-managed and runs the pivot:
 #
-#   1. The BMC of var.bootstrap.machine boots the Kairos live ISO from virtual
-#      media. The ISO embeds bootstrap_cloud_config (output below): k3s, and as
-#      a k3s HelmChart manifest Tinkerbell on host networking. The node also
-#      holds tinkerbell_ip as a second address, so its Tinkerbell answers on
-#      the address the iPXE script and the install Task's metadata URL name,
-#      before and after the pivot. Tootles finds a machine's user data by its
-#      Hardware's lookupID, so the address a request comes from never matters.
-#   2. The provider waits for SSH and k3s, runs clusterctl init with the
-#      providers below, and waits for the node's Tinkerbell.
+#   1. The provider takes the stock Fedora CoreOS live ISO and writes into the
+#      areas it reserves for them, in pure Go, an Ignition config and kernel
+#      arguments: k3s and the CA files of credentials the provider generated,
+#      merged with bootstrap_ignition below (Tinkerbell as a k3s HelmChart on
+#      host networking, tinkerbell_ip on the node, the hostname), and
+#      coreos.liveiso.fromram. It uploads the result to the BMC of
+#      var.bootstrap.machine (Redfish InsertMedia, TransferMethod Upload), or
+#      serves it for the BMC to fetch, and the BMC boots it from virtual media.
+#      The node runs entirely from RAM and writes nothing to its disk; the
+#      media is ejected, which deletes an uploaded image, once k3s answers.
+#   2. The provider reaches k3s over its API with the credentials it generated
+#      (no SSH), runs clusterctl init with the providers below, and waits for
+#      the node's Tinkerbell.
 #   3. The management manifests go on: the IPAM instance and pool, the install
 #      Task, Cilium, the seed control plane's Hardware with its BMC Secret, and
 #      the cluster's own Tinkerbell. Then the cluster objects.
@@ -19,49 +23,61 @@
 #      other control planes wait for Hardware the node never sees.
 #   5. Once that control plane is initialized the Cluster is paused, in-flight
 #      workflows finish, and the node's Tinkerbell is scaled to zero
-#      (kairos.workloads): nothing on the node answers DHCP any more. CAAPH
-#      brings up Cilium and the cluster's own Tinkerbell, and the provider waits
-#      for them. tinkerbell_ip stays on the node until it is powered off, but
-#      no machine boots in between: the Cluster is paused, and the other
-#      Hardware only exists once the create has returned.
+#      (coreos.workloads): nothing on the node answers DHCP any more. CAAPH
+#      brings up Cilium and the cluster's own Tinkerbell, and the provider
+#      waits for them. tinkerbell_ip stays on the node until it is powered
+#      off, but no machine boots in between: the Cluster is paused, and the
+#      other Hardware only exists once the create has returned.
 #   6. clusterctl init on the cluster, clusterctl move, the management
 #      manifests again on the cluster, then the node's media is ejected and the
 #      node powered off.
 #
-# After the create, every other Hardware (the Kairos machine among them) and
-# the worker groups build from capi_cluster.this.ref on the cluster itself,
-# whose Tinkerbell provisions the remaining control planes and the workers.
+# After the create, every other Hardware (the bootstrap machine among them)
+# and the worker groups build from capi_cluster.this.ref on the cluster
+# itself, whose Tinkerbell provisions the remaining control planes and the
+# workers.
 
 variable "bootstrap" {
   description = <<-EOT
-    Stand the cluster up through a disposable Kairos node and pivot into it,
-    instead of managing it on the existing management cluster var.management
-    names. Null (the default) keeps that management cluster, and import.tf
-    adopts the live objects.
+    Stand the cluster up through a disposable Fedora CoreOS node and pivot
+    into it, instead of managing it on the existing management cluster
+    var.management names. Null (the default) keeps that management cluster,
+    and import.tf adopts the live objects.
 
     `machine` is the node (from control_plane_nodes or worker_nodes) whose BMC
-    boots the ISO; it must not be the first control plane, which the node
-    provisions. `iso` is the AuroraBoot image built from the
-    bootstrap_cloud_config output, served over http(s) for virtual media.
-    `address` is the static address the live node answers on: reserve it for
-    the machine's MAC in DHCP. `ssh` is the login: the public key goes into the
-    cloud-config, the private key is how the provider logs in. Give each as
-    content (`private_key`, `authorized_key`) or as a file path
-    (`private_key_file`, `authorized_key_file`; a .tfvars file cannot call
-    file()). `boot` is passed to management.bootstrap.boot (`method =
-    "manual"` boots the ISO by hand).
+    boots the live ISO; it must not be the first control plane, which the node
+    provisions. `address` is where the node's k3s answers: reserve it for the
+    machine's MAC in DHCP. `iso` is the stock Fedora CoreOS live ISO (default:
+    the stable release the example was tested with); the provider customizes
+    it and, with `output`, also writes the result there (for `boot.method =
+    "manual"`). `upload` pushes the customized ISO to the BMC with Redfish
+    InsertMedia (TransferMethod Upload), for a BMC that takes uploads, such as
+    the pi-bmc NanoKVM firmware. Otherwise `serve` is where the provider serves
+    it for the BMC to fetch: `listen` on the machine running Terraform, `url`
+    the base URL the BMC reaches it at. One of the two, unless the boot is
+    manual. `ssh_authorized_key` (or
+    `ssh_authorized_key_file`; a .tfvars file cannot call file()) lets you log
+    in to the node as `core` while debugging: the provider never uses SSH.
+    `boot` is passed to management.bootstrap.boot.
   EOT
   type = object({
     machine = string
-    iso     = string
     address = string
-    ssh = object({
-      user                = optional(string, "kairos")
-      private_key         = optional(string)
-      private_key_file    = optional(string)
-      authorized_key      = optional(string)
-      authorized_key_file = optional(string)
+    iso = optional(object({
+      url    = string
+      sha256 = string
+      output = optional(string)
+      }), {
+      url    = "https://builds.coreos.fedoraproject.org/prod/streams/stable/builds/44.20261023.3.1/x86_64/fedora-coreos-44.20261023.3.1-live-iso.x86_64.iso"
+      sha256 = "c08323ea851e56bb65f5700e51a07f78a049165cea32b26642a7cea5dc2a6ac8"
     })
+    upload = optional(bool, false)
+    serve = optional(object({
+      listen = string
+      url    = string
+    }))
+    ssh_authorized_key      = optional(string)
+    ssh_authorized_key_file = optional(string)
     boot = optional(object({
       method   = optional(string, "virtual_media")
       device   = optional(string, "cdrom")
@@ -82,14 +98,10 @@ locals {
 
   bootstrap_node_spec = local.pivot ? try(local.nodes[var.bootstrap.machine], null) : null
 
-  # The SSH keys, given as content or read from a file; null when neither
-  # resolves (a precondition in cluster.tf says which).
-  bootstrap_private_key = !local.pivot ? null : try(
-    var.bootstrap.ssh.private_key != null ? var.bootstrap.ssh.private_key : file(pathexpand(var.bootstrap.ssh.private_key_file)),
-    null,
-  )
+  # A debugging login for `core`, given as content or read from a file;
+  # null when neither is set.
   bootstrap_authorized_key = !local.pivot ? null : try(
-    trimspace(var.bootstrap.ssh.authorized_key != null ? var.bootstrap.ssh.authorized_key : file(pathexpand(var.bootstrap.ssh.authorized_key_file))),
+    trimspace(var.bootstrap.ssh_authorized_key != null ? var.bootstrap.ssh_authorized_key : file(pathexpand(var.bootstrap.ssh_authorized_key_file))),
     null,
   )
 }
@@ -148,27 +160,29 @@ locals {
     addon = { helm = { version = "v0.6.4" } }
   }
 
-  kairos_bootstrap = local.pivot ? {
-    type = "kairos"
+  coreos_bootstrap = local.pivot ? {
+    type = "coreos"
     # Its BMC boots the ISO; the inventory entry below supplies it.
     machine = var.bootstrap.machine
     # A failed run keeps what exists and the next apply continues from
     # status.phase.
     on_failure = "resume"
     boot       = var.bootstrap.boot
-    kairos = {
-      iso     = var.bootstrap.iso
-      address = var.bootstrap.address
-      ssh     = { user = var.bootstrap.ssh.user, private_key = local.bootstrap_private_key }
-      # What the cloud-config starts: waited for before the cluster objects,
-      # scaled to zero in the handover.
+    coreos = {
+      iso      = var.bootstrap.iso
+      address  = var.bootstrap.address
+      serve    = var.bootstrap.serve
+      upload   = var.bootstrap.upload ? true : null
+      ignition = local.bootstrap_ignition
+      # What bootstrap_ignition starts: waited for before the cluster
+      # objects, scaled to zero in the handover.
       workloads = [
         { namespace = "tinkerbell", selector = "app.kubernetes.io/instance=tinkerbell" },
       ]
     }
   } : null
 
-  # The Kairos machine's BMC, for the provider to boot the ISO. manage = false:
+  # The bootstrap machine's BMC, for the provider to boot the ISO. manage = false:
   # its Hardware is a capi_object like every other node's, created once the
   # cluster manages itself.
   bootstrap_inventory = local.pivot ? {
@@ -241,7 +255,7 @@ locals {
     init = { enabled = false }
   }
 
-  # On the Kairos node: requests reach the host-network pod directly, on the
+  # On the bootstrap node: requests reach the host-network pod directly, on the
   # node's address or on tinkerbell_ip, which the node holds (the cloud-config
   # below). Tinkerbell binds every address. Its Service stays a ClusterIP:
   # a LoadBalancer would have k3s's service load balancer claim the same host
@@ -335,10 +349,12 @@ locals {
   ) : secret if local.pivot]
 }
 
-# The live node's cloud-config. k3s auto-deploys every manifest in its
-# manifests directory, HelmCharts included; the files are written at boot,
-# in RAM like the rest of the live system. Once the network is up the node
-# takes tinkerbell_ip as a /32 on its default-route interface.
+# What the bootstrap node runs besides k3s, as an Ignition config the provider
+# merges into its own (which installs k3s and the CA files of the credentials
+# it reaches it with). k3s auto-deploys every manifest in its manifests
+# directory, HelmCharts included; Ignition writes them before k3s first
+# starts, into RAM like the rest of the live system. Once the network is up
+# the node takes tinkerbell_ip as a /32 on its default-route interface.
 locals {
   bootstrap_k3s_manifests = local.pivot ? {
     "tinkerbell.yaml" = yamlencode({
@@ -355,39 +371,49 @@ locals {
     })
   } : {}
 
-  bootstrap_cloud_config = local.pivot ? join("", ["#cloud-config\n", yamlencode({
-    hostname = "${var.cluster_name}-bootstrap"
-    users = [{
-      name                = var.bootstrap.ssh.user
-      groups              = ["admin"] # passwordless sudo: the provider falls back to `sudo -n cat` for the kubeconfig
-      ssh_authorized_keys = [local.bootstrap_authorized_key]
-    }]
-    k3s = {
-      enabled = true
-      args = [
-        "--tls-san=${var.bootstrap.address}", # the provider rewrites the kubeconfig server to it
-        "--write-kubeconfig-mode=644",        # lets the SSH user read /etc/rancher/k3s/k3s.yaml
-        "--disable=traefik",
-      ]
+  # systemd expands $, so the shell's $(...) and awk's $5 are doubled.
+  bootstrap_tinkerbell_ip_unit = local.pivot ? join("\n", [
+    "[Unit]",
+    "Description=tinkerbell_ip on the default-route interface",
+    "Wants=network-online.target",
+    "After=network-online.target",
+    "Before=k3s.service",
+    "[Service]",
+    "Type=oneshot",
+    "RemainAfterExit=yes",
+    "ExecStart=/bin/sh -c \"ip addr replace ${var.tinkerbell_ip}/32 dev $$(ip -4 route show default | awk '{print $$5; exit}')\"",
+    "[Install]",
+    "WantedBy=multi-user.target",
+    "",
+  ]) : null
+
+  bootstrap_ignition = local.pivot ? jsonencode({
+    ignition = { version = "3.4.0" }
+    passwd = {
+      users = [for key in [local.bootstrap_authorized_key] : { name = "core", sshAuthorizedKeys = [key] } if key != null]
     }
-    stages = {
-      network = [{
-        name     = "tinkerbell_ip on the default-route interface"
-        commands = ["ip addr replace ${var.tinkerbell_ip}/32 dev \"$(ip -4 route show default | awk '{print $5; exit}')\""]
-      }]
-      boot = [{
-        name = "The bootstrap stack: Tinkerbell"
-        files = [for name, content in local.bootstrap_k3s_manifests : {
-          path        = "/var/lib/rancher/k3s/server/manifests/${name}"
-          permissions = 384 # 0600
-          content     = content
-        }]
-      }]
+    storage = {
+      files = concat(
+        [{
+          path      = "/etc/hostname"
+          mode      = 420 # 0644
+          overwrite = true
+          contents  = { source = "data:,${var.cluster_name}-bootstrap" }
+        }],
+        [for name, content in local.bootstrap_k3s_manifests : {
+          path     = "/var/lib/rancher/k3s/server/manifests/${name}"
+          mode     = 384 # 0600
+          contents = { source = "data:;base64,${base64encode(content)}" }
+        }],
+      )
     }
-  })]) : null
+    systemd = {
+      units = [{ name = "tinkerbell-ip.service", enabled = true, contents = local.bootstrap_tinkerbell_ip_unit }]
+    }
+  }) : null
 }
 
-output "bootstrap_cloud_config" {
-  description = "Pivot mode: the Kairos cloud-config to build the bootstrap ISO from (README, \"Pivot mode\"). Null without var.bootstrap."
-  value       = local.bootstrap_cloud_config
+output "bootstrap_ignition" {
+  description = "Pivot mode: what the bootstrap node runs besides k3s, as the Ignition config the provider merges into its own. Null without var.bootstrap."
+  value       = local.bootstrap_ignition
 }
