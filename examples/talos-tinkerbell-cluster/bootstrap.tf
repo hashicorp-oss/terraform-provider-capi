@@ -154,6 +154,9 @@ locals {
       unifi = {
         version      = "v0.5.2"
         fetch_config = { url = "https://github.com/ubiquiti-community/cluster-api-ipam-provider-unifi/releases/v0.5.2/ipam-components.yaml" }
+        # Its components ship no Namespace object, so clusterctl cannot
+        # default one; talos's CAPI Operator installs it here too.
+        namespace = "unifi-ipam-system"
       }
     }
     # CAAPH, which installs Cilium and the cluster's own Tinkerbell.
