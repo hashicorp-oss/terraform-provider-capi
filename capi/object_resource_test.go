@@ -42,10 +42,16 @@ const seedMAC = "aa:bb:cc:dd:ee:01"
 // merges the applied object into the live one (objects key by key, anything
 // else replaced) and never removes a field, so a field another manager
 // applied survives an apply that leaves it out, as it does on a real API
-// server.
-func mergingObjectClient(t *testing.T) (*capi.ObjectClient, *dynamicfake.FakeDynamicClient) {
+// server. It serves kinds, gvkHardware when none are given.
+func mergingObjectClient(
+	t *testing.T,
+	kinds ...k8sschema.GroupVersionKind,
+) (*capi.ObjectClient, *dynamicfake.FakeDynamicClient) {
 	t.Helper()
-	client, fake := fakeObjectClient(t, gvkHardware)
+	if len(kinds) == 0 {
+		kinds = []k8sschema.GroupVersionKind{gvkHardware}
+	}
+	client, fake := fakeObjectClient(t, kinds...)
 	fake.PrependReactor("patch", "*", func(action k8stesting.Action) (bool, runtime.Object, error) {
 		pa, ok := action.(k8stesting.PatchAction)
 		if !ok || pa.GetPatchType() != k8stypes.ApplyPatchType {
