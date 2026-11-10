@@ -1028,8 +1028,15 @@ func (r *clusterResource) Configure(
 	}
 
 	r.pd = pd
+	r.manager = newClusterManager()
+}
+
+// newClusterManager builds the manager a configured capi_cluster runs on; a
+// variable so tests can run the resource through the provider server on a
+// stubbed one.
+var newClusterManager = func() *capi.Manager {
 	logger := log.New(os.Stderr, "[capi-tf] ", log.LstdFlags)
-	r.manager = capi.NewManager(
+	return capi.NewManager(
 		capi.WithLogger(logger),
 		capi.WithAddonInstaller(addons.NewInstaller(logger)),
 	)

@@ -143,12 +143,12 @@ func wantUnknown(t *testing.T, planned tfsdk.State, names ...string) {
 	}
 }
 
-// recordedOperation is a last_operation as an apply records it.
-func recordedOperation(t *testing.T, action, outcome string) types.Object {
+// recordedOperation is a last_operation as a successful create records it.
+func recordedOperation(t *testing.T) types.Object {
 	t.Helper()
-	op := &applyOperation{rec: capi.NewOperation(), action: action, subject: "x"}
+	op := &applyOperation{rec: capi.NewOperation(), action: operationCreate, subject: "x"}
 	op.rec.Event(capi.EventNormal, "Applied", "applied")
-	v, d := op.value(context.Background(), outcome, nil)
+	v, d := op.value(context.Background(), outcomeSucceeded, nil)
 	if d.HasError() {
 		t.Fatal(d)
 	}
@@ -185,7 +185,7 @@ func objectStatePair(t *testing.T) (schema.Schema, objectResourceModel, objectRe
 		t.Fatal(d)
 	}
 	prior.Status = st
-	prior.LastOperation = recordedOperation(t, operationCreate, outcomeSucceeded)
+	prior.LastOperation = recordedOperation(t)
 	return s, prior, config
 }
 
@@ -438,7 +438,7 @@ func nodeGroupStatePair(
 		t.Fatal(d)
 	}
 	prior.Conditions = conds
-	prior.LastOperation = recordedOperation(t, operationCreate, outcomeSucceeded)
+	prior.LastOperation = recordedOperation(t)
 	return prior, config
 }
 
@@ -567,7 +567,7 @@ func clusterStatePair(t *testing.T) (schema.Schema, clusterResourceModel, cluste
 		BootstrapCluster: types.StringNull(),
 		Conditions:       conds,
 	})
-	prior.LastOperation = recordedOperation(t, operationCreate, outcomeSucceeded)
+	prior.LastOperation = recordedOperation(t)
 	return s, prior, config
 }
 
