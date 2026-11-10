@@ -173,6 +173,12 @@ func fullyKnown(ctx context.Context, v attr.Value) bool {
 // observation the plan knows to its planned value, so the update returns
 // exactly what was planned; those the plan has unknown keep what the update
 // read. Called after the update set its state.
+//
+// last_operation is always among them. It is planned unknown for every
+// update but one: Terraform plans an update for a dynamic value whose type
+// alone changed (a tuple read back where the configuration has a list),
+// which the framework compares as no change, so the plan carries the prior
+// last_operation as known; a new one would be an inconsistent result.
 func keepPlannedObservations(
 	ctx context.Context,
 	plan tfsdk.Plan,
@@ -180,7 +186,7 @@ func keepPlannedObservations(
 	names ...string,
 ) diag.Diagnostics {
 	var diags diag.Diagnostics
-	for _, name := range names {
+	for _, name := range append(names, "last_operation") {
 		var planned attr.Value
 		diags.Append(plan.GetAttribute(ctx, path.Root(name), &planned)...)
 		if diags.HasError() {

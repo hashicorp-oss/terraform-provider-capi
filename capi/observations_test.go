@@ -299,6 +299,41 @@ func TestObjectResource_UpdateReturnsThePlannedStatus(t *testing.T) {
 	}
 }
 
+// Terraform plans an update for a dynamic value whose type alone changed,
+// which the framework compares as no change: the plan then carries the prior
+// last_operation as known, and the update must return it as planned (a new
+// one is "Provider produced inconsistent result after apply").
+func TestObjectResource_UpdateKeepsAPlannedLastOperation(t *testing.T) {
+	ctx := context.Background()
+	client, _ := mergingObjectClient(t)
+	stubObjectClient(t, client)
+	s := objectSchema(t)
+	prior := createHardware(t, s, map[string]any{"agentID": seedMAC}, nil)
+
+	planned := prior
+	planned.Wait = mustObject(t, ctx, objectWaitAttrTypes(), objectWaitModel{
+		Conditions: types.ListNull(types.StringType),
+	})
+	resp := &resource.UpdateResponse{
+		State: tfsdk.State{Schema: s.Schema, Raw: rawOf(t, s, &planned)},
+	}
+	NewObjectResource().Update(ctx, resource.UpdateRequest{
+		Plan:  tfsdk.Plan{Schema: s.Schema, Raw: rawOf(t, s, &planned)},
+		State: tfsdk.State{Schema: s.Schema, Raw: rawOf(t, s, &prior)},
+	}, resp)
+	if resp.Diagnostics.HasError() {
+		t.Fatal(resp.Diagnostics)
+	}
+	var updated objectResourceModel
+	if d := resp.State.Get(ctx, &updated); d.HasError() {
+		t.Fatal(d)
+	}
+	if !updated.LastOperation.Equal(prior.LastOperation) {
+		t.Errorf("a known planned last_operation must come back as planned:\n%v\nwant\n%v",
+			updated.LastOperation, prior.LastOperation)
+	}
+}
+
 // A failed update leaves every attribute as it was and records the failure
 // in last_operation alone.
 func TestObjectResource_FailedUpdateKeepsThePriorState(t *testing.T) {

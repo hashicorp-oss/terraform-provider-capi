@@ -1537,9 +1537,13 @@ func (r *clusterResource) Update(
 		plan.Status = plannedStatus
 	}
 	resp.Diagnostics.Append(setRef(ctx, &plan)...)
-	lo, d := op.value(ctx, outcome, resp.Diagnostics)
-	resp.Diagnostics.Append(d...)
-	plan.LastOperation = lo
+	// A last_operation the plan carried as known goes back as planned
+	// (keepPlannedObservations).
+	if plan.LastOperation.IsUnknown() {
+		lo, d := op.value(ctx, outcome, resp.Diagnostics)
+		resp.Diagnostics.Append(d...)
+		plan.LastOperation = lo
+	}
 	resp.Diagnostics.Append(resp.State.Set(ctx, &plan)...)
 	resp.Diagnostics.Append(
 		setIdentity(ctx, resp.Identity, namespacedIdentity(plan.Namespace, plan.Name))...)

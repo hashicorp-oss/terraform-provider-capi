@@ -1042,6 +1042,19 @@ func (r *machineDeploymentResource) fill(
 	return diags
 }
 
+// sameVariables reports whether the live variable overrides equal the prior
+// value. Read rebuilds the overrides from the object, where every list
+// becomes a tuple: a dynamic value of another type is a change Terraform
+// plans as an update that shows nothing, after every apply of a group whose
+// overrides hold a list(string). Equal values keep the prior one.
+func sameVariables(prior types.Dynamic, live map[string]any) bool {
+	p, d := dynamicToMap(prior)
+	if d.HasError() || p == nil {
+		return false
+	}
+	return subsetEqual(p, live) && subsetEqual(live, p)
+}
+
 // drift copies the live values of the configured fields into the model.
 func (r *machineDeploymentResource) drift(
 	ctx context.Context,
@@ -1083,7 +1096,8 @@ func (r *machineDeploymentResource) drift(
 		var c nodeGroupClassModel
 		diags.Append(data.Class.As(ctx, &c, basetypes.ObjectAsOptions{})...)
 		c.Name = types.StringValue(live.Class)
-		if !c.Variables.IsNull() && live.Variables != nil {
+		if !c.Variables.IsNull() && live.Variables != nil &&
+			!sameVariables(c.Variables, live.Variables) {
 			v, d := dynamicFromMap(live.Variables)
 			diags.Append(d...)
 			c.Variables = v
