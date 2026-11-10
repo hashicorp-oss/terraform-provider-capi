@@ -11,26 +11,47 @@ import (
 	"time"
 )
 
-// attachISO attaches isoRef as the node's bootable media and arms a one-shot
+// ErrNoISOURL reports a boot that has only a local copy of the ISO on a BMC
+// that must fetch it over HTTP: only Intel AMT storage redirection streams a
+// local file.
+var ErrNoISOURL = errors.New(
+	"the BMC fetches virtual media over HTTP and no ISO URL was given (only Intel AMT storage redirection streams a local file)",
+)
+
+// Image is an ISO to boot. URL is what a BMC fetches as virtual media; Path
+// is a local copy Intel AMT storage redirection streams instead (it takes a
+// URL too). At least one is set.
+type Image struct {
+	URL  string
+	Path string
+}
+
+// attachISO attaches img as the node's bootable media and arms a one-shot
 // boot from it. On Intel AMT the ISO is streamed to the host over storage
-// redirection (IDE-R/USB-R), which arms the boot itself; the live session
-// handle is returned and must be closed once the host has read what it
-// needs. Everywhere else bmclib virtual media is inserted and, unless the BMC
-// armed the boot on insert, a one-shot EFI boot override selects device
-// (CD-ROM when empty). do wraps every BMC call so the caller's retry policy
-// applies. A BMC that supports neither path reports ErrUnsupported.
+// redirection (IDE-R/USB-R), from img.Path when set, which arms the boot
+// itself; the live session handle is returned and must be closed once the
+// host has read what it needs. Everywhere else bmclib virtual media is
+// inserted from img.URL and, unless the BMC armed the boot on insert, a
+// one-shot EFI boot override selects device (CD-ROM when empty). do wraps
+// every BMC call so the caller's retry policy applies. A BMC that supports
+// neither path reports ErrUnsupported; one that needs a URL when there is
+// only a path reports ErrNoISOURL.
 func attachISO(
 	ctx context.Context,
 	b Client,
-	isoRef string,
+	img Image,
 	device BootDevice,
 	do func(context.Context, func(context.Context) error) error,
 ) (RedirectHandle, error) {
-	if isoRef == "" {
+	if img.URL == "" && img.Path == "" {
 		return nil, fmt.Errorf("virtual media: no ISO URL: %w", ErrUnsupported)
 	}
 	if rd, ok := b.(ISORedirector); ok && rd.RedirectSupported(ctx) {
-		handle, err := rd.RedirectISO(ctx, isoRef)
+		ref := img.Path
+		if ref == "" {
+			ref = img.URL
+		}
+		handle, err := rd.RedirectISO(ctx, ref)
 		if err == nil {
 			return handle, nil
 		}
@@ -38,10 +59,13 @@ func attachISO(
 			return nil, err
 		}
 	}
+	if img.URL == "" {
+		return nil, fmt.Errorf("virtual media: %w", ErrNoISOURL)
+	}
 	var armed bool
 	if err := do(ctx, func(ctx context.Context) error {
 		var err error
-		armed, err = b.InsertMedia(ctx, isoRef)
+		armed, err = b.InsertMedia(ctx, img.URL)
 		return err
 	}); err != nil {
 		return nil, err
@@ -98,11 +122,18 @@ func (m *MediaBoot) do(ctx context.Context, fn func(context.Context) error) erro
 	return Retry(ctx, m.Retries, m.RetryBase, m.RetryMax, fn)
 }
 
-// Boot attaches isoRef and starts the node from it. A node that is on is
+// Boot attaches isoRef, an http(s) URL or (Intel AMT only) a local path,
+// and starts the node from it; see BootImage.
+func (m *MediaBoot) Boot(ctx context.Context, isoRef string) error {
+	return m.BootImage(ctx, Image{URL: isoRef, Path: isoRef})
+}
+
+// BootImage attaches img and starts the node from it. A node that is on is
 // powered off first so the firmware runs its one-shot boot selection, then
 // power-cycled; an off node is powered on. The BMC call sequence is the one
-// the supported BMCs are verified against.
-func (m *MediaBoot) Boot(ctx context.Context, isoRef string) error {
+// the supported BMCs are verified against. Which of img's references is used
+// is decided after the first BMC call, once the BMC's type is known.
+func (m *MediaBoot) BootImage(ctx context.Context, img Image) error {
 	state := m.powerState(ctx)
 	if state == PowerOn {
 		if err := m.do(ctx, m.BMC.PowerOff); err != nil {
@@ -116,7 +147,7 @@ func (m *MediaBoot) Boot(ctx context.Context, isoRef string) error {
 	}
 
 	m.Detach(ctx)
-	handle, err := attachISO(ctx, m.BMC, isoRef, m.Device, m.do)
+	handle, err := attachISO(ctx, m.BMC, img, m.Device, m.do)
 	if err != nil {
 		if errors.Is(err, ErrUnsupported) {
 			return fmt.Errorf("%w: %v", ErrNoBootMethod, err)
