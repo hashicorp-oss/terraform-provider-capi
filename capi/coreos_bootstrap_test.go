@@ -53,6 +53,7 @@ func coreosData(
 	t.Helper()
 	p := &coreosParts{
 		bs: &managementBootstrapModel{
+			Kind:      types.ObjectNull(kindBootstrapAttrTypes()),
 			Type:      types.StringValue("coreos"),
 			Machine:   types.StringValue("nuc"),
 			OnFailure: types.StringNull(),

@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/url"
 	"os"
 	"path/filepath"
 	"time"
@@ -163,6 +164,17 @@ type MediaBoot struct {
 	uploaded uploadedImage
 }
 
+// RedactedURL is ref with the password of its userinfo replaced by "xxxxx"
+// (url.URL.Redacted), as net/http reports its own errors, for a log line or
+// an event that names an image URL; an unparsable ref is returned as it is.
+func RedactedURL(ref string) string {
+	u, err := url.Parse(ref)
+	if err != nil {
+		return ref
+	}
+	return u.Redacted()
+}
+
 // NewMediaBoot returns a MediaBoot with the default timeouts and retry
 // policy.
 func NewMediaBoot(b Client, device BootDevice, logger logging.Logger) *MediaBoot {
@@ -240,7 +252,7 @@ func (m *MediaBoot) BootImage(ctx context.Context, img Image) error {
 		handle, err := attachISO(ctx, m.BMC, img, m.Device, m.do)
 		if err != nil {
 			if errors.Is(err, ErrUnsupported) {
-				return fmt.Errorf("%w: %v", ErrNoBootMethod, err)
+				return fmt.Errorf("%w: %w", ErrNoBootMethod, err)
 			}
 			return err
 		}

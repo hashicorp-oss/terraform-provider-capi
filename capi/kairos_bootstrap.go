@@ -43,6 +43,13 @@ func (r *clusterResource) managerFor(
 		}
 		bootstrapper = coreos.New(*cfg, coreos.WithLogger(logger))
 	default:
+		if image := kindNodeImage(ctx, data); image != "" {
+			return capi.NewManager(
+				capi.WithLogger(logger),
+				capi.WithBootstrapper(capi.NewKindBootstrapperWithNodeImage(image)),
+				capi.WithAddonInstaller(addons.NewInstaller(logger)),
+			), nil
+		}
 		return r.manager, nil
 	}
 	return capi.NewManager(

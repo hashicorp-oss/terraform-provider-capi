@@ -271,7 +271,7 @@ func (b *Bootstrapper) boot(ctx context.Context, name string, node SSH) error {
 				name,
 				b.timeouts.Boot,
 				b.cfg.Machine.Address,
-				b.cfg.ISO,
+				bmc.RedactedURL(b.cfg.ISO),
 			),
 		)
 		if err := b.waitSSH(ctx, node); err != nil {
@@ -288,7 +288,7 @@ func (b *Bootstrapper) boot(ctx context.Context, name string, node SSH) error {
 		b.logger.Info(ctx, fmt.Sprintf("%s: booting %s from %s (attempt %d/%d)",
 			name,
 			b.cfg.Machine.Hostname,
-			b.cfg.ISO,
+			bmc.RedactedURL(b.cfg.ISO),
 			attempt,
 			b.cfg.Boot.Attempts),
 		)
@@ -298,7 +298,7 @@ func (b *Bootstrapper) boot(ctx context.Context, name string, node SSH) error {
 				"MediaBootFailed",
 				"booting %s from %s failed: %v",
 				b.cfg.Machine.Hostname,
-				b.cfg.ISO,
+				bmc.RedactedURL(b.cfg.ISO),
 				err,
 			)
 			return err
@@ -308,7 +308,7 @@ func (b *Bootstrapper) boot(ctx context.Context, name string, node SSH) error {
 			"MediaBoot",
 			"booted %s from %s (attempt %d/%d)",
 			b.cfg.Machine.Hostname,
-			b.cfg.ISO,
+			bmc.RedactedURL(b.cfg.ISO),
 			attempt,
 			b.cfg.Boot.Attempts,
 		)
@@ -396,7 +396,7 @@ func (b *Bootstrapper) fetchKubeconfig(ctx context.Context, node SSH) (_ []byte,
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
 		}
-		return nil, fmt.Errorf("%w: %v", ErrKubeconfigTimeout, lastErr)
+		return nil, fmt.Errorf("%w: %w", ErrKubeconfigTimeout, lastErr)
 	}
 	return raw, nil
 }

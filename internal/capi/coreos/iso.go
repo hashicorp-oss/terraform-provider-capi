@@ -11,12 +11,12 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
 	"time"
 
+	"github.com/tinkerbell-community/terraform-provider-capi/internal/capi/bmc"
 	"github.com/tinkerbell-community/terraform-provider-capi/internal/capi/liveiso"
 )
 
@@ -163,16 +163,8 @@ func (f *ISOFetcher) download(ctx context.Context, ref, sum, dst string) error {
 	return nil
 }
 
-// redactedURL is ref with the password of its userinfo replaced by "xxxxx"
-// (url.URL.Redacted), as net/http reports its own errors; an unparsable ref
-// is returned as it is.
-func redactedURL(ref string) string {
-	u, err := url.Parse(ref)
-	if err != nil {
-		return ref
-	}
-	return u.Redacted()
-}
+// redactedURL is bmc.RedactedURL.
+func redactedURL(ref string) string { return bmc.RedactedURL(ref) }
 
 // CustomizeOptions is what a customized ISO carries.
 type CustomizeOptions struct {

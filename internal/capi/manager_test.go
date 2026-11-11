@@ -1239,3 +1239,52 @@ func TestManager_CreateCluster_ResumeUsesTheRecordedBootstrapName(t *testing.T) 
 		t.Errorf("bootstrap created as %v, want tinkerbell-bm-bootstrap", created)
 	}
 }
+
+// An entry without a version is pinned to the version installed on the
+// bootstrap cluster, so the workload init resolves the same release.
+func TestPinToInventory(t *testing.T) {
+	providers := ProviderSet{
+		ProviderTypeInfrastructure: {{Type: ProviderTypeInfrastructure, Name: "docker"}},
+		ProviderTypeControlPlane: {
+			{Type: ProviderTypeControlPlane, Name: "kubeadm", Version: "v1.9.0"},
+		},
+	}
+	pinned := pinToInventory(providers, []InstalledProvider{
+		{Type: ProviderTypeInfrastructure, Name: "Docker", Version: "v1.10.2"},
+		{Type: ProviderTypeControlPlane, Name: "kubeadm", Version: "v1.10.2"},
+	})
+	if got := pinned[ProviderTypeInfrastructure][0].Version; got != "v1.10.2" {
+		t.Errorf("docker pinned to %q, want the installed v1.10.2", got)
+	}
+	if got := pinned[ProviderTypeControlPlane][0].Version; got != "v1.9.0" {
+		t.Errorf("a configured version stays: %q", got)
+	}
+	if providers[ProviderTypeInfrastructure][0].Version != "" {
+		t.Error("the configured set is left as it is")
+	}
+
+	// The pivot's workload init gets the pinned set when the installer can
+	// read the bootstrap inventory.
+	mgr, pm := newPivotMocks()
+	pm.installer.InstalledFunc = func(context.Context, *Cluster) ([]InstalledProvider, error) {
+		return []InstalledProvider{
+			{Type: ProviderTypeInfrastructure, Name: "tinkerbell", Version: "v0.7.9"},
+		}, nil
+	}
+	if _, err := mgr.CreateCluster(context.Background(), pivotOptions()); err != nil {
+		t.Fatal(err)
+	}
+	var workloadInit *InitOptions
+	for _, c := range pm.installer.InitCalls {
+		if c.Cluster.Name == "bm" {
+			o := c.Opts
+			workloadInit = &o
+		}
+	}
+	if workloadInit == nil {
+		t.Fatal("no init on the workload cluster")
+	}
+	if got := workloadInit.Providers[ProviderTypeInfrastructure][0].Version; got != "v0.7.9" {
+		t.Errorf("workload init tinkerbell version = %q, want the bootstrap's v0.7.9", got)
+	}
+}

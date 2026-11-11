@@ -60,6 +60,7 @@ var attrTypesRegistry = map[string]func() map[string]attr.Type{
 	"capi_cluster.management.providers.*{}.patches[]":               patchAttrTypes,
 	"capi_cluster.management.providers.*{}.patches[].target":        patchSelectorAttrTypes,
 	"capi_cluster.management.bootstrap":                             managementBootstrapAttrTypes,
+	"capi_cluster.management.bootstrap.kind":                        kindBootstrapAttrTypes,
 	"capi_cluster.management.bootstrap.boot":                        bootAttrTypes,
 	"capi_cluster.management.bootstrap.kairos":                      kairosAttrTypes,
 	"capi_cluster.management.bootstrap.kairos.ssh":                  kairosSSHAttrTypes,

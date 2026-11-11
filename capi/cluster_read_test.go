@@ -35,6 +35,8 @@ type fakeBootstrapper struct {
 	exists   map[string]bool
 	exported []string
 	deleted  []string
+	// deleteErr, when set, is what Delete returns after recording the name.
+	deleteErr error
 }
 
 func (f *fakeBootstrapper) Create(
@@ -46,7 +48,7 @@ func (f *fakeBootstrapper) Create(
 
 func (f *fakeBootstrapper) Delete(_ context.Context, c *capi.Cluster) error {
 	f.deleted = append(f.deleted, c.Name)
-	return nil
+	return f.deleteErr
 }
 
 func (f *fakeBootstrapper) Exists(_ context.Context, name string) (bool, error) {
@@ -740,3 +742,67 @@ func stringValues(in []string) []attr.Value {
 	}
 	return out
 }
+
+// fakeMover (with provider_adoption_test.go's fakeInstaller) lets a
+// self-managed destroy run its reverse pivot through the provider server
+// without clusterctl.
+type fakeMover struct{}
+
+func (fakeMover) Move(context.Context, *capi.Cluster, *capi.Cluster, capi.MoveOptions) error {
+	return nil
+}
+
+// A self-managed destroy whose reverse pivot deleted the cluster but could
+// not delete its bootstrap cluster removes the resource with a warning: the
+// cluster is gone, only the kind cluster is left for the operator.
+func TestClusterResource_DeleteWarnsWhenTheBootstrapIsLeft(t *testing.T) {
+	fb := &fakeBootstrapper{
+		dir:       t.TempDir(),
+		deleteErr: errors.New("docker: daemon not responding"),
+	}
+	stubClusterManager(
+		t,
+		clusterStub{},
+		capi.WithBootstrapper(fb),
+		capi.WithMover(fakeMover{}),
+		capi.WithInstaller(&fakeInstaller{}),
+		capi.WithQuiescer(fakeQuiescer{}),
+		capi.WithAddonInstaller(fakeAddons{}),
+	)
+	state := selfManagedCluster(t, capi.PhaseReady, "")
+	withRootSecrets(t, &state)
+	server := newClusterServer(t)
+	resp := deleteCluster(t, server, &state, nil)
+	if errs := diagnosticsOf(resp.Diagnostics, tfprotov6.DiagnosticSeverityError); len(errs) != 0 {
+		t.Fatalf("errors = %v", errs)
+	}
+	warnings := diagnosticsOf(resp.Diagnostics, tfprotov6.DiagnosticSeverityWarning)
+	if len(warnings) != 1 || !strings.HasPrefix(warnings[0], "Bootstrap cluster left running") ||
+		!strings.Contains(warnings[0], "dev-bootstrap") {
+		t.Errorf("warnings = %v, want one naming the bootstrap cluster", warnings)
+	}
+	if _, ok := server.state(t, resp.NewState); ok {
+		t.Error("the deleted cluster must leave state")
+	}
+	if len(fb.deleted) != 1 || fb.deleted[0] != "dev-bootstrap" {
+		t.Errorf("bootstrap deletions = %v", fb.deleted)
+	}
+}
+
+// fakeQuiescer and fakeAddons stand in for the handover's Tinkerbell
+// quiescence and addon stack on the reverse pivot.
+type fakeQuiescer struct{}
+
+func (fakeQuiescer) WaitForQuiescence(
+	context.Context,
+	*capi.Cluster,
+	string,
+	capi.WaitOptions,
+) error {
+	return nil
+}
+
+type fakeAddons struct{}
+
+func (fakeAddons) Install(context.Context, *capi.Cluster, capi.AddonSet) error   { return nil }
+func (fakeAddons) Uninstall(context.Context, *capi.Cluster, capi.AddonSet) error { return nil }

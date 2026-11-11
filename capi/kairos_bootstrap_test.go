@@ -57,6 +57,7 @@ func kairosData(
 		Workloads: nullWorkloads(),
 	}
 	bs := managementBootstrapModel{
+		Kind: types.ObjectNull(kindBootstrapAttrTypes()),
 		Type: types.StringValue(
 			"kairos",
 		),
@@ -323,6 +324,7 @@ func TestValidateManagementBootstrap_ManualBootNeedsNoBMC(t *testing.T) {
 	}
 	bs := func(method string) types.Object {
 		return mustObject(t, ctx, managementBootstrapAttrTypes(), managementBootstrapModel{
+			Kind: types.ObjectNull(kindBootstrapAttrTypes()),
 			Type: types.StringValue(
 				"kairos",
 			),

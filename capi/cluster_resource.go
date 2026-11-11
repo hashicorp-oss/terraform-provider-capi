@@ -469,7 +469,17 @@ func (r *clusterResource) Update(
 	}
 	rec, d := loadTemplateRecord(ctx, req.Private)
 	resp.Diagnostics.Append(d...)
-	r.run(ctx, &plan, &state, seedSecrets, cp, rec, takeOver, &resp.Diagnostics)
+	tuning, d := tuningOnlyUpdate(ctx, req, &state, imported)
+	resp.Diagnostics.Append(d...)
+	if tuning {
+		capi.OperationFrom(ctx).Eventf(
+			capi.EventNormal,
+			"NothingApplied",
+			"only management.bootstrap or timeouts changed: recorded, nothing applied",
+		)
+	} else {
+		r.run(ctx, &plan, &state, seedSecrets, cp, rec, takeOver, &resp.Diagnostics)
+	}
 	resp.Diagnostics.Append(saveTemplateRecord(ctx, resp.Private, rec)...)
 	// Recorded whatever the outcome: a failed run's progress is what the
 	// next one resumes from.
@@ -932,6 +942,8 @@ func (r *clusterResource) Read(
 	}
 
 	resp.Diagnostics.Append(recordManagesItself(ctx, resp.Private, &data, kubeconfig)...)
+	resp.Diagnostics.Append(
+		refreshCheckpointKubeconfig(ctx, resp.Private, &data, cp, kubeconfig, selfManaged)...)
 
 	phase := capi.PhaseReady
 	if prevStatus != nil && !prevStatus.Phase.IsNull() && prevStatus.Phase.ValueString() != "" {
@@ -1146,7 +1158,19 @@ func (r *clusterResource) Delete(
 			resp.Diagnostics.Append(d...)
 		}
 	}
-	if err := mgr.DeleteCluster(ctx, deleteOpts); err != nil {
+	if err := mgr.DeleteCluster(ctx, deleteOpts); errors.Is(err, capi.ErrBootstrapLeft) {
+		// The cluster is gone; only the kind cluster the destroy went
+		// through could not be removed. The resource leaves state and the
+		// operator removes the kind cluster.
+		resp.Diagnostics.AddWarning(
+			"Bootstrap cluster left running",
+			fmt.Sprintf(
+				"Cluster %s is deleted, but the bootstrap cluster the destroy reverse-pivoted through could not be: %s. Delete it by hand (kind delete cluster).",
+				data.Name.ValueString(),
+				err,
+			),
+		)
+	} else if err != nil {
 		// A deletion that did not finish keeps the resource: the user fixes
 		// the cause and destroys again. A plain error, not a warning, or
 		// Terraform would forget machines that are still provisioned. Where

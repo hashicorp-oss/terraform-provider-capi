@@ -83,6 +83,7 @@ func TestClusterResource_FailedCreateReportsABootstrapLeftRunning(t *testing.T) 
 			),
 		}),
 		mustObject(t, ctx, managementBootstrapAttrTypes(), managementBootstrapModel{
+			Kind:      types.ObjectNull(kindBootstrapAttrTypes()),
 			Type:      types.StringValue(bootstrapTypeKind),
 			Machine:   types.StringNull(),
 			OnFailure: types.StringValue(onFailureFail),

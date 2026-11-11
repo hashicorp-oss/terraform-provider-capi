@@ -77,7 +77,7 @@ func (b *KindBootstrapper) Create(ctx context.Context, opts BootstrapOptions) (*
 		return nil, &BootstrapError{
 			ClusterName: name,
 			Operation:   "create",
-			Err:         fmt.Errorf("%w: %v", ErrBootstrapClusterCreate, err),
+			Err:         fmt.Errorf("%w: %w", ErrBootstrapClusterCreate, err),
 		}
 	}
 
@@ -87,7 +87,7 @@ func (b *KindBootstrapper) Create(ctx context.Context, opts BootstrapOptions) (*
 // imageFor is the node image the bootstrap cluster runs: the one the
 // bootstrapper was built with, else "" for kind's own pinned default, the
 // image the vendored kind release is tested with. The workload cluster's
-// Kubernetes version (BootstrapOptions.KubernetesVersion) plays no part: the
+// Kubernetes version plays no part: the
 // bootstrap cluster only runs the CAPI providers, and kind has no image for
 // every version a workload cluster may run.
 func (b *KindBootstrapper) imageFor(BootstrapOptions) string {
@@ -103,7 +103,7 @@ func (b *KindBootstrapper) Delete(ctx context.Context, cluster *Cluster) error {
 		return &BootstrapError{
 			ClusterName: cluster.Name,
 			Operation:   "delete",
-			Err:         fmt.Errorf("%w: %v", ErrBootstrapClusterDelete, err),
+			Err:         fmt.Errorf("%w: %w", ErrBootstrapClusterDelete, err),
 		}
 	}
 	if path, err := kindKubeconfigPath(cluster.Name); err == nil {

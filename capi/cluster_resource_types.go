@@ -61,6 +61,7 @@ func managementBootstrapAttrTypes() map[string]attr.Type {
 	return map[string]attr.Type{
 		"type":       types.StringType,
 		"machine":    types.StringType,
+		"kind":       types.ObjectType{AttrTypes: kindBootstrapAttrTypes()},
 		"on_failure": types.StringType,
 		"boot":       types.ObjectType{AttrTypes: bootAttrTypes()},
 		"kairos":     types.ObjectType{AttrTypes: kairosAttrTypes()},

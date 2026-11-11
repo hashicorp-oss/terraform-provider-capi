@@ -341,6 +341,16 @@ func (r *clusterResource) Schema(
 								MarkdownDescription: "Hostname of the `inventory.machine` entry to boot the live image on. Its `bmc` and `network.ip_address` are used; a live node writes nothing to disk and needs no `disk`. Required when `type` is `coreos` or `kairos`.",
 								Optional:            true,
 							},
+							"kind": schema.SingleNestedAttribute{
+								MarkdownDescription: "The kind bootstrap cluster (`type = \"kind\"`). Create-only like the rest of the block: used when the bootstrap cluster is created.",
+								Optional:            true,
+								Attributes: map[string]schema.Attribute{
+									"node_image": schema.StringAttribute{
+										MarkdownDescription: "The node image kind runs (`kindest/node:v1.31.0`, or the same image in an air-gapped registry). Default: kind's own image for its release.",
+										Optional:            true,
+									},
+								},
+							},
 							"on_failure": schema.StringAttribute{
 								MarkdownDescription: "What a failed create does. `resume` (default): the resource is saved with the phase reached in `status.phase` and the error in `status.error`, nothing is torn down, and the next apply continues from there; `destroy` tears everything down at any phase. `fail`: the apply fails and nothing is saved (no taint, no destroy): the bootstrap cluster is removed and, if the cluster objects were already applied, the Cluster is deleted from it first so Cluster API powers off what it provisioned; a bootstrap that cannot be removed is reported in a warning. The next apply creates from scratch. `resume` is for an operator at the keyboard with hardware that takes long to come up; `fail` is for CI. Once CAPI management has moved to the cluster, a failure is always kept for the resume whatever this says: replacing the cluster then would provision its machines a second time. A resume or destroy that needs a kind bootstrap cluster stops at plan time when run on another machine than the one it lives on.",
 								Optional:            true,

@@ -567,3 +567,20 @@ func TestUploadBody_IsWhatMultipartWouldWrite(t *testing.T) {
 		t.Errorf("request body part = %v", v)
 	}
 }
+
+// ProbeMedia says before an image is built whether the BMC takes an
+// upload, and names what it serves when it does not.
+func TestProbeMedia(t *testing.T) {
+	if err := newUploadBMC(t, newFakeRedfish(t)).ProbeMedia(context.Background()); err != nil {
+		t.Errorf("a BMC with a CD member takes an upload: %v", err)
+	}
+	noCD := newFakeRedfish(t)
+	noCD.noCD = true
+	err := newUploadBMC(t, noCD).ProbeMedia(context.Background())
+	if !errors.Is(err, ErrUnsupported) || !strings.Contains(err.Error(), "found ") {
+		t.Errorf("no CD member: err = %v, want unsupported naming the members found", err)
+	}
+	if uploads, _ := noCD.received(); len(uploads) != 0 {
+		t.Errorf("a probe posts nothing: %+v", uploads)
+	}
+}

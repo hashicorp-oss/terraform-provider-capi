@@ -104,6 +104,7 @@ func recordManagesItself(
 	if mgmt, _ := extractManagement(ctx, data); mgmt != nil && mgmt.SelfManaged.ValueBool() {
 		return nil
 	}
+	start := time.Now()
 	self, err := managesItselfAt(
 		ctx,
 		kubeconfig,
@@ -111,8 +112,9 @@ func recordManagesItself(
 		data.Name.ValueString(),
 	)
 	if err != nil {
-		tflog.Debug(ctx, "Could not tell whether the cluster manages itself", map[string]any{
-			"error": err.Error(),
+		tflog.Warn(ctx, "Could not tell whether the cluster manages itself", map[string]any{
+			"error":   err.Error(),
+			"elapsed": time.Since(start).Round(time.Millisecond).String(),
 		})
 		return nil
 	}

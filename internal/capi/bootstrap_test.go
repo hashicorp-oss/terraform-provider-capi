@@ -73,15 +73,15 @@ nodes:
 	}
 }
 
-// The node image never follows the workload cluster's version: kind has no
-// image for every version a workload cluster may run, and the bootstrap
-// cluster only runs the CAPI providers.
-func TestKindBootstrapper_ImageIgnoresTheWorkloadVersion(t *testing.T) {
-	if got := NewKindBootstrapper().imageFor(BootstrapOptions{KubernetesVersion: "v1.37.0"}); got != "" {
+// The node image is kind's own default unless the bootstrapper was built
+// with one: kind has no image for every version a workload cluster may
+// run, and the bootstrap cluster only runs the CAPI providers.
+func TestKindBootstrapper_ImageIsTheExplicitOneOrKindsDefault(t *testing.T) {
+	if got := NewKindBootstrapper().imageFor(BootstrapOptions{}); got != "" {
 		t.Errorf("image = %q, want kind's own default", got)
 	}
 	b := NewKindBootstrapperWithNodeImage("registry.local/kindest/node:v1.36.1")
-	if got := b.imageFor(BootstrapOptions{KubernetesVersion: "v1.37.0"}); got != b.nodeImage {
+	if got := b.imageFor(BootstrapOptions{}); got != b.nodeImage {
 		t.Errorf("image = %q, want the explicit %q", got, b.nodeImage)
 	}
 }
@@ -105,9 +105,9 @@ func TestKindBootstrapper_E2E(t *testing.T) {
 	} else if exists {
 		t.Fatalf("kind cluster %s exists already; delete it first", name)
 	}
-	cluster, err := b.Create(ctx, BootstrapOptions{Name: name, KubernetesVersion: "v9.9.9"})
+	cluster, err := b.Create(ctx, BootstrapOptions{Name: name})
 	if err != nil {
-		t.Fatalf("creating %s (the workload version must not pick the image): %v", name, err)
+		t.Fatalf("creating %s: %v", name, err)
 	}
 	t.Cleanup(func() { _ = b.Delete(ctx, cluster) })
 	if _, err := os.Stat(cluster.KubeconfigPath); err != nil {

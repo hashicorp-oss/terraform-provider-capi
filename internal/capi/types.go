@@ -39,13 +39,6 @@ type BootstrapOptions struct {
 	// Name is the name for the bootstrap cluster. Auto-generated if empty.
 	Name string
 
-	// KubernetesVersion is the Kubernetes version a bootstrapper may run. The
-	// kind bootstrapper ignores it: a bootstrap cluster only runs the CAPI
-	// providers, so it uses the node image the vendored kind release is
-	// tested with (or the image the bootstrapper was built with), never the
-	// workload cluster's version, which kind may not have published.
-	KubernetesVersion string
-
 	// ExtraPortMappings adds port mappings to the bootstrap cluster nodes.
 	ExtraPortMappings []PortMapping
 

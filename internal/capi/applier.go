@@ -183,7 +183,7 @@ func (a *DynamicApplier) Delete(
 		return &CAPIError{
 			Operation: op,
 			Cluster:   cluster.Name,
-			Err:       fmt.Errorf("%w: %v", ErrManifestDelete, err),
+			Err:       fmt.Errorf("%w: %w", ErrManifestDelete, err),
 		}
 	}
 
@@ -205,7 +205,7 @@ func (a *DynamicApplier) Delete(
 		return &CAPIError{
 			Operation: op,
 			Cluster:   cluster.Name,
-			Err:       fmt.Errorf("%w: %v", ErrManifestDelete, err),
+			Err:       fmt.Errorf("%w: %w", ErrManifestDelete, err),
 		}
 	}
 	return nil

@@ -19,6 +19,11 @@ var (
 	// resource recorded no longer exists.
 	ErrBootstrapClusterNotFound = errors.New("bootstrap cluster not found")
 
+	// ErrBootstrapLeft is returned by a destroy that deleted the cluster but
+	// could not delete the bootstrap cluster it reverse-pivoted through: the
+	// cluster is gone, the kind cluster is left for the operator.
+	ErrBootstrapLeft = errors.New("bootstrap cluster left running")
+
 	// ErrCAPIInit is returned when CAPI initialization fails.
 	ErrCAPIInit = errors.New("failed to initialize CAPI components")
 

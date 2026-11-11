@@ -474,7 +474,11 @@ func (b *Lib) RedirectISO(ctx context.Context, isoRef string) (RedirectHandle, e
 		}
 		b.logger.Debug(
 			ctx,
-			fmt.Sprintf("bmc %s: storage redirection streaming %s", b.creds.Address, isoRef),
+			fmt.Sprintf(
+				"bmc %s: storage redirection streaming %s",
+				b.creds.Address,
+				RedactedURL(isoRef),
+			),
 		)
 		return &redirectHandle{sess: sess, cli: cli}, nil
 	}

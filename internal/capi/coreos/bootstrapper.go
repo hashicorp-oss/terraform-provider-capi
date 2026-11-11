@@ -432,6 +432,16 @@ func (b *Bootstrapper) boot(
 	p *PKI,
 	kube Kube,
 ) (started bool, err error) {
+	if b.cfg.Upload && !b.cfg.manual() {
+		// Before the image is built: a BMC with no CD or DVD virtual media
+		// cannot take it, and the message names what it serves.
+		if prober, ok := b.client.(bmc.MediaProber); ok {
+			if err := prober.ProbeMedia(ctx); err != nil {
+				return false, fmt.Errorf("the BMC of %s cannot take an uploaded image: %w",
+					b.cfg.Machine.Hostname, err)
+			}
+		}
+	}
 	iso, work, err := b.buildISO(ctx, name, p)
 	if err != nil {
 		return false, err

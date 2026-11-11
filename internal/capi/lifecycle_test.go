@@ -847,3 +847,26 @@ func TestRenderObjectTree(t *testing.T) {
 		t.Errorf("no relative ages in a rendering kept in state:\n%s", got)
 	}
 }
+
+// A reverse pivot that deleted the cluster but not the bootstrap it went
+// through reports ErrBootstrapLeft: the cluster is gone, the operator
+// removes the kind cluster, and the resource leaves state.
+func TestManager_DeleteCluster_SelfManagedReportsABootstrapLeft(t *testing.T) {
+	mgr, pm := newPivotMocks()
+	pm.bootstrapper.DeleteFunc = func(context.Context, *Cluster) error {
+		return errors.New("docker: daemon not responding")
+	}
+	err := mgr.DeleteCluster(context.Background(), DeleteClusterOptions{
+		Name:                 "bm",
+		Namespace:            "tinkerbell",
+		ManagementKubeconfig: "/tmp/workload",
+		SelfManaged:          true,
+		Spec:                 pivotOptions(),
+		Checkpoint:           &DeleteCheckpoint{},
+	})
+	if !errors.Is(err, ErrBootstrapLeft) ||
+		!strings.Contains(err.Error(), "tinkerbell-bm-bootstrap") ||
+		!strings.Contains(err.Error(), "daemon not responding") {
+		t.Errorf("err = %v, want ErrBootstrapLeft naming the bootstrap and the cause", err)
+	}
+}

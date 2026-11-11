@@ -142,11 +142,35 @@ type providersModel struct {
 type managementBootstrapModel struct {
 	Type      types.String `tfsdk:"type"`
 	Machine   types.String `tfsdk:"machine"`
+	Kind      types.Object `tfsdk:"kind"` // kindBootstrapModel
 	OnFailure types.String `tfsdk:"on_failure"`
 	Boot      types.Object `tfsdk:"boot"`   // bootModel
 	Kairos    types.Object `tfsdk:"kairos"` // kairosModel
 	CoreOS    types.Object `tfsdk:"coreos"` // coreosModel
 	Addons    types.Object `tfsdk:"addons"` // bootstrapAddonsModel
+}
+
+// kindBootstrapModel is management.bootstrap.kind.
+type kindBootstrapModel struct {
+	NodeImage types.String `tfsdk:"node_image"`
+}
+
+func kindBootstrapAttrTypes() map[string]attr.Type {
+	return map[string]attr.Type{"node_image": types.StringType}
+}
+
+// kindNodeImage is management.bootstrap.kind.node_image, or "".
+func kindNodeImage(ctx context.Context, data *clusterResourceModel) string {
+	mgmt, _ := extractManagement(ctx, data)
+	bs, _ := extractManagementBootstrap(ctx, mgmt)
+	if bs == nil || bs.Kind.IsNull() || bs.Kind.IsUnknown() {
+		return ""
+	}
+	var k kindBootstrapModel
+	if d := bs.Kind.As(ctx, &k, basetypes.ObjectAsOptions{}); d.HasError() {
+		return ""
+	}
+	return k.NodeImage.ValueString()
 }
 
 // bootModel controls how the bootstrap node boots the live image.

@@ -51,6 +51,7 @@ func helmRel(name, ns, chart, timeout, values string) helmReleaseModel {
 func buildTestBootstrap(ctx context.Context, t *testing.T, typ string) types.Object {
 	t.Helper()
 	bs := managementBootstrapModel{
+		Kind:      types.ObjectNull(kindBootstrapAttrTypes()),
 		Type:      types.StringValue(typ),
 		Machine:   types.StringNull(),
 		OnFailure: types.StringNull(),

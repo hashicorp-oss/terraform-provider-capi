@@ -27,6 +27,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"net"
 	"os"
 	"path/filepath"
 	"strings"
@@ -538,7 +539,13 @@ func (m *Manager) CreateCluster(
 		// 7e: CAPI providers on the workload cluster, then the move. EKS
 		// Anywhere applies retry policy here to absorb transient faults.
 		// clusterctl resumes the Cluster on the target.
-		initOpts := InitOptions{Providers: opts.Providers, Variables: initVariables(opts)}
+		// The same releases the bootstrap resolved: an entry without a
+		// version is pinned to what the bootstrap installed, so the two
+		// inits cannot resolve different "latest" releases.
+		initOpts := InitOptions{
+			Providers: m.pinnedToInstalled(ctx, mgmtCluster, opts.Providers),
+			Variables: initVariables(opts),
+		}
 		if err := m.installer.Init(ctx, workloadCluster, initOpts); err != nil {
 			return fail(fmt.Errorf("installing CAPI on workload cluster for pivot: %w", err))
 		}
@@ -1106,8 +1113,11 @@ func (m *Manager) deleteSelfManaged(
 		)
 	}
 
-	// Logged by deleteBootstrap; the cluster itself is gone.
-	_ = m.deleteBootstrap(ctx, bootstrap)
+	// The cluster itself is gone: a bootstrap that stays is reported, not a
+	// failed destroy.
+	if err := m.deleteBootstrap(ctx, bootstrap); err != nil {
+		return fmt.Errorf("%w: %s: %w", ErrBootstrapLeft, bootstrap.Name, err)
+	}
 	return nil
 }
 
@@ -1168,8 +1178,9 @@ func (m *Manager) resumeDeleteFromBootstrap(
 			bootstrap.Name,
 		)
 	}
-	// Logged by deleteBootstrap; the cluster itself is gone.
-	_ = m.deleteBootstrap(ctx, bootstrap)
+	if err := m.deleteBootstrap(ctx, bootstrap); err != nil {
+		return fmt.Errorf("%w: %s: %w", ErrBootstrapLeft, bootstrap.Name, err)
+	}
 	return nil
 }
 
@@ -1613,6 +1624,57 @@ func (m *Manager) installAddons(ctx context.Context, cluster *Cluster, set Addon
 	return m.addons.Install(ctx, cluster, set)
 }
 
+// inventoryReader is an installer that can read a cluster's provider
+// inventory (ClusterctlInstaller).
+type inventoryReader interface {
+	Installed(ctx context.Context, cluster *Cluster) ([]InstalledProvider, error)
+}
+
+// pinnedToInstalled returns providers with every unversioned entry pinned
+// to the version installed on cluster, when the installer can read its
+// inventory; a failure to read it leaves the set as it is, with a warning.
+func (m *Manager) pinnedToInstalled(
+	ctx context.Context,
+	cluster *Cluster,
+	providers ProviderSet,
+) ProviderSet {
+	reader, ok := m.installer.(inventoryReader)
+	if !ok {
+		return providers
+	}
+	installed, err := reader.Installed(ctx, cluster)
+	if err != nil {
+		m.logger.Warn(
+			ctx,
+			"could not read the bootstrap cluster's provider inventory; the workload init resolves versions on its own",
+			logging.F("bootstrap", cluster.Name),
+			logging.F("error", err),
+		)
+		return providers
+	}
+	return pinToInventory(providers, installed)
+}
+
+// pinToInventory returns a copy of providers in which every entry
+// without a version takes the version of the same provider in installed.
+func pinToInventory(providers ProviderSet, installed []InstalledProvider) ProviderSet {
+	out := ProviderSet{}
+	for typ, entries := range providers {
+		for _, p := range entries {
+			if p.Version == "" {
+				for _, i := range installed {
+					if i.Type == p.Type && strings.EqualFold(i.Name, p.Name) {
+						p.Version = i.Version
+						break
+					}
+				}
+			}
+			out[typ] = append(out[typ], p)
+		}
+	}
+	return out
+}
+
 // initVariables returns the clusterctl variables for init: the caller's plus
 // CLUSTER_TOPOLOGY=true when a ClusterClass is generated, since the gate is
 // off by default in cluster-api.
@@ -1776,6 +1838,15 @@ func isRetryableMoveError(err error) bool {
 		return false
 	}
 
+	// The typed signals first: a deadline or a network timeout, the API
+	// server asking for a retry.
+	var netErr net.Error
+	if errors.Is(err, context.DeadlineExceeded) ||
+		(errors.As(err, &netErr) && netErr.Timeout()) ||
+		apierrors.IsServerTimeout(err) || apierrors.IsTooManyRequests(err) ||
+		apierrors.IsServiceUnavailable(err) {
+		return true
+	}
 	msg := strings.ToLower(err.Error())
 	patterns := []string{
 		"connection reset",

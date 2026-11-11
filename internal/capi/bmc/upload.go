@@ -43,6 +43,25 @@ type MediaUploader interface {
 	MediaInserted(ctx context.Context, path string) (bool, error)
 }
 
+// MediaProber is a BMC that can say, before anything is built, whether it
+// takes an uploaded image (a CD or DVD virtual media member).
+type MediaProber interface {
+	// ProbeMedia returns nil when the BMC takes an uploaded image, else an
+	// error naming what it serves (ErrUnsupported when nothing fits).
+	ProbeMedia(ctx context.Context) error
+}
+
+// ProbeMedia implements MediaProber: the BMC takes an uploaded image when
+// a manager has a CD or DVD virtual media member.
+func (b *Lib) ProbeMedia(ctx context.Context) error {
+	s, err := b.redfishSession()
+	if err != nil {
+		return err
+	}
+	_, err = s.cdMedia(ctx)
+	return err
+}
+
 const (
 	// redfishRequestTimeout bounds one Redfish discovery request.
 	redfishRequestTimeout = 30 * time.Second
@@ -330,7 +349,18 @@ func (s *redfishSession) cdMedia(ctx context.Context) (*redfishVirtualMedia, err
 			}
 		}
 	}
-	return nil, fmt.Errorf("no CD or DVD virtual media under any manager: %w", ErrUnsupported)
+	found := make([]string, 0, len(candidates))
+	for i := range candidates {
+		found = append(found, candidates[i].ID+" "+strings.Join(candidates[i].MediaTypes, "/"))
+	}
+	if len(found) == 0 {
+		return nil, fmt.Errorf("no virtual media under any manager: %w", ErrUnsupported)
+	}
+	return nil, fmt.Errorf(
+		"no CD or DVD virtual media under any manager (found %s): %w",
+		strings.Join(found, ", "),
+		ErrUnsupported,
+	)
 }
 
 // insertMediaRequest is the InsertMediaRequestBody part of an upload.

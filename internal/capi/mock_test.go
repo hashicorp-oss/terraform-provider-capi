@@ -59,6 +59,18 @@ type MockInstaller struct {
 		Cluster *Cluster
 		Opts    UninstallOptions
 	}
+	// InstalledFunc serves the inventory (inventoryReader); nil serves none.
+	InstalledFunc func(ctx context.Context, cluster *Cluster) ([]InstalledProvider, error)
+}
+
+func (m *MockInstaller) Installed(
+	ctx context.Context,
+	cluster *Cluster,
+) ([]InstalledProvider, error) {
+	if m.InstalledFunc != nil {
+		return m.InstalledFunc(ctx, cluster)
+	}
+	return nil, nil
 }
 
 func (m *MockInstaller) Upgrade(ctx context.Context, cluster *Cluster, opts UpgradeOptions) error {

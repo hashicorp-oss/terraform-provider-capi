@@ -434,7 +434,7 @@ func TestManager_BootstrapIgnoresTheWorkloadVersion(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if len(bootstrapper.CreateCalls) != 1 || bootstrapper.CreateCalls[0].KubernetesVersion != "" {
+	if len(bootstrapper.CreateCalls) != 1 || bootstrapper.CreateCalls[0].Name != "bm-bootstrap" {
 		t.Errorf("bootstrap options = %+v", bootstrapper.CreateCalls)
 	}
 
@@ -450,7 +450,7 @@ func TestManager_BootstrapIgnoresTheWorkloadVersion(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if len(bootstrapper.CreateCalls) != 1 || bootstrapper.CreateCalls[0].KubernetesVersion != "" {
+	if len(bootstrapper.CreateCalls) != 1 || bootstrapper.CreateCalls[0].Name != "bm-bootstrap" {
 		t.Errorf("reverse pivot bootstrap options = %+v", bootstrapper.CreateCalls)
 	}
 }

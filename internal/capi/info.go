@@ -59,7 +59,7 @@ func (r *ClusterctlInfoRetriever) GetKubeconfig(
 		return "", &CAPIError{
 			Operation: "get-kubeconfig",
 			Cluster:   clusterName,
-			Err:       fmt.Errorf("%w: %v", ErrKubeconfig, err),
+			Err:       fmt.Errorf("%w: %w", ErrKubeconfig, err),
 		}
 	}
 
