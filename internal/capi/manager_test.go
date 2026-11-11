@@ -895,6 +895,11 @@ type pivotMocks struct {
 }
 
 func newPivotMocks() (*Manager, *pivotMocks) {
+	return newPivotMocksWith()
+}
+
+// newPivotMocksWith is newPivotMocks with extra manager options.
+func newPivotMocksWith(extra ...ManagerOption) (*Manager, *pivotMocks) {
 	pm := &pivotMocks{
 		bootstrapper: &MockBootstrapper{},
 		installer:    &MockInstaller{},
@@ -978,26 +983,20 @@ func newPivotMocks() (*Manager, *pivotMocks) {
 		return nil
 	}
 	pm.bootstrapper.DeleteFunc = func(_ context.Context, c *Cluster) error { record("delete-bootstrap:" + c.Name); return nil }
-	mgr := NewManager(
-		WithBootstrapper(
-			pm.bootstrapper,
-		),
+	opts := []ManagerOption{
+		WithBootstrapper(pm.bootstrapper),
 		WithInstaller(pm.installer),
 		WithManifestGenerator(&MockManifestGenerator{}),
-		WithApplier(
-			pm.applier,
-		),
+		WithApplier(pm.applier),
 		WithMover(pm.mover),
 		WithWaiter(pm.waiter),
 		WithInfoRetriever(&MockKubeconfigRetriever{}),
-		WithDescriber(
-			&MockClusterDescriber{},
-		),
+		WithDescriber(&MockClusterDescriber{}),
 		WithAddonInstaller(pm.addons),
 		WithQuiescer(pm.quiescer),
 		WithSecretReader(pm.secrets),
-	)
-	return mgr, pm
+	}
+	return NewManager(append(opts, extra...)...), pm
 }
 
 func pivotOptions() CreateClusterOptions {

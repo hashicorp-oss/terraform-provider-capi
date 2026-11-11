@@ -13,12 +13,12 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"log"
 	"net/http"
 	"slices"
 	"time"
 
 	"github.com/tinkerbell-community/terraform-provider-capi/internal/capi"
+	"github.com/tinkerbell-community/terraform-provider-capi/internal/capi/logging"
 	"helm.sh/helm/v3/pkg/action"
 	"helm.sh/helm/v3/pkg/chart"
 	"helm.sh/helm/v3/pkg/chart/loader"
@@ -50,7 +50,7 @@ type HelmClient interface {
 type Installer struct {
 	helm    HelmClient
 	applier capi.ManifestApplier
-	logger  *log.Logger
+	logger  logging.Logger
 	// httpGet fetches a URL's body; overridable in tests.
 	httpGet func(ctx context.Context, url string) ([]byte, error)
 }
@@ -58,16 +58,16 @@ type Installer struct {
 var _ capi.AddonInstaller = (*Installer)(nil)
 
 // New wires a HelmClient and an applier.
-func New(helm HelmClient, applier capi.ManifestApplier, logger *log.Logger) *Installer {
+func New(helm HelmClient, applier capi.ManifestApplier, logger logging.Logger) *Installer {
 	if logger == nil {
-		logger = log.New(log.Writer(), "[addons] ", log.LstdFlags)
+		logger = logging.Nop()
 	}
 	return &Installer{helm: helm, applier: applier, logger: logger, httpGet: fetchURL}
 }
 
 // NewInstaller returns an Installer using the Helm SDK and the dynamic
 // server-side applier.
-func NewInstaller(logger *log.Logger) *Installer {
+func NewInstaller(logger logging.Logger) *Installer {
 	return New(NewSDKHelmClient(logger), capi.NewDynamicApplier(), logger)
 }
 
@@ -76,7 +76,7 @@ func NewInstaller(logger *log.Logger) *Installer {
 // so retries converge instead of failing on "already exists".
 func (d *Installer) Install(ctx context.Context, cluster *capi.Cluster, set capi.AddonSet) error {
 	for _, url := range set.PreHelmManifestURLs {
-		d.logger.Printf("fetching pre-helm manifest %s", url)
+		d.logger.Debug(ctx, fmt.Sprintf("fetching pre-helm manifest %s", url))
 		body, err := d.httpGet(ctx, url)
 		if err != nil {
 			return fmt.Errorf("%w: fetching pre-helm manifest %s: %v", ErrInstall, url, err)
@@ -100,7 +100,7 @@ func (d *Installer) Install(ctx context.Context, cluster *capi.Cluster, set capi
 // take namespaces with them.
 func (d *Installer) Uninstall(ctx context.Context, cluster *capi.Cluster, set capi.AddonSet) error {
 	for _, rel := range slices.Backward(set.Helm) {
-		d.logger.Printf("uninstalling helm release %s/%s", rel.Namespace, rel.Name)
+		d.logger.Info(ctx, fmt.Sprintf("uninstalling helm release %s/%s", rel.Namespace, rel.Name))
 		if err := d.helm.Uninstall(ctx, cluster.KubeconfigPath, rel); err != nil {
 			return fmt.Errorf(
 				"%w: helm release %s/%s: %v",
@@ -132,10 +132,13 @@ func (d *Installer) installReleases(
 			)
 		}
 		if exists {
-			d.logger.Printf("upgrading helm release %s/%s", rel.Namespace, rel.Name)
+			d.logger.Info(ctx, fmt.Sprintf("upgrading helm release %s/%s", rel.Namespace, rel.Name))
 			err = d.helm.Upgrade(ctx, kubeconfigPath, rel)
 		} else {
-			d.logger.Printf("installing helm release %s/%s", rel.Namespace, rel.Name)
+			d.logger.Info(
+				ctx,
+				fmt.Sprintf("installing helm release %s/%s", rel.Namespace, rel.Name),
+			)
 			err = d.helm.Install(ctx, kubeconfigPath, rel)
 		}
 		if err != nil {
@@ -159,7 +162,7 @@ func (d *Installer) applyManifests(
 	manifests []string,
 ) error {
 	for i, m := range manifests {
-		d.logger.Printf("applying %s %d/%d", what, i+1, len(manifests))
+		d.logger.Debug(ctx, fmt.Sprintf("applying %s %d/%d", what, i+1, len(manifests)))
 		if err := d.applier.Apply(ctx, cluster, []byte(m)); err != nil {
 			return fmt.Errorf("%w: %s %d: %v", ErrInstall, what, i+1, err)
 		}
@@ -169,13 +172,13 @@ func (d *Installer) applyManifests(
 
 // SDKHelmClient implements HelmClient with the Helm SDK.
 type SDKHelmClient struct {
-	logger *log.Logger
+	logger logging.Logger
 }
 
 // NewSDKHelmClient returns a Helm SDK client.
-func NewSDKHelmClient(logger *log.Logger) *SDKHelmClient {
+func NewSDKHelmClient(logger logging.Logger) *SDKHelmClient {
 	if logger == nil {
-		logger = log.New(log.Writer(), "[helm] ", log.LstdFlags)
+		logger = logging.Nop()
 	}
 	return &SDKHelmClient{logger: logger}
 }
@@ -185,7 +188,11 @@ func (h *SDKHelmClient) configuration(
 ) (*action.Configuration, error) {
 	cfg := new(action.Configuration)
 	getter := kube.GetConfig(kubeconfigPath, "", namespace)
-	if err := cfg.Init(getter, namespace, "secret", h.logger.Printf); err != nil {
+	// Helm's own lines are detail.
+	debugf := func(format string, args ...any) {
+		h.logger.Debug(context.Background(), fmt.Sprintf(format, args...))
+	}
+	if err := cfg.Init(getter, namespace, "secret", debugf); err != nil {
 		return nil, fmt.Errorf("initializing helm: %w", err)
 	}
 	rc, err := registry.NewClient()

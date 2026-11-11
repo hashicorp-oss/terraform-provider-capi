@@ -10,7 +10,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"log"
 	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
@@ -20,6 +19,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/tinkerbell-community/terraform-provider-capi/internal/capi/logging"
 )
 
 const (
@@ -230,7 +231,7 @@ func newUploadBMC(t *testing.T, f *fakeRedfish) *Lib {
 	t.Helper()
 	return New(
 		Credentials{Address: f.address(), Username: testBMCUser, Password: testBMCPass},
-		log.New(io.Discard, "", 0),
+		logging.Nop(),
 	)
 }
 
@@ -374,7 +375,7 @@ func TestUploadMedia_BoundedByTheUploadTimeout(t *testing.T) {
 			Username: testBMCUser,
 			Password: testBMCPass,
 		},
-		log.New(io.Discard, "", 0),
+		logging.Nop(),
 	)
 	b.uploadTimeout = 200 * time.Millisecond
 	_, err := b.UploadMedia(context.Background(), path)
@@ -518,7 +519,7 @@ func TestMediaBoot_RetryBootsTheUploadedImageAgain(t *testing.T) {
 }
 
 func TestUploadBudget(t *testing.T) {
-	b := New(Credentials{Address: "10.0.0.1"}, log.New(io.Discard, "", 0))
+	b := New(Credentials{Address: "10.0.0.1"}, logging.Nop())
 	if got := b.uploadBudget(934 << 20); got != DefaultUploadTimeout {
 		t.Errorf("a live ISO gets the default: %s", got)
 	}

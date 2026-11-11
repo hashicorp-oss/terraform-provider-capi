@@ -99,7 +99,10 @@ func (b *Lib) UploadMedia(ctx context.Context, path string) (bool, error) {
 	if err != nil {
 		return fail(err)
 	}
-	b.logger.Printf("bmc %s: virtual media %s takes uploads at %s", b.creds.Address, vm.ID, target)
+	b.logger.Debug(
+		ctx,
+		fmt.Sprintf("bmc %s: virtual media %s takes uploads at %s", b.creds.Address, vm.ID, target),
+	)
 
 	budget := b.uploadBudget(st.Size())
 	uctx, cancel := context.WithTimeout(ctx, budget)
@@ -422,12 +425,11 @@ func (b *Lib) upload(
 
 	start := time.Now()
 	deadline, _ := ctx.Deadline()
-	b.logger.Printf(
-		"bmc %s: uploading %s (%s) to the BMC, allowing %s",
+	b.logger.Info(ctx, fmt.Sprintf("bmc %s: uploading %s (%s) to the BMC, allowing %s",
 		b.creds.Address,
 		filename,
 		mebibytes(size),
-		time.Until(deadline).Round(time.Second),
+		time.Until(deadline).Round(time.Second)),
 	)
 	done := make(chan struct{})
 	go func() {
@@ -438,11 +440,10 @@ func (b *Lib) upload(
 			case <-done:
 				return
 			case <-t.C:
-				b.logger.Printf(
-					"bmc %s: uploaded %s of %s",
+				b.logger.Debug(ctx, fmt.Sprintf("bmc %s: uploaded %s of %s",
 					b.creds.Address,
 					rate(src.n.Load(), time.Since(start)),
-					mebibytes(size),
+					mebibytes(size)),
 				)
 			}
 		}
@@ -457,11 +458,10 @@ func (b *Lib) upload(
 		return statusError("POST", req.URL.Path, resp)
 	}
 	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, redfishErrorBody))
-	b.logger.Printf(
-		"bmc %s: %s staged and inserted (%s)",
+	b.logger.Info(ctx, fmt.Sprintf("bmc %s: %s staged and inserted (%s)",
 		b.creds.Address,
 		filename,
-		rate(size, time.Since(start)),
+		rate(size, time.Since(start))),
 	)
 	return nil
 }

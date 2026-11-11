@@ -7,10 +7,11 @@ import (
 	"context"
 	"errors"
 	"io"
-	"log"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/tinkerbell-community/terraform-provider-capi/internal/capi/logging"
 )
 
 // recordingClient is a Client that records calls; amt makes it an Intel AMT
@@ -75,7 +76,7 @@ func (c *recordingClient) RedirectISO(_ context.Context, iso string) (RedirectHa
 }
 
 func quietMediaBoot(c Client) *MediaBoot {
-	m := NewMediaBoot(c, "", log.New(io.Discard, "", 0))
+	m := NewMediaBoot(c, "", logging.Nop())
 	m.Retries, m.RetryBase, m.RetryMax = 1, time.Millisecond, time.Millisecond
 	return m
 }

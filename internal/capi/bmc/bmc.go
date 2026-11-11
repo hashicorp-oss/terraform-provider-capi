@@ -7,7 +7,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"log"
 	"net"
 	"net/url"
 	"os"
@@ -23,6 +22,7 @@ import (
 	"github.com/bmc-toolbox/bmclib/v2/providers/intelamt"
 	"github.com/bmc-toolbox/bmclib/v2/providers/redfish"
 	"github.com/jacobweinstock/iamt"
+	"github.com/tinkerbell-community/terraform-provider-capi/internal/capi/logging"
 )
 
 // Credentials identifies and authenticates to a machine's BMC.
@@ -80,7 +80,7 @@ const (
 // Lib implements Client with a fresh bmclib session per operation.
 type Lib struct {
 	creds      Credentials
-	logger     *log.Logger
+	logger     logging.Logger
 	timeout    time.Duration
 	newSession func() bmcSession
 	// uploadTimeout bounds UploadMedia's POST; uploadProgress is how often
@@ -138,10 +138,11 @@ func parseAddress(address string) (host string, port int, scheme string, err err
 }
 
 // New returns a BMC backed by bmclib with provider autodetection.
-func New(creds Credentials, logger *log.Logger) *Lib {
+func New(creds Credentials, logger logging.Logger) *Lib {
 	if logger == nil {
-		logger = log.New(log.Writer(), "[bmc] ", log.LstdFlags)
+		logger = logging.Nop()
 	}
+	logger = logger.With(logging.F("bmc", creds.Address))
 	b := &Lib{
 		creds:          creds,
 		logger:         logger,
@@ -192,7 +193,10 @@ func (b *Lib) rememberProvider(conns []string) {
 	defer b.mu.Unlock()
 	if b.provider != p {
 		b.provider = p
-		b.logger.Printf("bmc %s: using provider %s for subsequent sessions", b.creds.Address, p)
+		b.logger.Debug(
+			context.Background(),
+			fmt.Sprintf("bmc %s: using provider %s for subsequent sessions", b.creds.Address, p),
+		)
 	}
 }
 
@@ -237,14 +241,22 @@ func (b *Lib) withSession(
 	sess := &openSession{bmcSession: s, amt: slices.Contains(opened, intelamt.ProviderName)}
 	defer func() {
 		if cerr := s.Close(ctx); cerr != nil {
-			b.logger.Printf("bmc %s: close: %v", op, cerr)
+			b.logger.Debug(ctx, fmt.Sprintf("bmc %s: close: %v", op, cerr))
 		}
 	}()
 
 	if err := fn(ctx, sess); err != nil {
 		return wrapError(op, err, s.GetMetadata())
 	}
-	b.logger.Printf("bmc %s: %s ok via %s", b.creds.Address, op, s.GetMetadata().SuccessfulProvider)
+	b.logger.Debug(
+		ctx,
+		fmt.Sprintf(
+			"bmc %s: %s ok via %s",
+			b.creds.Address,
+			op,
+			s.GetMetadata().SuccessfulProvider,
+		),
+	)
 	return nil
 }
 
@@ -460,7 +472,10 @@ func (b *Lib) RedirectISO(ctx context.Context, isoRef string) (RedirectHandle, e
 			_ = cli.Close(ctx)
 			return nil, fmt.Errorf("storage redirection: %w", err)
 		}
-		b.logger.Printf("bmc %s: storage redirection streaming %s", b.creds.Address, isoRef)
+		b.logger.Debug(
+			ctx,
+			fmt.Sprintf("bmc %s: storage redirection streaming %s", b.creds.Address, isoRef),
+		)
 		return &redirectHandle{sess: sess, cli: cli}, nil
 	}
 
@@ -482,11 +497,10 @@ func (b *Lib) RedirectISO(ctx context.Context, isoRef string) (RedirectHandle, e
 		_ = cli.Close(ctx)
 		return nil, fmt.Errorf("storage redirection: %w", err)
 	}
-	b.logger.Printf(
-		"bmc %s: storage redirection serving %s (%d bytes)",
+	b.logger.Info(ctx, fmt.Sprintf("bmc %s: storage redirection serving %s (%d bytes)",
 		b.creds.Address,
 		isoRef,
-		st.Size(),
+		st.Size()),
 	)
 	return &redirectHandle{sess: sess, cli: cli, file: f}, nil
 }

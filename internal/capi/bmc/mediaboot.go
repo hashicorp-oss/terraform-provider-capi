@@ -7,10 +7,11 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"log"
 	"os"
 	"path/filepath"
 	"time"
+
+	"github.com/tinkerbell-community/terraform-provider-capi/internal/capi/logging"
 )
 
 // ErrNoISOURL reports a boot that has only a local copy of the ISO on a BMC
@@ -143,7 +144,7 @@ type MediaBoot struct {
 	// Device is the firmware boot target for attached virtual media, CD-ROM
 	// when empty (see BootConfig.Device).
 	Device BootDevice
-	Logger *log.Logger
+	Logger logging.Logger
 	// PowerDown bounds the wait for a node to report off before it is booted
 	// again; Poll is that wait's interval.
 	PowerDown time.Duration
@@ -164,9 +165,9 @@ type MediaBoot struct {
 
 // NewMediaBoot returns a MediaBoot with the default timeouts and retry
 // policy.
-func NewMediaBoot(b Client, device BootDevice, logger *log.Logger) *MediaBoot {
+func NewMediaBoot(b Client, device BootDevice, logger logging.Logger) *MediaBoot {
 	if logger == nil {
-		logger = log.New(log.Writer(), "[media-boot] ", log.LstdFlags)
+		logger = logging.Nop()
 	}
 	return &MediaBoot{
 		BMC: b, Device: device, Logger: logger,
@@ -214,16 +215,22 @@ func (m *MediaBoot) BootImage(ctx context.Context, img Image) error {
 		if err := WaitFor(ctx, m.PowerDown, m.Poll, func(ctx context.Context) (bool, error) {
 			return m.powerState(ctx) == PowerOff, nil
 		}); err != nil && ctx.Err() == nil {
-			m.Logger.Printf("node still reports on after power off; continuing with a power cycle")
+			m.Logger.Warn(
+				ctx,
+				"node still reports on after power off; continuing with a power cycle",
+			)
 		} else if err == nil {
 			confirmedOff = true
 		}
 	}
 
 	if m.stillUploaded(ctx, img) {
-		m.Logger.Printf(
-			"the BMC still has %s inserted from the last attempt; booting it without uploading it again",
-			filepath.Base(img.Path),
+		m.Logger.Info(
+			ctx,
+			fmt.Sprintf(
+				"the BMC still has %s inserted from the last attempt; booting it without uploading it again",
+				filepath.Base(img.Path),
+			),
 		)
 		if err := armBoot(ctx, m.BMC, false, m.Device, m.do); err != nil {
 			return err
@@ -240,7 +247,7 @@ func (m *MediaBoot) BootImage(ctx context.Context, img Image) error {
 		m.handle = handle
 		m.inserted = handle == nil
 		if handle != nil {
-			m.Logger.Printf("booting via AMT storage redirection")
+			m.Logger.Info(ctx, "booting via AMT storage redirection")
 		}
 		if handle == nil && img.upload() {
 			m.uploaded, _ = statImage(img.Path)
@@ -276,7 +283,7 @@ func (m *MediaBoot) powerState(ctx context.Context) PowerState {
 			state, err = m.BMC.PowerState(ctx)
 			return err
 		}); err != nil {
-			m.Logger.Printf("power state: %v", err)
+			m.Logger.Debug(ctx, fmt.Sprintf("power state: %v", err))
 			return PowerUnknown
 		}
 		if state != PowerUnknown {
@@ -295,7 +302,7 @@ func (m *MediaBoot) Release() {
 		return
 	}
 	if err := m.handle.Close(); err != nil {
-		m.Logger.Printf("closing storage redirection: %v", err)
+		m.Logger.Warn(context.Background(), fmt.Sprintf("closing storage redirection: %v", err))
 	}
 	m.handle = nil
 }
@@ -342,7 +349,10 @@ func (m *MediaBoot) stillUploaded(ctx context.Context, img Image) bool {
 		inserted, err = up.MediaInserted(ctx, img.Path)
 		return err
 	}); err != nil {
-		m.Logger.Printf("checking the uploaded image on the BMC: %v; uploading it again", err)
+		m.Logger.Warn(
+			ctx,
+			fmt.Sprintf("checking the uploaded image on the BMC: %v; uploading it again", err),
+		)
 		return false
 	}
 	return inserted
@@ -354,6 +364,6 @@ func (m *MediaBoot) Detach(ctx context.Context) {
 	m.Release()
 	m.inserted, m.uploaded = false, uploadedImage{}
 	if err := m.do(ctx, m.BMC.EjectMedia); err != nil && !errors.Is(err, ErrUnsupported) {
-		m.Logger.Printf("eject media: %v", err)
+		m.Logger.Warn(ctx, fmt.Sprintf("eject media: %v", err))
 	}
 }

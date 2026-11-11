@@ -27,12 +27,12 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
-	"log"
 	"os"
 	"path/filepath"
 	"strings"
 	"time"
 
+	"github.com/tinkerbell-community/terraform-provider-capi/internal/capi/logging"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
@@ -57,7 +57,7 @@ type Manager struct {
 	nodeStack     NodeStack
 	secrets       SecretReader
 	objects       func(*Cluster) (*ObjectClient, error)
-	logger        *log.Logger
+	logger        Logger
 	// retryBackoff is the base wait between the attempts of a step that is
 	// retried on a transient failure (the move, the root credential read),
 	// doubled each attempt. Tests shorten it.
@@ -154,9 +154,14 @@ func WithNodeStack(s NodeStack) ManagerOption {
 	return func(m *Manager) { m.nodeStack = s }
 }
 
-// WithLogger sets the logger implementation.
-func WithLogger(l *log.Logger) ManagerOption {
-	return func(m *Manager) { m.logger = l }
+// WithLogger sets where the engine logs its progress (logging.Nop by
+// default; the provider passes a tflog-backed Logger).
+func WithLogger(l Logger) ManagerOption {
+	return func(m *Manager) {
+		if l != nil {
+			m.logger = l
+		}
+	}
 }
 
 // NewManager creates a new Manager with the given options.
@@ -184,7 +189,7 @@ func NewManager(opts ...ManagerOption) *Manager {
 		objects: func(c *Cluster) (*ObjectClient, error) {
 			return NewObjectClient(c, DefaultFieldManager)
 		},
-		logger:       log.New(os.Stderr, "[capi] ", log.LstdFlags),
+		logger:       logging.Nop(),
 		retryBackoff: defaultRetryBackoff,
 	}
 
@@ -209,7 +214,7 @@ func (m *Manager) CreateCluster(
 	ctx context.Context,
 	opts CreateClusterOptions,
 ) (*ClusterResult, error) {
-	m.logger.Printf("Starting cluster creation: %s", opts.Name)
+	m.logger.Info(ctx, fmt.Sprintf("Starting cluster creation: %s", opts.Name))
 
 	if opts.Class == nil && opts.ClassRef == nil && opts.Infrastructure.Provider == "" {
 		if _, ok := opts.Providers.Infrastructure(); !ok {
@@ -234,6 +239,7 @@ func (m *Manager) CreateCluster(
 		phase = p
 		if needsBootstrap {
 			op.Eventf(EventNormal, "PhaseReached", "cluster %s reached phase %s", opts.Name, p)
+			m.logger.Info(ctx, "phase reached", logging.F("phase", string(p)))
 		}
 		if opts.OnPhase != nil {
 			opts.OnPhase(p)
@@ -291,7 +297,7 @@ func (m *Manager) CreateCluster(
 	// Step 1: Create or use existing management cluster
 	if needsBootstrap {
 		advance(PhaseBootstrapping)
-		m.logger.Printf("Creating bootstrap cluster for %s", opts.Name)
+		m.logger.Info(ctx, fmt.Sprintf("Creating bootstrap cluster for %s", opts.Name))
 		var err error
 		// The bootstrap cluster runs the CAPI providers and nothing else; its
 		// Kubernetes version has no relation to the workload cluster's.
@@ -322,10 +328,9 @@ func (m *Manager) CreateCluster(
 			"bootstrap cluster %s is up",
 			bootstrapCluster.Name,
 		)
-		m.logger.Printf(
-			"Bootstrap cluster created: %s (kubeconfig: %s)",
+		m.logger.Info(ctx, fmt.Sprintf("Bootstrap cluster created: %s (kubeconfig: %s)",
 			bootstrapCluster.Name,
-			bootstrapCluster.KubeconfigPath,
+			bootstrapCluster.KubeconfigPath),
 		)
 	} else {
 		mgmtCluster = &Cluster{
@@ -356,7 +361,10 @@ func (m *Manager) CreateCluster(
 			return fail(fmt.Errorf("installing bootstrap addons: %w", err))
 		}
 		if len(opts.BootstrapWorkloads) > 0 {
-			m.logger.Printf("Waiting for the workloads %s starts itself", mgmtCluster.Name)
+			m.logger.Debug(
+				ctx,
+				fmt.Sprintf("Waiting for the workloads %s starts itself", mgmtCluster.Name),
+			)
 			wait := op.StartWait("workloads on "+mgmtCluster.Name, "Ready")
 			err := m.nodeStack.WaitReady(ctx, mgmtCluster, opts.BootstrapWorkloads, waitOpts)
 			wait.Done(err)
@@ -368,7 +376,7 @@ func (m *Manager) CreateCluster(
 	advance(PhaseInitialized)
 
 	// Step 3: Generate the cluster manifest from the installed provider CRDs
-	m.logger.Printf("Generating cluster manifest for %s", opts.Name)
+	m.logger.Debug(ctx, fmt.Sprintf("Generating cluster manifest for %s", opts.Name))
 
 	generated, err := m.generator.Render(ctx, mgmtCluster, generateOptions(opts, namespace))
 	if err != nil {
@@ -398,7 +406,7 @@ func (m *Manager) CreateCluster(
 	}
 
 	// Step 4: Apply the manifest to the management cluster
-	m.logger.Printf("Applying cluster manifest for %s", opts.Name)
+	m.logger.Info(ctx, fmt.Sprintf("Applying cluster manifest for %s", opts.Name))
 	if err := m.applier.Apply(ctx, mgmtCluster, generated.Manifest); err != nil {
 		return fail(fmt.Errorf("applying cluster manifest: %w", err))
 	}
@@ -452,7 +460,10 @@ func (m *Manager) CreateCluster(
 	// that need the bootstrap node's hardware only complete then.
 	switch {
 	case pivot:
-		m.logger.Printf("Waiting for cluster %s control plane to initialize", opts.Name)
+		m.logger.Info(
+			ctx,
+			fmt.Sprintf("Waiting for cluster %s control plane to initialize", opts.Name),
+		)
 		wait := op.StartWait(
 			"Cluster "+ObjectKey(namespace, opts.Name),
 			controlPlaneInitializedCondition,
@@ -464,18 +475,18 @@ func (m *Manager) CreateCluster(
 		}
 		advance(PhaseControlPlaneInitialized)
 	case opts.WaitForReady:
-		m.logger.Printf("Waiting for cluster %s to become ready", opts.Name)
+		m.logger.Info(ctx, fmt.Sprintf("Waiting for cluster %s to become ready", opts.Name))
 		if err := m.waitClusterReady(ctx, mgmtCluster, opts.Name, namespace, waitOpts); err != nil {
 			return fail(fmt.Errorf("waiting for cluster readiness: %w", err))
 		}
-		m.logger.Printf("Cluster %s is ready", opts.Name)
+		m.logger.Info(ctx, fmt.Sprintf("Cluster %s is ready", opts.Name))
 	}
 
 	// Step 6: Retrieve workload cluster kubeconfig
-	m.logger.Printf("Retrieving kubeconfig for %s", opts.Name)
+	m.logger.Debug(ctx, fmt.Sprintf("Retrieving kubeconfig for %s", opts.Name))
 	kubeconfig, err := m.infoRetriever.GetKubeconfig(ctx, mgmtCluster, opts.Name, namespace)
 	if err != nil {
-		m.logger.Printf("Warning: could not retrieve kubeconfig: %v", err)
+		m.logger.Warn(ctx, fmt.Sprintf("could not retrieve kubeconfig: %v", err))
 	} else {
 		result.Kubeconfig = kubeconfig
 		result.Endpoint, result.CACertificate = kubeconfigEndpoint(kubeconfig)
@@ -490,7 +501,10 @@ func (m *Manager) CreateCluster(
 				fmt.Errorf("pivoting CAPI management: no kubeconfig for cluster %s", opts.Name),
 			)
 		}
-		m.logger.Printf("Pivoting CAPI management to workload cluster %s", opts.Name)
+		m.logger.Info(
+			ctx,
+			fmt.Sprintf("Pivoting CAPI management to workload cluster %s", opts.Name),
+		)
 
 		workloadKubeconfigPath, cleanup, err := writeWorkloadKubeconfig(opts.Name, kubeconfig)
 		if err != nil {
@@ -592,7 +606,10 @@ func (m *Manager) resumeAfterMove(
 			),
 		}
 	}
-	m.logger.Printf("Resuming cluster %s on itself: management already moved there", opts.Name)
+	m.logger.Info(
+		ctx,
+		fmt.Sprintf("Resuming cluster %s on itself: management already moved there", opts.Name),
+	)
 	path, cleanup, err := writeWorkloadKubeconfig(opts.Name, cp.WorkloadKubeconfig)
 	if err != nil {
 		return nil, &PhaseError{Phase: phase(), Err: err}
@@ -667,7 +684,7 @@ func (m *Manager) finishPivot(
 	}
 
 	result.Cluster.KubeconfigPath = workload.KubeconfigPath
-	m.logger.Printf("CAPI management pivoted to %s", opts.Name)
+	m.logger.Info(ctx, fmt.Sprintf("CAPI management pivoted to %s", opts.Name))
 
 	// Step 8: Clean up the bootstrap cluster; its provisioning stack goes
 	// with it. Once done it is never attempted again: a Kairos bootstrap
@@ -704,11 +721,11 @@ func (m *Manager) finishPivot(
 	// Phase two: full readiness on the new management cluster. A failure
 	// here resumes against the cluster itself.
 	if opts.WaitForReady {
-		m.logger.Printf("Waiting for cluster %s to become ready", opts.Name)
+		m.logger.Info(ctx, fmt.Sprintf("Waiting for cluster %s to become ready", opts.Name))
 		if err := m.waitClusterReady(ctx, workload, opts.Name, namespace, waitOpts); err != nil {
 			return failed(fmt.Errorf("waiting for cluster readiness after the pivot: %w", err))
 		}
-		m.logger.Printf("Cluster %s is ready", opts.Name)
+		m.logger.Info(ctx, fmt.Sprintf("Cluster %s is ready", opts.Name))
 	}
 	return nil
 }
@@ -744,7 +761,7 @@ func (m *Manager) complete(
 	// Step 9: Get cluster description and conditions
 	description, err := m.describer.Describe(ctx, mgmtCluster, opts.Name, namespace)
 	if err != nil {
-		m.logger.Printf("Warning: could not describe cluster: %v", err)
+		m.logger.Warn(ctx, fmt.Sprintf("could not describe cluster: %v", err))
 	} else {
 		result.ClusterDescription = description
 	}
@@ -754,7 +771,7 @@ func (m *Manager) complete(
 
 	advance(PhaseReady)
 	result.Phase = PhaseReady
-	m.logger.Printf("Cluster %s creation completed successfully", opts.Name)
+	m.logger.Info(ctx, fmt.Sprintf("Cluster %s creation completed successfully", opts.Name))
 	return result
 }
 
@@ -768,7 +785,7 @@ func (m *Manager) reconcileProviders(
 	mgmtCluster *Cluster,
 	opts CreateClusterOptions,
 ) error {
-	m.logger.Printf("Installing CAPI providers on %s", mgmtCluster.Name)
+	m.logger.Info(ctx, fmt.Sprintf("Installing CAPI providers on %s", mgmtCluster.Name))
 	variables := initVariables(opts)
 	if err := m.installer.Init(
 		ctx,
@@ -781,7 +798,7 @@ func (m *Manager) reconcileProviders(
 	); err != nil {
 		return fmt.Errorf("installing CAPI providers: %w", err)
 	}
-	m.logger.Printf("CAPI providers installed on %s", mgmtCluster.Name)
+	m.logger.Info(ctx, fmt.Sprintf("CAPI providers installed on %s", mgmtCluster.Name))
 	op := OperationFrom(ctx)
 	if keys := opts.Providers.Keys(); len(keys) > 0 {
 		op.Eventf(
@@ -794,10 +811,9 @@ func (m *Manager) reconcileProviders(
 	}
 
 	if len(opts.UpgradeProviders) > 0 {
-		m.logger.Printf(
-			"Upgrading CAPI providers %v on %s",
+		m.logger.Info(ctx, fmt.Sprintf("Upgrading CAPI providers %v on %s",
 			opts.UpgradeProviders,
-			mgmtCluster.Name,
+			mgmtCluster.Name),
 		)
 		up := UpgradeOptions{
 			Providers: opts.Providers,
@@ -816,10 +832,9 @@ func (m *Manager) reconcileProviders(
 		)
 	}
 	if !opts.RemovedProviders.Empty() {
-		m.logger.Printf(
-			"Deleting CAPI providers %v from %s",
+		m.logger.Info(ctx, fmt.Sprintf("Deleting CAPI providers %v from %s",
 			opts.RemovedProviders.Keys(),
-			mgmtCluster.Name,
+			mgmtCluster.Name),
 		)
 		if err := m.installer.Uninstall(
 			ctx,
@@ -846,7 +861,7 @@ func (m *Manager) reconcileProviders(
 // management to a fresh bootstrap cluster, the reverse of the create pivot,
 // because deleting it from inside would power off its own controllers.
 func (m *Manager) DeleteCluster(ctx context.Context, opts DeleteClusterOptions) error {
-	m.logger.Printf("Deleting cluster %s", opts.Name)
+	m.logger.Info(ctx, fmt.Sprintf("Deleting cluster %s", opts.Name))
 
 	namespace := opts.Namespace
 	if namespace == "" {
@@ -881,10 +896,9 @@ func (m *Manager) DeleteCluster(ctx context.Context, opts DeleteClusterOptions) 
 			return fmt.Errorf("deleting management manifests: %w", err)
 		}
 		if !opts.UninstallSet.Empty() {
-			m.logger.Printf(
-				"Deleting CAPI providers %v from %s",
+			m.logger.Info(ctx, fmt.Sprintf("Deleting CAPI providers %v from %s",
 				opts.UninstallSet.Keys(),
-				mgmtCluster.Name,
+				mgmtCluster.Name),
 			)
 			if err := m.installer.Uninstall(
 				ctx,
@@ -906,7 +920,7 @@ func (m *Manager) DeleteCluster(ctx context.Context, opts DeleteClusterOptions) 
 		_ = m.deleteBootstrap(ctx, bootstrapCluster)
 	}
 
-	m.logger.Printf("Cluster %s deleted", opts.Name)
+	m.logger.Info(ctx, fmt.Sprintf("Cluster %s deleted", opts.Name))
 	return nil
 }
 
@@ -920,13 +934,13 @@ func (m *Manager) deleteClusterObject(
 ) error {
 	err := m.applier.Delete(ctx, mgmtCluster, name, namespace)
 	if errors.Is(err, ErrClusterNotFound) {
-		m.logger.Printf("Cluster %s/%s is already gone", namespace, name)
+		m.logger.Debug(ctx, fmt.Sprintf("Cluster %s/%s is already gone", namespace, name))
 		return nil
 	}
 	if err != nil {
 		return fmt.Errorf("deleting cluster %s: %w", name, err)
 	}
-	m.logger.Printf("Waiting for cluster %s to be deleted", name)
+	m.logger.Info(ctx, fmt.Sprintf("Waiting for cluster %s to be deleted", name))
 	if err := m.waiter.WaitForClusterDeleted(
 		ctx,
 		mgmtCluster,
@@ -991,18 +1005,22 @@ func (m *Manager) deleteSelfManaged(
 		return fmt.Errorf("checking for an earlier bootstrap cluster %s: %w", bootstrapName, err)
 	}
 	if exists {
-		m.logger.Printf(
-			"Replacing bootstrap cluster %s left by an earlier run before the reverse pivot",
-			bootstrapName,
+		m.logger.Info(
+			ctx,
+			fmt.Sprintf(
+				"Replacing bootstrap cluster %s left by an earlier run before the reverse pivot",
+				bootstrapName,
+			),
 		)
 		stale := &Cluster{Name: bootstrapName, ProviderSecrets: opts.ProviderSecrets}
 		if err := m.deleteBootstrap(ctx, stale); err != nil {
 			return fmt.Errorf("replacing the bootstrap cluster of an earlier run: %w", err)
 		}
 	}
-	m.logger.Printf(
-		"Creating bootstrap cluster to take over management of %s for deletion",
-		opts.Name,
+	m.logger.Info(
+		ctx,
+		fmt.Sprintf("Creating bootstrap cluster to take over management of %s for deletion",
+			opts.Name),
 	)
 	bootstrap, err := m.bootstrapper.Create(ctx, BootstrapOptions{
 		Name:            bootstrapName,
@@ -1059,7 +1077,7 @@ func (m *Manager) deleteSelfManaged(
 		return err
 	}
 
-	m.logger.Printf("Moving CAPI management of %s to %s", opts.Name, bootstrap.Name)
+	m.logger.Info(ctx, fmt.Sprintf("Moving CAPI management of %s to %s", opts.Name, bootstrap.Name))
 	if err := m.moveWithRetry(
 		ctx,
 		workload,
@@ -1126,17 +1144,15 @@ func (m *Manager) resumeDeleteFromBootstrap(
 				bootstrapName,
 			)
 		}
-		m.logger.Printf(
-			"Cluster %s/%s no longer exists on itself; nothing to move",
+		m.logger.Debug(ctx, fmt.Sprintf("Cluster %s/%s no longer exists on itself; nothing to move",
 			namespace,
-			opts.Name,
+			opts.Name),
 		)
 		return nil
 	}
-	m.logger.Printf(
-		"Resuming the deletion of %s from bootstrap cluster %s",
+	m.logger.Info(ctx, fmt.Sprintf("Resuming the deletion of %s from bootstrap cluster %s",
 		opts.Name,
-		bootstrapName,
+		bootstrapName),
 	)
 	bootstrap, err := m.bootstrapper.Create(
 		ctx,
@@ -1227,7 +1243,7 @@ func (m *Manager) GetClusterInfo(
 	// The kubeconfig Secret, for the endpoint and the CA certificate.
 	kubeconfig, err := client.ClusterKubeconfig(ctx, namespace, clusterName)
 	if err != nil {
-		m.logger.Printf("Warning: could not retrieve kubeconfig: %v", err)
+		m.logger.Warn(ctx, "could not retrieve the kubeconfig", logging.F("error", err))
 	} else {
 		result.Kubeconfig = string(kubeconfig)
 		result.Endpoint, result.CACertificate = kubeconfigEndpoint(result.Kubeconfig)
@@ -1239,14 +1255,14 @@ func (m *Manager) GetClusterInfo(
 	// Get description
 	description, err := m.describer.Describe(ctx, mgmtCluster, clusterName, namespace)
 	if err != nil {
-		m.logger.Printf("Warning: could not describe cluster: %v", err)
+		m.logger.Warn(ctx, "could not describe the cluster", logging.F("error", err))
 	} else {
 		result.ClusterDescription = description
 	}
 	result.Conditions = ClusterConditions(obj)
 	result.Phase = PhaseReady
 	if result.Inputs, err = ReadLiveInputs(ctx, client, obj); err != nil {
-		m.logger.Printf("Warning: could not read the inputs of cluster %s: %v", clusterName, err)
+		m.logger.Warn(ctx, "could not read the cluster's inputs", logging.F("error", err))
 		result.Inputs = nil
 	}
 
@@ -1372,7 +1388,7 @@ func (m *Manager) handOver(
 		return fmt.Errorf("waiting for every machine's node before the move: %w", err)
 	}
 
-	m.logger.Printf("Pausing cluster %s for the handover", opts.Name)
+	m.logger.Info(ctx, fmt.Sprintf("Pausing cluster %s for the handover", opts.Name))
 	if err := m.applier.Pause(ctx, bootstrap, opts.Name, namespace); err != nil {
 		return fmt.Errorf("pausing cluster %s before the move: %w", opts.Name, err)
 	}
@@ -1386,7 +1402,10 @@ func (m *Manager) handOver(
 	stack := !opts.BootstrapAddons.Empty() || len(opts.BootstrapWorkloads) > 0
 	if stack && !cp.Done(StepBootstrapAddonsRemoved) {
 		if !opts.BootstrapAddons.Empty() {
-			m.logger.Printf("Uninstalling the bootstrap addons from %s", bootstrap.Name)
+			m.logger.Info(
+				ctx,
+				fmt.Sprintf("Uninstalling the bootstrap addons from %s", bootstrap.Name),
+			)
 			if m.addons == nil {
 				return fmt.Errorf(
 					"uninstalling addons on %s: no addon installer configured",
@@ -1406,7 +1425,10 @@ func (m *Manager) handOver(
 		// What the node started itself is stopped, not uninstalled: its
 		// pods go, so its Tinkerbell stops answering DHCP.
 		if len(opts.BootstrapWorkloads) > 0 {
-			m.logger.Printf("Stopping the workloads %s started itself", bootstrap.Name)
+			m.logger.Info(
+				ctx,
+				fmt.Sprintf("Stopping the workloads %s started itself", bootstrap.Name),
+			)
 			wait := op.StartWait("workloads on "+bootstrap.Name, "stopped")
 			err := m.nodeStack.Stop(ctx, bootstrap, opts.BootstrapWorkloads, waitOpts)
 			wait.Done(err)
@@ -1416,7 +1438,7 @@ func (m *Manager) handOver(
 		}
 		cp.Mark(StepBootstrapAddonsRemoved)
 	}
-	m.logger.Printf("Waiting for the addons of cluster %s", workload.Name)
+	m.logger.Info(ctx, fmt.Sprintf("Waiting for the addons of cluster %s", workload.Name))
 	wait = op.StartWait(
 		"addons of cluster "+ObjectKey(namespace, opts.Name),
 		"HelmReleaseProxy Ready",
@@ -1483,13 +1505,16 @@ func (m *Manager) readRootSecrets(
 			break
 		}
 		wait := PollDelay(m.retryBackoff*time.Duration(1<<(attempt-1)), deadline)
-		m.logger.Printf(
-			"Retrying the read of the root credential of %s (attempt %d/%d, wait=%s): %v",
-			name,
-			attempt,
-			rootSecretsAttempts,
-			wait,
-			err,
+		m.logger.Debug(
+			ctx,
+			fmt.Sprintf(
+				"Retrying the read of the root credential of %s (attempt %d/%d, wait=%s): %v",
+				name,
+				attempt,
+				rootSecretsAttempts,
+				wait,
+				err,
+			),
 		)
 		OperationFrom(ctx).Eventf(
 			EventWarning,
@@ -1584,7 +1609,7 @@ func (m *Manager) installAddons(ctx context.Context, cluster *Cluster, set Addon
 	if m.addons == nil {
 		return fmt.Errorf("installing addons on %s: no addon installer configured", cluster.Name)
 	}
-	m.logger.Printf("Installing addons on %s", cluster.Name)
+	m.logger.Info(ctx, fmt.Sprintf("Installing addons on %s", cluster.Name))
 	return m.addons.Install(ctx, cluster, set)
 }
 
@@ -1611,7 +1636,10 @@ func (m *Manager) cleanupOnError(ctx context.Context, bootstrapCluster *Cluster)
 	if bootstrapCluster == nil {
 		return nil
 	}
-	m.logger.Printf("Cleaning up bootstrap cluster %s after error", bootstrapCluster.Name)
+	m.logger.Info(
+		ctx,
+		fmt.Sprintf("Cleaning up bootstrap cluster %s after error", bootstrapCluster.Name),
+	)
 	return m.deleteBootstrap(ctx, bootstrapCluster)
 }
 
@@ -1624,9 +1652,14 @@ func (m *Manager) cleanupOnError(ctx context.Context, bootstrapCluster *Cluster)
 func (m *Manager) deleteBootstrap(ctx context.Context, bootstrap *Cluster) error {
 	cctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), bootstrapCleanupTimeout)
 	defer cancel()
-	m.logger.Printf("Deleting bootstrap cluster %s", bootstrap.Name)
+	m.logger.Info(ctx, fmt.Sprintf("Deleting bootstrap cluster %s", bootstrap.Name))
 	if err := m.bootstrapper.Delete(cctx, bootstrap); err != nil {
-		m.logger.Printf("Warning: failed to delete bootstrap cluster %s: %v", bootstrap.Name, err)
+		m.logger.Warn(
+			ctx,
+			"failed to delete the bootstrap cluster",
+			logging.F("bootstrap", bootstrap.Name),
+			logging.F("error", err),
+		)
 		OperationFrom(ctx).Eventf(
 			EventWarning,
 			"BootstrapDeleteFailed",
@@ -1664,14 +1697,15 @@ func (m *Manager) releaseAppliedCluster(
 		failedCreateTeardownTimeout,
 	)
 	defer cancel()
-	m.logger.Printf(
-		"Deleting cluster %s/%s from bootstrap cluster %s after the failure",
-		namespace,
-		name,
-		bootstrap.Name,
+	m.logger.Debug(
+		ctx,
+		fmt.Sprintf("Deleting cluster %s/%s from bootstrap cluster %s after the failure",
+			namespace,
+			name,
+			bootstrap.Name),
 	)
 	if err := m.deleteClusterObject(cctx, bootstrap, name, namespace, waitOpts); err != nil {
-		m.logger.Printf("Warning: %v", err)
+		m.logger.Warn(ctx, fmt.Sprintf("%v", err))
 		OperationFrom(ctx).Eventf(
 			EventWarning,
 			"ClusterNotReleased",
@@ -1721,12 +1755,13 @@ func (m *Manager) moveWithRetry(
 		}
 
 		wait := m.retryBackoff * time.Duration(1<<(attempt-1))
-		m.logger.Printf(
-			"Retrying CAPI move after transient error (attempt %d/%d, wait=%s): %v",
-			attempt,
-			maxAttempts,
-			wait,
-			err,
+		m.logger.Info(
+			ctx,
+			fmt.Sprintf("Retrying CAPI move after transient error (attempt %d/%d, wait=%s): %v",
+				attempt,
+				maxAttempts,
+				wait,
+				err),
 		)
 		if err := sleepRetry(ctx, wait); err != nil {
 			return err

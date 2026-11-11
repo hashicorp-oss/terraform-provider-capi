@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/tinkerbell-community/terraform-provider-capi/internal/capi/logging"
 	clusterctlv1 "sigs.k8s.io/cluster-api/cmd/clusterctl/api/v1alpha3"
 )
 
@@ -862,6 +863,10 @@ type DeleteClusterOptions struct {
 	// caller can persist it if this one fails too.
 	Checkpoint *DeleteCheckpoint
 }
+
+// Logger is the engine's logger (logging.Logger): leveled, structured,
+// taking the context of the call.
+type Logger = logging.Logger
 
 // Condition is one status condition of a Kubernetes object.
 type Condition struct {

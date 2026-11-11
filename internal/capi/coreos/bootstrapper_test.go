@@ -9,7 +9,6 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
-	"log"
 	"net"
 	"net/http"
 	"os"
@@ -22,6 +21,7 @@ import (
 
 	"github.com/tinkerbell-community/terraform-provider-capi/internal/capi"
 	"github.com/tinkerbell-community/terraform-provider-capi/internal/capi/bmc"
+	"github.com/tinkerbell-community/terraform-provider-capi/internal/capi/logging"
 	"k8s.io/client-go/tools/clientcmd"
 )
 
@@ -369,7 +369,7 @@ func newHarness(t *testing.T, cfg Config, client bmc.Client, node *fakeNode) *ha
 			return nil, errors.New("no cluster in kubeconfig")
 		}),
 		WithAddonInstaller(h.installer),
-		WithLogger(log.New(io.Discard, "", 0)),
+		WithLogger(logging.Nop()),
 		WithTempDir(h.dir),
 		WithWorkDir(h.workDir),
 		WithTimeouts(Timeouts{
@@ -819,13 +819,13 @@ func TestBootstrapper_APIPort(t *testing.T) {
 	cfg := testConfig(t)
 	cfg.APIPort = 16443
 	cfg.Machine.Address = "127.0.0.1"
-	b := New(cfg, WithLogger(log.New(io.Discard, "", 0)), WithBMC(&fakeBMC{}))
+	b := New(cfg, WithLogger(logging.Nop()), WithBMC(&fakeBMC{}))
 	if got := b.server(); got != "https://127.0.0.1:"+strconv.Itoa(16443) {
 		t.Errorf("server = %s", got)
 	}
 	cfg.Machine.Address = "fd00::50"
 	cfg.APIPort = 0
-	b = New(cfg, WithLogger(log.New(io.Discard, "", 0)), WithBMC(&fakeBMC{}))
+	b = New(cfg, WithLogger(logging.Nop()), WithBMC(&fakeBMC{}))
 	if got := b.server(); got != "https://[fd00::50]:6443" {
 		t.Errorf("server = %s", got)
 	}

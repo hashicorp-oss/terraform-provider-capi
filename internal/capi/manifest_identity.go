@@ -123,19 +123,21 @@ func (m *Manager) pruneManagementObjects(
 			continue
 		}
 		if claimed, owner := claimedHardware(ctx, client, id); claimed {
-			m.logger.Printf(
-				"Leaving Hardware %s/%s in place: it left the inventory but %s still claims it; delete it once released",
-				id.Namespace,
-				id.Name,
-				owner,
+			m.logger.Debug(
+				ctx,
+				fmt.Sprintf(
+					"Leaving Hardware %s/%s in place: it left the inventory but %s still claims it; delete it once released",
+					id.Namespace,
+					id.Name,
+					owner,
+				),
 			)
 			continue
 		}
-		m.logger.Printf(
-			"Deleting %s %s/%s, removed from the management manifests",
+		m.logger.Debug(ctx, fmt.Sprintf("Deleting %s %s/%s, removed from the management manifests",
 			id.Kind,
 			id.Namespace,
-			id.Name,
+			id.Name),
 		)
 		if err := client.Delete(ctx, id.gvk(), id.Namespace, id.Name); err != nil {
 			return err

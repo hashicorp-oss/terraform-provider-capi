@@ -17,6 +17,7 @@ import (
 
 	"github.com/tinkerbell-community/terraform-provider-capi/internal/capi"
 	"github.com/tinkerbell-community/terraform-provider-capi/internal/capi/bmc"
+	"github.com/tinkerbell-community/terraform-provider-capi/internal/capi/logging"
 )
 
 // TestE2E builds a customized ISO from a real stock Fedora CoreOS live ISO
@@ -140,7 +141,7 @@ func TestE2E(t *testing.T) {
 		cfg.Boot.Timeout = time.Minute // unused: the build-only run returns first
 	}
 	b := New(cfg,
-		WithLogger(log.New(testWriter{t}, "", log.Ltime)),
+		WithLogger(logging.Std(log.New(testWriter{t}, "", log.Ltime))),
 		WithTempDir(filepath.Dir(out)),
 		WithTimeouts(Timeouts{Kubernetes: 2 * time.Minute, Probe: 10 * time.Second}),
 	)

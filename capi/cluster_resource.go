@@ -7,8 +7,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"log"
-	"os"
 	"time"
 
 	"github.com/hashicorp/terraform-plugin-framework/attr"
@@ -88,7 +86,7 @@ func (r *clusterResource) Configure(
 // variable so tests can run the resource through the provider server on a
 // stubbed one.
 var newClusterManager = func() *capi.Manager {
-	logger := log.New(os.Stderr, "[capi-tf] ", log.LstdFlags)
+	logger := newEngineLogger()
 	return capi.NewManager(
 		capi.WithLogger(logger),
 		capi.WithAddonInstaller(addons.NewInstaller(logger)),
@@ -322,6 +320,7 @@ func (r *clusterResource) Create(
 	if resp.Diagnostics.HasError() {
 		return
 	}
+	ctx = engineContext(ctx, "capi_cluster", data.Namespace.ValueString(), data.Name.ValueString())
 	ctx, op := startOperation(ctx, operationCreate)
 	op.subject = clusterSubject(&data)
 
@@ -415,6 +414,7 @@ func (r *clusterResource) Update(
 	if resp.Diagnostics.HasError() {
 		return
 	}
+	ctx = engineContext(ctx, "capi_cluster", plan.Namespace.ValueString(), plan.Name.ValueString())
 	imported, d := importPending(ctx, req.Private)
 	resp.Diagnostics.Append(d...)
 	if resp.Diagnostics.HasError() {
@@ -827,6 +827,7 @@ func (r *clusterResource) Read(
 	if resp.Diagnostics.HasError() {
 		return
 	}
+	ctx = engineContext(ctx, "capi_cluster", data.Namespace.ValueString(), data.Name.ValueString())
 	// The identity follows from the state, whatever the read finds.
 	resp.Diagnostics.Append(
 		setIdentity(ctx, resp.Identity, namespacedIdentity(data.Namespace, data.Name))...)
@@ -962,6 +963,7 @@ func (r *clusterResource) Delete(
 	if resp.Diagnostics.HasError() {
 		return
 	}
+	ctx = engineContext(ctx, "capi_cluster", data.Namespace.ValueString(), data.Name.ValueString())
 	// The plan refuses this already; a replacement forced with -replace,
 	// or a plan made before the cluster was recorded as managing itself,
 	// stops here.

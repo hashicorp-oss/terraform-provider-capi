@@ -7,7 +7,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"log"
 	"net"
 	"os"
 	"path/filepath"
@@ -17,6 +16,7 @@ import (
 	"github.com/tinkerbell-community/terraform-provider-capi/internal/capi"
 	"github.com/tinkerbell-community/terraform-provider-capi/internal/capi/addons"
 	"github.com/tinkerbell-community/terraform-provider-capi/internal/capi/bmc"
+	"github.com/tinkerbell-community/terraform-provider-capi/internal/capi/logging"
 	"k8s.io/client-go/tools/clientcmd"
 )
 
@@ -105,8 +105,14 @@ func WithAddonInstaller(a capi.AddonInstaller) Option {
 	return func(bs *Bootstrapper) { bs.addons = a }
 }
 
-// WithLogger sets the logger.
-func WithLogger(l *log.Logger) Option { return func(bs *Bootstrapper) { bs.logger = l } }
+// WithLogger sets the logger (logging.Nop by default).
+func WithLogger(l logging.Logger) Option {
+	return func(bs *Bootstrapper) {
+		if l != nil {
+			bs.logger = l
+		}
+	}
+}
 
 // WithTimeouts overrides phase timeouts; zero fields keep their defaults.
 func WithTimeouts(t Timeouts) Option { return func(bs *Bootstrapper) { bs.timeouts = t } }
@@ -121,7 +127,7 @@ type Bootstrapper struct {
 	newSSH   SSHFactory
 	kube     KubeFactory
 	addons   capi.AddonInstaller
-	logger   *log.Logger
+	logger   logging.Logger
 	timeouts Timeouts
 	tempDir  string
 
@@ -141,7 +147,7 @@ func New(cfg Config, opts ...Option) *Bootstrapper {
 	}
 	b.timeouts = b.timeouts.withDefaults(cfg.Boot.Timeout)
 	if b.logger == nil {
-		b.logger = log.New(os.Stderr, "[kairos-bootstrap] ", log.LstdFlags)
+		b.logger = logging.Nop()
 	}
 	if b.client == nil && !b.manual() {
 		b.client = bmc.New(cfg.Machine.BMC, b.logger)
@@ -198,10 +204,9 @@ func (b *Bootstrapper) Create(
 
 	node := b.newSSH(b.cfg.SSH, b.cfg.Machine.Address)
 	if b.answers(ctx, node) {
-		b.logger.Printf(
-			"%s: %s already answers over SSH; reusing the live node",
+		b.logger.Info(ctx, fmt.Sprintf("%s: %s already answers over SSH; reusing the live node",
 			name,
-			b.cfg.Machine.Address,
+			b.cfg.Machine.Address),
 		)
 		capi.OperationFrom(ctx).Eventf(
 			capi.EventNormal,
@@ -238,11 +243,10 @@ func (b *Bootstrapper) Create(
 			return fail("addons", err)
 		}
 	}
-	b.logger.Printf(
-		"%s: live node %s ready (kubeconfig: %s)",
+	b.logger.Info(ctx, fmt.Sprintf("%s: live node %s ready (kubeconfig: %s)",
 		name,
 		b.cfg.Machine.Address,
-		kubeconfigPath,
+		kubeconfigPath),
 	)
 	return &capi.Cluster{Name: name, KubeconfigPath: kubeconfigPath}, nil
 }
@@ -260,12 +264,15 @@ func (b *Bootstrapper) answers(ctx context.Context, node SSH) bool {
 // nothing is driven: the node is waited for once, for the boot timeout.
 func (b *Bootstrapper) boot(ctx context.Context, name string, node SSH) error {
 	if b.manual() {
-		b.logger.Printf(
-			"%s: boot method is manual; waiting up to %s for %s to be booted from %s by hand",
-			name,
-			b.timeouts.Boot,
-			b.cfg.Machine.Address,
-			b.cfg.ISO,
+		b.logger.Info(
+			ctx,
+			fmt.Sprintf(
+				"%s: boot method is manual; waiting up to %s for %s to be booted from %s by hand",
+				name,
+				b.timeouts.Boot,
+				b.cfg.Machine.Address,
+				b.cfg.ISO,
+			),
 		)
 		if err := b.waitSSH(ctx, node); err != nil {
 			if ctx.Err() != nil {
@@ -278,13 +285,12 @@ func (b *Bootstrapper) boot(ctx context.Context, name string, node SSH) error {
 	media := b.mediaBoot()
 	op := capi.OperationFrom(ctx)
 	for attempt := 1; attempt <= b.cfg.Boot.Attempts; attempt++ {
-		b.logger.Printf(
-			"%s: booting %s from %s (attempt %d/%d)",
+		b.logger.Info(ctx, fmt.Sprintf("%s: booting %s from %s (attempt %d/%d)",
 			name,
 			b.cfg.Machine.Hostname,
 			b.cfg.ISO,
 			attempt,
-			b.cfg.Boot.Attempts,
+			b.cfg.Boot.Attempts),
 		)
 		if err := media.Boot(ctx, b.cfg.ISO); err != nil {
 			op.Eventf(
@@ -312,17 +318,20 @@ func (b *Bootstrapper) boot(ctx context.Context, name string, node SSH) error {
 			// included) for the life of the node: the cloud-config is read
 			// from the ISO at every stage, and without kairos.ram the ISO is
 			// the root filesystem too. Delete ejects it.
-			b.logger.Printf(
-				"%s: %s answers over SSH; the boot media stays attached until the node is deleted",
-				name,
-				b.cfg.Machine.Address,
+			b.logger.Info(
+				ctx,
+				fmt.Sprintf(
+					"%s: %s answers over SSH; the boot media stays attached until the node is deleted",
+					name,
+					b.cfg.Machine.Address,
+				),
 			)
 			return nil
 		}
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
-		b.logger.Printf("%s: %v", name, ErrBootTimeout)
+		b.logger.Warn(ctx, fmt.Sprintf("%s: %v", name, ErrBootTimeout))
 	}
 	return fmt.Errorf(
 		"%w after %d attempts: %w",
@@ -444,10 +453,9 @@ func (b *Bootstrapper) Delete(ctx context.Context, cluster *capi.Cluster) error 
 		name = cluster.Name
 	}
 	if b.manual() {
-		b.logger.Printf(
-			"%s: boot method is manual; power off %s by hand",
+		b.logger.Info(ctx, fmt.Sprintf("%s: boot method is manual; power off %s by hand",
 			name,
-			b.cfg.Machine.Hostname,
+			b.cfg.Machine.Hostname),
 		)
 	} else {
 		b.mediaBoot().Detach(ctx)
@@ -463,11 +471,17 @@ func (b *Bootstrapper) Delete(ctx context.Context, cluster *capi.Cluster) error 
 	}
 	if cluster != nil && cluster.KubeconfigPath != "" {
 		if err := os.Remove(cluster.KubeconfigPath); err != nil && !errors.Is(err, os.ErrNotExist) {
-			b.logger.Printf("%s: removing kubeconfig %s: %v", name, cluster.KubeconfigPath, err)
+			b.logger.Warn(
+				ctx,
+				fmt.Sprintf("%s: removing kubeconfig %s: %v", name, cluster.KubeconfigPath, err),
+			)
 		}
 	}
 	if !b.manual() {
-		b.logger.Printf("%s: live node %s powered off", name, b.cfg.Machine.Hostname)
+		b.logger.Info(
+			ctx,
+			fmt.Sprintf("%s: live node %s powered off", name, b.cfg.Machine.Hostname),
+		)
 	}
 	return nil
 }

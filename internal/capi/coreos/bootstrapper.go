@@ -7,7 +7,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"log"
 	"net"
 	"net/http"
 	"os"
@@ -20,6 +19,7 @@ import (
 	"github.com/tinkerbell-community/terraform-provider-capi/internal/capi"
 	"github.com/tinkerbell-community/terraform-provider-capi/internal/capi/addons"
 	"github.com/tinkerbell-community/terraform-provider-capi/internal/capi/bmc"
+	"github.com/tinkerbell-community/terraform-provider-capi/internal/capi/logging"
 )
 
 // Timeouts bounds each phase of a create.
@@ -105,8 +105,14 @@ func WithAddonInstaller(a capi.AddonInstaller) Option {
 	return func(bs *Bootstrapper) { bs.addons = a }
 }
 
-// WithLogger sets the logger.
-func WithLogger(l *log.Logger) Option { return func(bs *Bootstrapper) { bs.logger = l } }
+// WithLogger sets the logger (logging.Nop by default).
+func WithLogger(l logging.Logger) Option {
+	return func(bs *Bootstrapper) {
+		if l != nil {
+			bs.logger = l
+		}
+	}
+}
 
 // WithTimeouts overrides phase timeouts; zero fields keep their defaults.
 func WithTimeouts(t Timeouts) Option { return func(bs *Bootstrapper) { bs.timeouts = t } }
@@ -129,7 +135,7 @@ type Bootstrapper struct {
 	client   bmc.Client
 	kube     KubeFactory
 	addons   capi.AddonInstaller
-	logger   *log.Logger
+	logger   logging.Logger
 	timeouts Timeouts
 	tempDir  string
 	workDir  string
@@ -152,7 +158,7 @@ func New(cfg Config, opts ...Option) *Bootstrapper {
 	}
 	b.timeouts = b.timeouts.withDefaults(cfg.Boot.Timeout)
 	if b.logger == nil {
-		b.logger = log.New(os.Stderr, "[coreos-bootstrap] ", log.LstdFlags)
+		b.logger = logging.Nop()
 	}
 	if b.client == nil && !b.cfg.manual() {
 		b.client = bmc.New(cfg.Machine.BMC, b.logger)
@@ -279,10 +285,13 @@ func (b *Bootstrapper) Create(
 	}
 
 	if b.answers(ctx, kube) {
-		b.logger.Printf(
-			"%s: %s already answers with this cluster's credentials; reusing the live node",
-			name,
-			b.server(),
+		b.logger.Info(
+			ctx,
+			fmt.Sprintf(
+				"%s: %s already answers with this cluster's credentials; reusing the live node",
+				name,
+				b.server(),
+			),
 		)
 		capi.OperationFrom(ctx).Eventf(
 			capi.EventNormal,
@@ -309,11 +318,10 @@ func (b *Bootstrapper) Create(
 			return fail("addons", cluster, err)
 		}
 	}
-	b.logger.Printf(
-		"%s: live node %s ready (kubeconfig: %s)",
+	b.logger.Info(ctx, fmt.Sprintf("%s: live node %s ready (kubeconfig: %s)",
 		name,
 		b.cfg.Machine.Address,
-		kubeconfigPath,
+		kubeconfigPath),
 	)
 	return cluster, nil
 }
@@ -345,12 +353,11 @@ func (b *Bootstrapper) waitAPI(
 		}
 		if now := time.Now(); now.Sub(last) >= b.timeouts.Progress {
 			last = now
-			b.logger.Printf(
-				"%s: waiting for %s to answer (%s of %s)",
+			b.logger.Debug(ctx, fmt.Sprintf("%s: waiting for %s to answer (%s of %s)",
 				name,
 				b.server(),
 				now.Sub(start).Round(time.Second),
-				timeout,
+				timeout),
 			)
 		}
 		return false, nil
@@ -383,7 +390,7 @@ func (b *Bootstrapper) buildISO(ctx context.Context, name string, p *PKI) (strin
 		Dir:    b.cfg.CacheDir,
 		Client: b.http,
 		Logf: func(format string, args ...any) {
-			b.logger.Printf(name+": "+format, args...)
+			b.logger.Debug(ctx, fmt.Sprintf(name+": "+format, args...))
 		},
 	}
 	stock, err := fetcher.Fetch(fctx, b.cfg.ISO.URL, b.cfg.ISO.SHA256)
@@ -400,7 +407,7 @@ func (b *Bootstrapper) buildISO(ctx context.Context, name string, p *PKI) (strin
 	}); err != nil {
 		return "", false, err
 	}
-	b.logger.Printf("%s: customized ISO written to %s", name, dst)
+	b.logger.Info(ctx, fmt.Sprintf("%s: customized ISO written to %s", name, dst))
 	capi.OperationFrom(ctx).Eventf(
 		capi.EventNormal,
 		"ISOBuilt",
@@ -435,12 +442,15 @@ func (b *Bootstrapper) boot(
 	}
 
 	if b.cfg.manual() {
-		b.logger.Printf(
-			"%s: boot method is manual; waiting up to %s for %s to be booted by hand from %s",
-			name,
-			b.timeouts.Boot,
-			b.cfg.Machine.Hostname,
-			iso,
+		b.logger.Info(
+			ctx,
+			fmt.Sprintf(
+				"%s: boot method is manual; waiting up to %s for %s to be booted by hand from %s",
+				name,
+				b.timeouts.Boot,
+				b.cfg.Machine.Hostname,
+				iso,
+			),
 		)
 		return true, b.waitAPI(ctx, name, kube, b.timeouts.Boot)
 	}
@@ -459,7 +469,7 @@ func (b *Bootstrapper) boot(
 			b.cfg.Serve.URL,
 			name+".iso",
 			iso,
-			func(format string, args ...any) { b.logger.Printf(name+": "+format, args...) },
+			func(format string, args ...any) { b.logger.Debug(ctx, fmt.Sprintf(name+": "+format, args...)) },
 		)
 		if err != nil {
 			return false, err
@@ -476,13 +486,12 @@ func (b *Bootstrapper) boot(
 	defer media.Release()
 	op := capi.OperationFrom(ctx)
 	for attempt := 1; attempt <= b.cfg.Boot.Attempts; attempt++ {
-		b.logger.Printf(
-			"%s: booting %s from %s (attempt %d/%d)",
+		b.logger.Info(ctx, fmt.Sprintf("%s: booting %s from %s (attempt %d/%d)",
 			name,
 			b.cfg.Machine.Hostname,
 			source,
 			attempt,
-			b.cfg.Boot.Attempts,
+			b.cfg.Boot.Attempts),
 		)
 		if err := media.BootImage(ctx, img); err != nil {
 			if errors.Is(err, bmc.ErrNoISOURL) {
@@ -509,18 +518,24 @@ func (b *Bootstrapper) boot(
 			b.cfg.Boot.Attempts,
 		)
 		if err := b.waitAPI(ctx, name, kube, b.timeouts.Boot); err == nil {
-			b.logger.Printf(
-				"%s: %s answers; the node runs from RAM and no longer reads the media: ejecting it",
-				name,
-				b.server(),
+			b.logger.Info(
+				ctx,
+				fmt.Sprintf(
+					"%s: %s answers; the node runs from RAM and no longer reads the media: ejecting it",
+					name,
+					b.server(),
+				),
 			)
 			// The image holds the CA keys: off the BMC now, not at the
 			// pivot. Delete ejects again if this fails.
 			if err := media.Unmount(ctx); err != nil {
-				b.logger.Printf(
-					"%s: ejecting the media failed (it holds the cluster's CA keys; destroying the bootstrap ejects it again): %v",
-					name,
-					err,
+				b.logger.Warn(
+					ctx,
+					fmt.Sprintf(
+						"%s: ejecting the media failed (it holds the cluster's CA keys; destroying the bootstrap ejects it again): %v",
+						name,
+						err,
+					),
 				)
 				op.Eventf(
 					capi.EventWarning,
@@ -541,7 +556,7 @@ func (b *Bootstrapper) boot(
 		} else if ctx.Err() != nil {
 			return true, ctx.Err()
 		}
-		b.logger.Printf("%s: %v", name, ErrBootTimeout)
+		b.logger.Warn(ctx, fmt.Sprintf("%s: %v", name, ErrBootTimeout))
 	}
 	return true, fmt.Errorf(
 		"%w after %d attempts: %w",
@@ -585,10 +600,9 @@ func (b *Bootstrapper) Delete(ctx context.Context, cluster *capi.Cluster) error 
 		name = cluster.Name
 	}
 	if b.cfg.manual() {
-		b.logger.Printf(
-			"%s: boot method is manual; power off %s by hand",
+		b.logger.Info(ctx, fmt.Sprintf("%s: boot method is manual; power off %s by hand",
 			name,
-			b.cfg.Machine.Hostname,
+			b.cfg.Machine.Hostname),
 		)
 	} else {
 		b.mediaBoot().Detach(ctx)
@@ -615,11 +629,14 @@ func (b *Bootstrapper) Delete(ctx context.Context, cluster *capi.Cluster) error 
 			continue
 		}
 		if err := os.Remove(p); err != nil && !errors.Is(err, os.ErrNotExist) {
-			b.logger.Printf("%s: removing %s: %v", name, p, err)
+			b.logger.Warn(ctx, fmt.Sprintf("%s: removing %s: %v", name, p, err))
 		}
 	}
 	if !b.cfg.manual() {
-		b.logger.Printf("%s: live node %s powered off", name, b.cfg.Machine.Hostname)
+		b.logger.Info(
+			ctx,
+			fmt.Sprintf("%s: live node %s powered off", name, b.cfg.Machine.Hostname),
+		)
 	}
 	return nil
 }

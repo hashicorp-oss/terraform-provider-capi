@@ -8,8 +8,6 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
-	"log"
-	"os"
 	"strings"
 	"time"
 
@@ -289,7 +287,7 @@ func (r *hardwareResource) Configure(
 	r.pd = pd
 	if r.power == nil {
 		r.power = func(creds bmc.Credentials) bmc.Client {
-			return bmc.New(creds, log.New(os.Stderr, "[bmc] ", log.LstdFlags))
+			return bmc.New(creds, newEngineLogger())
 		}
 	}
 }

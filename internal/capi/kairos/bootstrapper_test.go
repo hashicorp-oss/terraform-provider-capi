@@ -10,8 +10,6 @@ import (
 	"encoding/pem"
 	"errors"
 	"fmt"
-	"io"
-	"log"
 	"os"
 	"path/filepath"
 	"strings"
@@ -21,6 +19,7 @@ import (
 
 	"github.com/tinkerbell-community/terraform-provider-capi/internal/capi"
 	"github.com/tinkerbell-community/terraform-provider-capi/internal/capi/bmc"
+	"github.com/tinkerbell-community/terraform-provider-capi/internal/capi/logging"
 	"golang.org/x/crypto/ssh"
 	"k8s.io/client-go/tools/clientcmd"
 )
@@ -328,7 +327,7 @@ func newHarness(t *testing.T, cfg Config, client bmc.Client, node *fakeNode) *ha
 		WithSSHFactory(func(SSHConfig, string) SSH { return node }),
 		WithKubeFactory(func(string) (Kube, error) { return h.kube, nil }),
 		WithAddonInstaller(h.installer),
-		WithLogger(log.New(io.Discard, "", 0)),
+		WithLogger(logging.Nop()),
 		WithTempDir(h.dir),
 		WithTimeouts(Timeouts{
 			Kubeconfig: time.Second,

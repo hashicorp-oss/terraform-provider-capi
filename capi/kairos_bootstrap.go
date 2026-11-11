@@ -6,8 +6,6 @@ package capi
 import (
 	"context"
 	"fmt"
-	"log"
-	"os"
 	"time"
 
 	"github.com/hashicorp/terraform-plugin-framework/diag"
@@ -26,7 +24,7 @@ func (r *clusterResource) managerFor(
 	ctx context.Context,
 	data *clusterResourceModel,
 ) (*capi.Manager, diag.Diagnostics) {
-	logger := log.New(os.Stderr, "[capi-tf] ", log.LstdFlags)
+	logger := newEngineLogger()
 	var bootstrapper capi.Bootstrapper
 	var diags diag.Diagnostics
 	switch bootstrapType(ctx, data) {
