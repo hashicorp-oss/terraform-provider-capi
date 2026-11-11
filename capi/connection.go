@@ -189,9 +189,18 @@ func writeConnection(cfg *clientcmdapi.Config) (*managementConnection, error) {
 	if err := os.WriteFile(path, data, 0o600); err != nil {
 		return nil, fmt.Errorf("writing the management kubeconfig: %w", err)
 	}
+	restCfg, err := clientcmd.NewDefaultClientConfig(*cfg, &clientcmd.ConfigOverrides{}).
+		ClientConfig()
+	if err != nil {
+		return nil, fmt.Errorf("building the management connection: %w", err)
+	}
 	return &managementConnection{
 		KubeconfigPath: path,
-		Cluster:        &capi.Cluster{Name: "management", KubeconfigPath: path},
+		Cluster: &capi.Cluster{
+			Name:           "management",
+			KubeconfigPath: path,
+			RESTConfig:     restCfg,
+		},
 	}, nil
 }
 

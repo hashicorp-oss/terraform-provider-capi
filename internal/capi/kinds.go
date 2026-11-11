@@ -12,11 +12,8 @@ import (
 	"unicode"
 
 	apiextv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
-	apiextclient "k8s.io/apiextensions-apiserver/pkg/client/clientset/clientset"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/version"
-	"k8s.io/client-go/tools/clientcmd"
 	clusterctlv1 "sigs.k8s.io/cluster-api/cmd/clusterctl/api/v1alpha3"
 )
 
@@ -72,23 +69,14 @@ type CRDKindResolver struct{}
 // NewCRDKindResolver returns a resolver backed by the apiextensions API.
 func NewCRDKindResolver() *CRDKindResolver { return &CRDKindResolver{} }
 
-// Kinds implements KindResolver.
+// Kinds implements KindResolver through the cluster's shared connection
+// (DefaultClientCache), whose catalog is revalidated per call.
 func (r *CRDKindResolver) Kinds(ctx context.Context, mgmt *Cluster) (*KindCatalog, error) {
-	cfg, err := clientcmd.BuildConfigFromFlags("", mgmt.KubeconfigPath)
+	client, err := NewObjectClient(mgmt, DefaultFieldManager)
 	if err != nil {
-		return nil, fmt.Errorf("loading kubeconfig: %w", err)
+		return nil, err
 	}
-	cs, err := apiextclient.NewForConfig(cfg)
-	if err != nil {
-		return nil, fmt.Errorf("creating apiextensions client: %w", err)
-	}
-	list, err := cs.ApiextensionsV1().
-		CustomResourceDefinitions().
-		List(ctx, metav1.ListOptions{LabelSelector: providerLabel})
-	if err != nil {
-		return nil, fmt.Errorf("listing CRDs: %w", err)
-	}
-	return NewKindCatalog(list.Items), nil
+	return client.Catalog(ctx)
 }
 
 // KindCatalog resolves provider kinds and API versions from the CRDs

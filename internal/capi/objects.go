@@ -11,19 +11,13 @@ import (
 	"strings"
 	"time"
 
-	apiextv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	meta_v1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
-	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	k8stypes "k8s.io/apimachinery/pkg/types"
-	"k8s.io/client-go/discovery"
-	"k8s.io/client-go/discovery/cached/memory"
 	"k8s.io/client-go/dynamic"
-	"k8s.io/client-go/restmapper"
-	"k8s.io/client-go/tools/clientcmd"
 )
 
 // ErrObjectNotFound is returned when an object, or the CRD that would serve
@@ -49,24 +43,22 @@ type ObjectClient struct {
 	// kinds, when set, serves Catalog instead of the cluster's CRDs
 	// (WithKindResolver).
 	kinds KindResolver
+	// conn, when set, is the shared connection whose catalog Catalog
+	// returns (revalidated per call).
+	conn *connection
 }
 
-// NewObjectClient connects to a cluster's API with client-go.
+// NewObjectClient connects to a cluster's API with client-go, sharing the
+// connection's clients and kind catalog with every other client of the
+// same connection in the process (DefaultClientCache).
 func NewObjectClient(cluster *Cluster, fieldManager string) (*ObjectClient, error) {
-	cfg, err := clientcmd.BuildConfigFromFlags("", cluster.KubeconfigPath)
+	cn, err := DefaultClientCache.connection(cluster)
 	if err != nil {
-		return nil, fmt.Errorf("loading kubeconfig of %s: %w", cluster.Name, err)
+		return nil, err
 	}
-	dyn, err := dynamic.NewForConfig(cfg)
-	if err != nil {
-		return nil, fmt.Errorf("creating dynamic client for %s: %w", cluster.Name, err)
-	}
-	disc, err := discovery.NewDiscoveryClientForConfig(cfg)
-	if err != nil {
-		return nil, fmt.Errorf("creating discovery client for %s: %w", cluster.Name, err)
-	}
-	mapper := restmapper.NewDeferredDiscoveryRESTMapper(memory.NewMemCacheClient(disc))
-	return NewObjectClientFor(cluster, dyn, mapper, mapper.Reset, fieldManager), nil
+	client := NewObjectClientFor(cluster, cn.dyn, cn.mapper, cn.mapper.Reset, fieldManager)
+	client.conn = cn
+	return client, nil
 }
 
 // NewObjectClientFor builds an ObjectClient on an existing dynamic client and
@@ -494,23 +486,11 @@ func (c *ObjectClient) Catalog(ctx context.Context) (*KindCatalog, error) {
 	if c.kinds != nil {
 		return c.kinds.Kinds(ctx, c.cluster)
 	}
-	list, err := c.dyn.Resource(crdsGVR).
-		List(ctx, meta_v1.ListOptions{LabelSelector: providerLabel})
-	if err != nil {
-		return nil, fmt.Errorf("listing CRDs on %s: %w", c.cluster.Name, err)
+	if c.conn != nil {
+		return c.conn.kinds(ctx, c.cluster.Name)
 	}
-	crds := make([]apiextv1.CustomResourceDefinition, 0, len(list.Items))
-	for i := range list.Items {
-		var crd apiextv1.CustomResourceDefinition
-		if err := runtime.DefaultUnstructuredConverter.FromUnstructured(
-			list.Items[i].Object,
-			&crd,
-		); err != nil {
-			return nil, fmt.Errorf("decoding CRD %s: %w", list.Items[i].GetName(), err)
-		}
-		crds = append(crds, crd)
-	}
-	return NewKindCatalog(crds), nil
+	catalog, _, err := listCatalog(ctx, c.dyn, c.cluster.Name)
+	return catalog, err
 }
 
 func allTrue(obj *unstructured.Unstructured, conditions []string) bool {

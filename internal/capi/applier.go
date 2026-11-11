@@ -368,16 +368,20 @@ func (a *DynamicApplier) clusters(
 	cluster *Cluster,
 	namespace string,
 ) (dynamic.ResourceInterface, error) {
-	dynClient, err := buildDynamicClient(cluster.KubeconfigPath)
+	client, err := NewObjectClient(cluster, a.fieldManager)
 	if err != nil {
 		return nil, err
 	}
-	coreVersion, err := coreClusterVersion(ctx, dynClient)
+	catalog, err := client.Catalog(ctx)
+	if err != nil {
+		return nil, err
+	}
+	coreVersion, err := catalog.CoreVersion()
 	if err != nil {
 		return nil, err
 	}
 	if namespace == "" {
 		namespace = "default"
 	}
-	return dynClient.Resource(clustersGVR(coreVersion)).Namespace(namespace), nil
+	return client.dyn.Resource(clustersGVR(coreVersion)).Namespace(namespace), nil
 }

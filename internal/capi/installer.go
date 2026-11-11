@@ -62,6 +62,9 @@ func installedProviders(
 // refusing to install it over the one there. This corresponds to EKS
 // Anywhere's installCAPIComponentsTask.
 func (i *ClusterctlInstaller) Init(ctx context.Context, cluster *Cluster, opts InitOptions) error {
+	// Providers installed, upgraded or removed change the API and the CRDs
+	// every shared client of the connection knows.
+	defer DefaultClientCache.Invalidate(cluster)
 	fail := func(err error) error {
 		return &CAPIError{
 			Operation: "init",
@@ -198,6 +201,9 @@ func (i *ClusterctlInstaller) Upgrade(
 	cluster *Cluster,
 	opts UpgradeOptions,
 ) error {
+	// Providers installed, upgraded or removed change the API and the CRDs
+	// every shared client of the connection knows.
+	defer DefaultClientCache.Invalidate(cluster)
 	fail := func(err error) error {
 		return &CAPIError{
 			Operation: "upgrade",
@@ -245,6 +251,9 @@ func (i *ClusterctlInstaller) Uninstall(
 	cluster *Cluster,
 	opts UninstallOptions,
 ) error {
+	// Providers installed, upgraded or removed change the API and the CRDs
+	// every shared client of the connection knows.
+	defer DefaultClientCache.Invalidate(cluster)
 	fail := func(err error) error {
 		return &CAPIError{
 			Operation: "delete-providers",

@@ -15,7 +15,6 @@ import (
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/version"
 	"k8s.io/client-go/dynamic"
-	"k8s.io/client-go/tools/clientcmd"
 )
 
 // DynamicWaiter waits for cluster readiness using the client-go dynamic client.
@@ -852,11 +851,8 @@ func hasCondition(obj *unstructured.Unstructured, conditionType, status string) 
 	return false
 }
 
-// buildDynamicClient creates a dynamic client from a kubeconfig path.
+// buildDynamicClient is the shared dynamic client of the connection a
+// kubeconfig file names (DefaultClientCache).
 func buildDynamicClient(kubeconfigPath string) (dynamic.Interface, error) {
-	config, err := clientcmd.BuildConfigFromFlags("", kubeconfigPath)
-	if err != nil {
-		return nil, fmt.Errorf("loading kubeconfig: %w", err)
-	}
-	return dynamic.NewForConfig(config)
+	return DefaultClientCache.Dynamic(&Cluster{KubeconfigPath: kubeconfigPath})
 }

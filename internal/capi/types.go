@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/tinkerbell-community/terraform-provider-capi/internal/capi/logging"
+	"k8s.io/client-go/rest"
 	clusterctlv1 "sigs.k8s.io/cluster-api/cmd/clusterctl/api/v1alpha3"
 )
 
@@ -18,6 +19,11 @@ type Cluster struct {
 
 	// KubeconfigPath is the path to the kubeconfig file for this cluster.
 	KubeconfigPath string
+
+	// RESTConfig, when set, is the connection already built from the
+	// kubeconfig, so the engine's clients need not load the file again
+	// (ClientCache.RESTConfig); clusterctl still reads the file.
+	RESTConfig *rest.Config
 
 	// Namespace is the namespace where CAPI resources are managed.
 	Namespace string
