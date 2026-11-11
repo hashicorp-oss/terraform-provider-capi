@@ -1,9 +1,10 @@
 # Provider audit, 2026-11-10: findings, fixes and proposal
 
-Status: audit complete, first fix pass merged, second fix pass in flight,
-proposal open. Base commit `fe8404b` (branch `feat/talos-example-current-shape`);
-the fixes are `fe8404b..87aca1b`. Line numbers in the audit are from the base;
-this document locates code by name.
+Status: audit complete; three fix passes merged; the proposal (§4) and the
+open questions (§5) were approved as a whole on 2026-11-10 and are
+implemented (§1.5). Base commit `fe8404b` (branch
+`feat/talos-example-current-shape`). Line numbers in the audit are from the
+base; this document locates code by name.
 
 For engineers who know terraform-plugin-framework but not this codebase: the
 provider package is `capi/` (one `<thing>_resource.go` per resource), the
@@ -11,7 +12,6 @@ engine is `internal/capi` (`Manager`, `ObjectClient`, bootstrappers), and
 `.claude/CLAUDE.md` is the implementation guide. `capi_cluster` is the root
 resource; every other resource takes `cluster = capi_cluster.<name>.ref`.
 
-<!-- pending: seams-and-cleanups, status-observations (second fix pass commits; fill in §1.3 and the table in §3) -->
 
 ## 1. Method
 
@@ -92,9 +92,86 @@ is self-contained and small.
 
 ### 1.4 Not done anywhere
 
-`make generate` was run after the second pass. Nothing was run
-against a cluster; the findings that need a live check are flagged in §3 and
-§5.
+Nothing was run against a cluster; the findings that need a live check are
+flagged in §3 and §5, and §1.6 lists them.
+
+### 1.5 Third pass: the proposal, implemented (2026-11-10)
+
+The owner approved §4 and §5 as a whole. Everything below landed on the
+branch after `1a02a97`, by hand, each item with its tests; the §3 table rows
+are not rewritten, this list is the status of record.
+
+- The two deferred items: `status`/`conditions` fresh after a changing
+  update (`d1ee6bc`, per-resource `<resource>ManifestInputs`) and the
+  table-driven lifecycle suite for the six object resources
+  (`068fb7f`, `capi/lifecycle_test.go`). `providerData` was kept rather
+  than removed: §4.4 wanted a provider-held cache, which is now the engine's
+  `DefaultClientCache`, so the struct stays empty by design.
+- §4.3: `capi/lifecycle.go` (`runCreate`/`runUpdate`/`runDelete`) with the
+  six resources on it (`55a1d2d`); `cluster_resource.go` split along its
+  markers into `cluster_resource_schema.go`, `cluster_validation.go`,
+  `cluster_connection.go` and `cluster_resource_types.go` (`a164ba7`, pure
+  moves).
+- §4.2: `GetClusterInfo` reads `LiveInputs` (the control plane by
+  `ObjectClient.GetByGroupKind` in direct mode) and `capi_cluster` Read
+  refreshes `kubernetes_version`, `control_plane.replicas`, `network` and
+  `variables`, projected onto what the configuration set (`ea91acd`,
+  `capi/cluster_drift.go`).
+- §4.6: `infrastructure.kind`, `control_plane.kind`, `class.bootstrap.kind`
+  and the node group's `infrastructure.kind`/`bootstrap.kind`;
+  `KindCatalog.ResolveAs`; the kinds in use recorded in the templates
+  record (`Kinds`) and by import; a heuristic that drifts from the record is
+  refused naming the attribute; a kind change against the record replaces
+  (`ec21d70`).
+- §4.7: `BootstrapName(namespace, name)`; a resume reuses the recorded name
+  (`c099289`).
+- §4.1: `internal/capi/logging` (`Logger`, `Nop`, `Std`), every engine
+  package on it, 93 sites levelled, phases logged with a `phase` field, the
+  provider's `engineLogger` over the tflog subsystem `engine` with
+  `resource`/`cluster`/`namespace` set per RPC (`0e0da47`).
+- §4.4: `ClientCache` (`DefaultClientCache`, `Fingerprint`), catalog
+  revalidation by CRD metadata, invalidation after clusterctl changes,
+  `Cluster.RESTConfig`, the applier/waiter/quiescer/node-stack clients
+  through it, `Describe` through a shared controller-runtime client on
+  clusterctl's scheme (`d33435e`). The measurement gate (§4.4 "before
+  starting") was not run; the design does not depend on it.
+- §4.8: `%w: %w` at the seven sites; typed checks in
+  `isRetryableMoveError`; the manages-itself probe failure at WARN with its
+  elapsed time; `ErrBootstrapLeft` from the reverse pivot, a warning on the
+  resource; `bmc.RedactedURL` for the Kairos events and the AMT log;
+  `management.bootstrap.kind = { node_image }` (and
+  `BootstrapOptions.KubernetesVersion` removed); the tuning-only update
+  (`management.bootstrap`/`timeouts`) that applies nothing; the workload
+  init pinned to the bootstrap's inventory (`pinnedToInstalled`); the BMC
+  media probe before the ISO build (`bmc.MediaProber`); the checkpoint
+  kubeconfig refreshed by Read with a 30-day expiry warning (`be8dc4d`).
+- §4.5: destructive-path suites through the provider server
+  (`capi/dependents_lifecycle_test.go`: CRS prune on destroy with a workload
+  fake through `ObjectClient.WithWorkloadClients`, HelmChartProxy
+  `force_delete` stripping orphaned releases, the topology node group's
+  deletion wait, `capi_object` Delete), `capi_cluster` Create for an
+  external cluster through the server (`cluster_create_test.go`), the
+  applier on a fake (`DynamicApplier.WithClients`), the Helm SDK client over
+  an in-memory store (`SDKHelmClient.WithConfiguration`), and
+  `acctest.yaml` standing its own kind + CAPD cluster up (nightly and by
+  hand, `.github/kind/capd.yaml`, `capi/dependents_acc_test.go` importing by
+  ID and by identity).
+- The stale `talos-self-managed-workflow` guide was rewritten for the
+  current shape.
+
+### 1.6 Still to check live
+
+- A label change on a CAPT-provisioned Hardware (`590c379`).
+- `pinInstalledVersions` with a `fetch_config.url` embedding another tag
+  (`f6bcbf0`).
+- `KindBootstrapper.Kubeconfig` against a real kind (`KIND_E2E=1`).
+- A `fail` create after the manifest on hardware (`releaseAppliedCluster`).
+- The in-place `references`/`vars` behaviour of CABPT v0.10.4 on talos.
+- The acceptance workflow's first runs (restore `pull_request` after three).
+- The refresh drift (§4.2) on the talos example: `terraform plan` after the
+  import must stay empty.
+- The client cache under Terraform's parallelism on a real API server
+  (shared mapper; `TF_LOG=TRACE` request counts before and after).
 
 ## 2. Assessment by dimension
 
@@ -892,6 +969,15 @@ Engine (`internal/capi`):
   removed rufio).
 
 ## 5. Open questions for the owner
+
+All nine were answered "approved as proposed" on 2026-11-10: the changelog
+keeps its history until a first release; the `docker` resolution change
+stays and §4.6 is implemented; Read errors on an unreachable management
+cluster (the live-node warning stays as it is); the `providers_adopted`
+format stays; the kind kubeconfig path stays; the five-minute
+`releaseAppliedCluster` budget stays; the `control-plane` alias stays; the
+bootstrap examples stay on the resource page; the §4.4 measurement was
+waived (the cache does not depend on it, §1.5).
 
 1. **Changelog shape** (`structure-conventions[9]`): the single
    `[Unreleased]` section carries breaking changes between schema versions

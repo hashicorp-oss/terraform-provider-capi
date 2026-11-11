@@ -61,12 +61,12 @@ resource "capi_machine_health_check" "control_plane" {
 
 ### Read-Only
 
-- `conditions` (Attributes List) The object's conditions: refreshed by every read, carried over unchanged by a plan. (see [below for nested schema](#nestedatt--conditions))
+- `conditions` (Attributes List) The object's conditions: refreshed by every read; an update that changes what it renders from returns it fresh, any other plan carries it over unchanged. (see [below for nested schema](#nestedatt--conditions))
 - `id` (String) The ID of this resource.
 - `last_operation` (Attributes) What the last create or update did: the `action`, how it ended (`outcome`), when, every wait it ran, what kept it from finishing (`failures`) and what it did along the way (`events`). Unknown in a plan that creates or updates the resource, unchanged by refresh, null after an import. A failed update records it, alone, into the prior state: every other attribute keeps its value and the next plan still shows the pending change. Lists keep the latest entries: up to 20 waits, 20 failures and 25 events, the first event saying how many were dropped. (see [below for nested schema](#nestedatt--last_operation))
 - `manifest` (String) The applied object as YAML. Kept as it is by an update that changes nothing it renders from.
 - `namespace` (String) Namespace of the check: the Cluster's (`cluster.namespace`).
-- `status` (Attributes) The object's status: refreshed by every read, carried over unchanged by a plan. (see [below for nested schema](#nestedatt--status))
+- `status` (Attributes) The object's status: refreshed by every read; an update that changes what it renders from returns it fresh, any other plan carries it over unchanged. (see [below for nested schema](#nestedatt--status))
 
 <a id="nestedatt--cluster"></a>
 ### Nested Schema for `cluster`

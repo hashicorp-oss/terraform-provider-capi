@@ -1,360 +1,122 @@
 ---
-page_title: "Talos Self-Managed Cluster Workflow"
+page_title: "Self-Managed Cluster Workflow"
 subcategory: "Guides"
 description: |-
-  Provision a self-managed bare-metal or virtual cluster using a temporary Talos bootstrap node, CAPI components, optional Helm addon customization, and automatic pivot.
+  How a capi_cluster with management.self_managed = true stands itself up: the disposable bootstrap cluster, the phases, the handover and pivot, resuming a create that stopped, and what a destroy does.
 ---
 
-# Talos Self-Managed Cluster Workflow
+# Self-Managed Cluster Workflow
 
-This guide describes the recommended workflow for creating a fully self-managed
-cluster using a temporary Talos-based bootstrap node. The bootstrap node exists
-only long enough to provision the target cluster, move all CAPI management
-resources into it, and then destroy itself — never to be spun up again unless
-full re-provisioning is required.
-
-## Overview
-
-```
-┌────────────────────────────────────────────────────────────────────┐
-│  Step 1   Start temporary Talos cluster (Docker or QEMU)          │
-│  Step 2   clusterctl init — install CAPI + providers + addons     │
-│  Step 3   (Optional) Install Helm addon provider for day-2 setup  │
-│  Step 4   Apply CAPI cluster manifests — target cluster goes live │
-│  Step 5   clusterctl move — pivot resources → destroy bootstrap   │
-└────────────────────────────────────────────────────────────────────┘
-```
-
-After step 5 completes, the target cluster is fully self-managing.
-The bootstrap node is deleted and is not required for ongoing operation.
-
-## Workflow Detail
-
-### Step 1 — Start a Temporary Talos Bootstrap Cluster
-
-Create a short-lived Talos cluster that serves as the initial CAPI management
-plane. This cluster can run on Docker (fastest for CI/dev) or QEMU (closer to
-bare-metal). It does not need to be long-lived or highly available — a single
-control-plane node is sufficient.
-
-**Docker (recommended for development):**
-
-```bash
-# Create an ephemeral single-node Talos cluster
-talosctl cluster create \
-  --name capi-bootstrap \
-  --provisioner docker \
-  --controlplanes 1 \
-  --workers 0
-
-# Export the kubeconfig
-talosctl kubeconfig --nodes 10.5.0.2 --force /tmp/capi-bootstrap.kubeconfig
-```
-
-**QEMU (recommended for production/bare-metal parity):**
-
-```bash
-talosctl cluster create \
-  --name capi-bootstrap \
-  --provisioner qemu \
-  --controlplanes 1 \
-  --workers 0 \
-  --cpus 2 \
-  --memory 4096
-
-talosctl kubeconfig --nodes 10.5.0.2 --force /tmp/capi-bootstrap.kubeconfig
-```
-
-At this point you have a running Kubernetes API on the bootstrap node with a
-kubeconfig at `/tmp/capi-bootstrap.kubeconfig`.
-
-### Step 2 — Install CAPI Components on the Bootstrap Cluster
-
-Run `clusterctl init` against the bootstrap cluster to install the core CAPI
-controller, the infrastructure provider, and the bootstrap/control-plane
-providers. After this step, the bootstrap cluster is capable of provisioning
-new workload clusters.
-
-In Terraform, the `capi_cluster` resource handles this automatically unless
-`management.skip_init = true`. If you are driving the workflow manually:
-
-```bash
-clusterctl init \
-  --kubeconfig /tmp/capi-bootstrap.kubeconfig \
-  --core cluster-api:v1.12.2 \
-  --bootstrap talos:v0.6.7 \
-  --control-plane talos:v0.6.7 \
-  --infrastructure tinkerbell:v0.5.4
-```
-
-Wait for all provider pods to become `Ready`:
-
-```bash
-kubectl --kubeconfig /tmp/capi-bootstrap.kubeconfig \
-  get pods -A -l clusterctl.cluster.x-k8s.io
-```
-
-### Step 3 — (Optional) Install the Helm Addon Provider
-
-The [CAPI Helm addon provider](https://github.com/kubernetes-sigs/cluster-api-addon-provider-helm)
-lets you declaratively install Helm charts on the target cluster as part of the
-CAPI reconciliation loop. It runs as a controller on the management cluster and
-watches `HelmChartProxy` and `HelmReleaseProxy` resources.
-
-**Why this matters for bootstrap workflows:**
-
-When the Helm addon provider is installed on the bootstrap cluster, any
-`HelmChartProxy` resources you create will be included in the `clusterctl move`
-object graph — they carry the
-`clusterctl.cluster.x-k8s.io/move` label and are automatically transferred to
-the target cluster. This means:
-
-1. You install the Helm addon on the bootstrap cluster **once**.
-2. Create `HelmChartProxy` resources for everything the target cluster needs
-   (CNI, CSI, ingress controllers, monitoring, GitOps agents, etc.).
-3. When the pivot happens, those `HelmChartProxy` resources move with the
-   cluster objects. The addon controller on the **target** cluster picks them up
-   and continues reconciling — no second installation step required.
-
-```bash
-# Install the Helm addon provider alongside the other providers
-clusterctl init \
-  --kubeconfig /tmp/capi-bootstrap.kubeconfig \
-  --addon helm:v0.2.6
-```
-
-Or in Terraform, add it to the `addon` provider map — CAPI treats addon
-providers as regular providers during init. Providers are keyed by name, like
-the cluster-api-operator Helm values; `fetch_config.owner` points at a fork and
-the release URL is derived from clusterctl's built-in repository name:
+A self-managed cluster hosts its own Cluster API management plane. Nothing
+can create it before it exists, so `capi_cluster` stands up a disposable
+bootstrap cluster, builds the cluster from it, moves management into the
+cluster and deletes the bootstrap. One apply does all of it; a create that
+stops partway resumes from where it stopped.
 
 ```hcl
-resource "capi_cluster" "workload" {
-  name               = "production"
-  kubernetes_version = "v1.31.0"
-
-  infrastructure = { tinkerbell = { version = "v0.5.4" } }
-  bootstrap      = { talos = { version = "v0.6.7" } }
-  control_plane  = { talos = { version = "v0.6.7" } }
-  core           = { cluster-api = { version = "v1.12.2" } }
-  addon          = { helm = { version = "v0.2.6" } }
-
-  topology = {
-    control_plane = { replicas = 3 }
-    workers = {
-      machine_deployments = [{ name = "md-0", replicas = 3 }]
-    }
-  }
+resource "capi_cluster" "prod" {
+  name               = "prod"
+  namespace          = "tinkerbell"
+  kubernetes_version = "v1.37.0"
 
   management = {
     self_managed = true
-  }
-
-  wait = {
-    enabled = true
-    timeout = "45m"
-  }
-}
-```
-
-For the Talos bootstrap (in-place) path, the `capi_cluster` `cni` block is the
-turnkey way to swap flannel for Cilium — it disables Talos's built-in CNI and
-kube-proxy and installs Cilium with kube-proxy replacement:
-
-```hcl
-  cni = {
-    provider = "cilium"
-    version  = "1.18.0"
-    # values = yamlencode({ hubble = { relay = { enabled = true } } })
-  }
-```
-
-For a pivoted CAPT workload cluster, use `HelmChartProxy` resources instead so
-they transfer during the pivot.
-
-Then apply `HelmChartProxy` resources to the bootstrap cluster before the pivot
-completes:
-
-```yaml
-apiVersion: addons.cluster.x-k8s.io/v1alpha1
-kind: HelmChartProxy
-metadata:
-  name: cilium
-  namespace: default
-spec:
-  clusterSelector:
-    matchLabels:
-      cni: cilium
-  chartName: cilium
-  repoURL: https://helm.cilium.io/
-  namespace: kube-system
-  valuesTemplate: |
-    ipam:
-      mode: kubernetes
-```
-
-Because `HelmChartProxy` is a CAPI-typed resource with the `move` label, it
-transfers to the target cluster during step 5 automatically.
-
-### Step 4 — Apply Cluster Manifests and Wait for Health
-
-The `capi_cluster` resource generates a CAPI cluster template and applies it to
-the bootstrap cluster. CAPI controllers then reconcile the desired state:
-creating machines, running bootstrap workflows, and joining nodes to the
-cluster.
-
-The resource waits for:
-
-- **Cluster** `Ready` condition
-- **Control plane** `initialized` and `ready` booleans with correct replica count
-- **MachineDeployments** in `Running` phase with correct `readyReplicas`
-
-For Tinkerbell (bare-metal), the node startup timeout extends to 20 minutes
-per node to account for PXE boot, OS install, and first-boot workflows.
-
-You can monitor progress:
-
-```bash
-# Watch from the bootstrap cluster
-clusterctl describe cluster production \
-  --kubeconfig /tmp/capi-bootstrap.kubeconfig \
-  --show-conditions all
-```
-
-Once all nodes are healthy and the control plane is initialized, the target
-cluster is operational and serving the Kubernetes API.
-
-### Step 5 — Pivot Resources and Destroy the Bootstrap Node
-
-This is the critical step. `clusterctl move` transfers the entire CAPI object
-graph — Cluster, Machines, MachineDeployments, Secrets, infrastructure
-resources, and addon resources (like `HelmChartProxy`) — from the bootstrap
-cluster to the target cluster.
-
-**What happens during the pivot:**
-
-1. CAPI providers are installed on the target cluster (`clusterctl init`)
-2. All Clusters on the bootstrap are **paused** (reconciliation stops)
-3. Resources are **created on the target** in topological order (owners before
-   dependents)
-4. Resources are **deleted from the bootstrap** with finalizers removed
-5. Clusters are **resumed** on the target — controllers begin reconciling
-
-The `capi_cluster` resource handles all of this when `management.self_managed = true`:
-
-```hcl
-management {
-  self_managed = true   # ← triggers the full pivot workflow
-}
-```
-
-After the move completes, the bootstrap cluster is deleted. The `capi_cluster`
-resource handles this automatically — the bootstrap Talos node is powered down
-and does not need to run again.
-
-**The bootstrap node is ephemeral.** It exists solely for the initial
-provisioning. Once all resources have been moved, the target cluster owns its
-own CAPI management and the bootstrap is destroyed. It is only re-created if
-the cluster needs to be fully re-provisioned from scratch.
-
-If the pivot encounters a transient network error (connection reset, TLS
-timeout, EOF), the resource automatically retries with exponential backoff
-(up to 4 attempts over ~30 seconds) before failing.
-
-### Post-Pivot State
-
-After the workflow completes:
-
-| Component | Location | Status |
-|-----------|----------|--------|
-| CAPI controllers | Target cluster | Running, reconciling |
-| Cluster / Machine objects | Target cluster | Owned by target controllers |
-| HelmChartProxy resources | Target cluster | Moved, addon controller reconciles |
-| Helm releases (CNI, etc.) | Target cluster | Installed and managed |
-| Bootstrap Talos node | **Destroyed** | Not running |
-| Bootstrap kubeconfig | Stale | Can be deleted |
-
-The target cluster is fully autonomous. Day-2 operations (scaling, upgrades,
-addon changes) are performed directly against the target cluster's own API.
-
-## Full Terraform Example
-
-```hcl
-# Provision via the pre-existing ephemeral Talos bootstrap cluster.
-# The bootstrap node is automatically destroyed after pivot.
-
-resource "capi_cluster" "production" {
-  name               = "production"
-  kubernetes_version = "v1.31.0"
-
-  infrastructure = { tinkerbell = { version = "v0.5.4" } }
-  bootstrap      = { talos = { version = "v0.6.7" } }
-  control_plane  = { talos = { version = "v0.6.7" } }
-  core           = { cluster-api = { version = "v1.12.2" } }
-
-  topology = {
-    control_plane = { replicas = 3 }
-    workers = {
-      machine_deployments = [{ name = "md-0", replicas = 5 }]
+    providers = {
+      core           = { cluster-api = { version = "v1.14.3" } }
+      infrastructure = { tinkerbell = { version = "v0.7.9" } }
+      bootstrap      = { talos = { version = "v0.10.4" } }
+      control_plane  = { talos = { version = "v0.11.1" } }
+    }
+    bootstrap = {
+      type    = "coreos"          # or "kind" (default) on the machine running Terraform
+      machine = "nuc"             # the inventory.machine entry a live node boots on
+      coreos  = { iso = { url = "...", sha256 = "..." }, serve = { listen = ":8080", url = "http://10.0.0.5:8080" } }
     }
   }
 
-  management = {
-    self_managed = true
-    namespace    = "default"
-  }
-
-  inventory = {
-    machine = [{
-      hostname = "cp-1"
-      network = {
-        ip_address  = "192.168.1.10"
-        netmask     = "255.255.255.0"
-        gateway     = "192.168.1.1"
-        mac_address = "aa:bb:cc:dd:ee:01"
-        nameservers = ["8.8.8.8"]
-      }
-      disk = { device = "/dev/sda" }
-      bmc = {
-        address  = "192.168.2.10"
-        username = "admin"
-        password = var.bmc_password
-      }
-      labels = { "type" = "cp" }
-    }]
-    # ... additional machines ...
-  }
-
-  wait = {
-    enabled = true
-    timeout = "45m"
-  }
-
-  output = {
-    kubeconfig_path = "${path.module}/production.kubeconfig"
-  }
-}
-
-# After apply, the target cluster is self-managing.
-# Use the kubeconfig to interact with it:
-output "cluster_endpoint" {
-  value = capi_cluster.production.status.endpoint
-}
-
-output "kubeconfig_path" {
-  value = capi_cluster.production.output.kubeconfig_path
+  infrastructure = { provider = "tinkerbell", spec = {} }
+  control_plane  = { provider = "talos", replicas = 3, machine_spec = {}, spec = {} }
+  class          = { workers = { general = { machine_spec = {}, bootstrap_spec = {} } } }
+  inventory      = { machine = [ /* the hardware, including "nuc" */ ] }
 }
 ```
 
-## When to Re-Provision
+## The bootstrap cluster
 
-The bootstrap node is **destroyed after pivot** and never runs during normal
-operation. You only need to recreate it for:
+`management.bootstrap.type` picks it:
 
-- **Full cluster replacement** — `terraform destroy` then `terraform apply`
-- **Disaster recovery** — if the target cluster's CAPI controllers are
-  unrecoverable
-- **Major infrastructure migration** — moving to a different hardware set
+| Type | What runs | When |
+| --- | --- | --- |
+| `kind` (default) | A kind cluster on the machine running Terraform, named `<name>-bootstrap` (`<namespace>-<name>-bootstrap` outside the default namespace). `kind.node_image` names the node image (an air-gapped registry). | Any infrastructure the machine running Terraform can reach. |
+| `coreos` | One `inventory.machine` entry booted from the stock Fedora CoreOS live ISO, customized by the provider to run k3s from RAM; nothing touches its disk, and after the pivot it is powered off and provisioned as a cluster member. | Bare metal with a BMC (Redfish, Intel AMT), where the provisioning stack must run on the hardware's own network. |
+| `kairos` | A user-built Kairos live ISO, reached over SSH. | Kept for existing configurations. |
 
-For routine operations (scaling, Kubernetes version upgrades, addon
-changes), the target cluster manages itself. No bootstrap node is involved.
+A kind bootstrap exists only on the machine that created it: a resume or a
+destroy that needs it stops at plan time when run elsewhere.
+
+## Phases
+
+`status.phase` names where the create is:
+
+| Phase | Reached when |
+| --- | --- |
+| `bootstrapping` | The bootstrap cluster is being stood up. |
+| `initialized` | The providers (`management.providers`) and the bootstrap's own addons are installed on it. |
+| `control_plane_initialized` | The cluster objects are applied and the first control-plane machine answers. |
+| `paused` / `handed_over` | The handover: the Cluster is paused, in-flight provisioning finishes, the bootstrap's provisioning stack is taken down and the cluster's own is up, so one DHCP responder exists at any time. |
+| `moved` | `clusterctl move` carried every object into the cluster. From here a failure is always kept for the resume: starting over would provision the machines again. |
+| `pivoted` | The bootstrap is deleted and the cluster's root credential is captured into `provider_secrets`. |
+| `ready` | The `wait.conditions` hold; `ref` is set and dependents can build from it. |
+
+Every step is check-before-act: a resumed apply reuses an existing bootstrap
+(by the name its checkpoint recorded), converges the providers, server-side
+applies the objects, and skips the steps the checkpoint records as done.
+
+## When a create stops
+
+`management.bootstrap.on_failure` decides:
+
+- `resume` (default): the resource is saved with the phase reached and the
+  error in `status`, nothing is torn down, and the next apply continues
+  from there with the values then configured (a longer `boot.timeout`, a
+  fixed `coreos.serve.url`). The plan says what it resumes.
+- `fail`: nothing is saved; the Cluster is deleted from the bootstrap (so
+  Cluster API powers off what it provisioned) and the bootstrap is removed.
+  The next apply creates from scratch. For CI.
+
+Once management has moved (`moved` and later), a failure is kept for the
+resume whatever `on_failure` says.
+
+`last_operation` records what the apply did: the phases reached, every
+wait and what it waited for, the boot attempts and ISO uploads, the
+providers installed, and the failure that stopped it. With
+`TF_LOG_PROVIDER=INFO` the same progress is in Terraform's log as it
+happens (`TF_LOG_PROVIDER_CAPI_ENGINE=DEBUG` for the engine's detail alone).
+
+## After the pivot
+
+The cluster manages itself. `ref` carries its connection, derived from the
+root credential in `provider_secrets` (the `<name>-talos` bundle or the
+`<name>-ca` key pair); dependents take `cluster = capi_cluster.prod.ref`.
+A refresh reads `status`, and `kubernetes_version`, `control_plane.replicas`,
+`network` and `variables`, back from the cluster, so an edit out of band
+plans the revert. An update that changes only `management.bootstrap` or
+`timeouts` records the values and applies nothing.
+
+A cluster whose provider creates neither root Secret is reached through the
+kubeconfig the move captured; a refresh keeps it current and warns within
+thirty days of its certificate's expiry.
+
+## Destroy
+
+A destroy of a self-managed cluster is the reverse pivot: a fresh kind
+bootstrap cluster (named like the first) takes management back, the
+Cluster is deleted from it so the machines are released, and the bootstrap
+is removed. An interrupted destroy records where the objects went and the
+next destroy continues there; a bootstrap that cannot be removed after the
+cluster is gone is a warning naming it, not a failed destroy.
+
+`deletion_protection = true` refuses every destroy and replacement at plan
+time; left unset, a cluster that manages itself through the connection it
+describes is refused as well, since destroying its Cluster object would
+destroy every Machine with it.

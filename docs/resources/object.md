@@ -96,7 +96,7 @@ resource "capi_object" "hardware" {
 - `id` (String) The ID of this resource.
 - `last_operation` (Attributes) What the last create or update did: the `action`, how it ended (`outcome`), when, every wait it ran, what kept it from finishing (`failures`) and what it did along the way (`events`). Unknown in a plan that creates or updates the resource, unchanged by refresh, null after an import. A failed update records it, alone, into the prior state: every other attribute keeps its value and the next plan still shows the pending change. Lists keep the latest entries: up to 20 waits, 20 failures and 25 events, the first event saying how many were dropped. (see [below for nested schema](#nestedatt--last_operation))
 - `manifest` (String) The applied object as YAML. Kept as it is by an update that changes none of `api_version`, `kind`, `name`, `namespace`, `labels`, `annotations` and `spec`.
-- `status` (Dynamic) The object's `status`, as read: refreshed by every read, carried over unchanged by a plan.
+- `status` (Dynamic) The object's `status`, as read: refreshed by every read; an update that changes what it renders from returns it fresh, any other plan carries it over unchanged.
 - `uid` (String) The object's UID.
 
 <a id="nestedatt--cluster"></a>

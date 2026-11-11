@@ -703,6 +703,7 @@ Optional:
 
 Optional:
 
+- `kind` (String) The bootstrap provider's ConfigTemplate kind, when the kind the provider's CRDs resolve to by name is not the one wanted. Changed in place: the worker classes' ConfigTemplates are re-rendered.
 - `provider` (String) Bootstrap provider name. Default `control_plane.provider` (talos, kubeadm).
 
 
@@ -722,6 +723,7 @@ Optional:
 Optional:
 
 - `infrastructure` (Attributes) The control-plane machines' `<Infra>MachineTemplate`, as a template ref (an existing template, e.g. one an import found). A new revision rolls the control plane. Exclusive with `machine_spec`. (see [below for nested schema](#nestedatt--control_plane--infrastructure))
+- `kind` (String) The provider's control-plane kind, when the kind the provider's CRDs resolve to by name is not the one wanted. Recorded at every apply like `infrastructure.kind`. Changing it replaces the cluster.
 - `machine_spec` (Dynamic) The control-plane `<Infra>MachineTemplate` spec (Tinkerbell `hardwareAffinity`) as an object with the CRD's camelCase keys, for a cluster that renders its own template: a self-managed cluster, whose CRDs exist only once it is bootstrapped, so no template can precede it. The template is named `<name>-control-plane-<hash of the spec>`; a change is a new template and a control-plane rollout. Nothing is merged under it, so a `null` member is left out. Exclusive with `infrastructure`.
 - `provider` (String) Control-plane provider name (`talos`, `kubeadm`). Changing it replaces the cluster.
 - `replicas` (Number) Number of control plane machines. Use an odd number for HA (1, 3, 5). Scaled in place.
@@ -752,6 +754,7 @@ Required:
 
 Optional:
 
+- `kind` (String) The provider's cluster kind (`DevCluster` for CAPD's in-memory backend), when the kind the provider's CRDs resolve to by name is not the one wanted; the provider's other kinds follow its family (`DevMachineTemplate`). The kind in use is recorded at every apply, and a change of what the CRDs resolve to is refused until it is set. Changing it replaces the cluster.
 - `spec` (Dynamic) The `<Infra>Cluster` spec as an object with the CRD's camelCase keys (Tinkerbell `templateInline`), merged over the provider's defaults and, for a self-managed cluster, over `management.providers.infrastructure.<name>.resource_config` (RFC 7396: nested maps merge, lists and scalars replace, `null` deletes). Applied in place.
 
 
@@ -819,7 +822,7 @@ Required:
 
 Optional:
 
-- `bootstrap` (Attributes) Transient bootstrap cluster configuration, used once at create. `type = "kind"` (default) creates a kind cluster on the machine running Terraform. `type = "coreos"` boots one `inventory.machine` entry from the stock Fedora CoreOS live ISO, customized by the provider to run k3s from RAM (see `coreos`); `type = "kairos"` boots it from a user-built Kairos live ISO (see `kairos`). Nothing is written to a live node's disk, and after the self-managed pivot it is powered off and provisioned by CAPT as an ordinary cluster member. Beyond `status.bootstrap_cluster` while it is in use, only the progress record in private state remembers the bootstrap cluster (its type, name and, for kind, the machine it runs on), and for `coreos` `provider_secrets` the certificate authorities its node was started with. Create-only, changed in place: while a create is resuming, the resume uses the new values (a longer `boot.timeout`, another `boot.device`, a fixed `coreos.serve.url`); once the create has finished, the new values are recorded and nothing happens. Only `type` and `machine` changed while the bootstrap cluster is still in use replace the cluster: the resume finds the bootstrap by what was recorded. (see [below for nested schema](#nestedatt--management--bootstrap))
+- `bootstrap` (Attributes) Transient bootstrap cluster configuration, used once at create. `type = "kind"` (default) creates a kind cluster on the machine running Terraform, named `<name>-bootstrap` (`<namespace>-<name>-bootstrap` outside the default namespace). `type = "coreos"` boots one `inventory.machine` entry from the stock Fedora CoreOS live ISO, customized by the provider to run k3s from RAM (see `coreos`); `type = "kairos"` boots it from a user-built Kairos live ISO (see `kairos`). Nothing is written to a live node's disk, and after the self-managed pivot it is powered off and provisioned by CAPT as an ordinary cluster member. Beyond `status.bootstrap_cluster` while it is in use, only the progress record in private state remembers the bootstrap cluster (its type, name and, for kind, the machine it runs on), and for `coreos` `provider_secrets` the certificate authorities its node was started with. Create-only, changed in place: while a create is resuming, the resume uses the new values (a longer `boot.timeout`, another `boot.device`, a fixed `coreos.serve.url`); once the create has finished, the new values are recorded and nothing happens. Only `type` and `machine` changed while the bootstrap cluster is still in use replace the cluster: the resume finds the bootstrap by what was recorded. (see [below for nested schema](#nestedatt--management--bootstrap))
 - `cluster` (Attributes) A `capi_cluster` that manages this one: `management = { cluster = capi_cluster.<management>.ref }`. Set it to `capi_cluster.<name>.ref`, or write `{ name, namespace, connection }` for a cluster outside the configuration. A change of `name` or `namespace` replaces the resource; a change of `connection` does not. (see [below for nested schema](#nestedatt--management--cluster))
 - `kubeconfig` (String, Sensitive) Kubeconfig content of an existing management cluster.
 - `kubernetes` (Attributes) Kubernetes connection to an existing management cluster, with the attributes of the `kubernetes` provider: `config_path`/`config_paths` with `config_context*`, or `host` with a token, a client certificate or basic auth. (see [below for nested schema](#nestedatt--management--kubernetes))
@@ -836,6 +839,7 @@ Optional:
 - `boot` (Attributes) How the node is booted into the live image. (see [below for nested schema](#nestedatt--management--bootstrap--boot))
 - `coreos` (Attributes) Disposable live node for `type = "coreos"`: the stock Fedora CoreOS live ISO, customized by the provider in place (no external tools) with an Ignition config that runs k3s entirely from RAM and the kernel arguments `coreos.liveiso.fromram` (the root image is copied to RAM, so the media is not read after boot) and `enforcing=0` (SELinux permissive: k3s runs without its SELinux policy on a node that is thrown away after the pivot), booted from virtual media through the machine's BMC or by hand with `boot.method = "manual"`. Nothing is written to its disk. The provider generates the k3s certificate authorities and reaches the node over the Kubernetes API with its own admin certificate; there is no SSH. Until the pivot the authorities are kept in `provider_secrets` (keys under `coreos/`), so a resumed apply reaches the same node. The media is ejected as soon as the node answers (the customized ISO holds the authorities' keys, and nothing reads it once the root image is in RAM). The provider uses the node as the management cluster until the pivot, then powers it off. Requires `management.self_managed = true`. (see [below for nested schema](#nestedatt--management--bootstrap--coreos))
 - `kairos` (Attributes) Disposable live node for `type = "kairos"`: a user-built Kairos ISO (AuroraBoot's `kairos.iso.custom.iso` with the cloud-config embedded: `k3s.enabled`, the SSH key, the node's static address, `kairos.ram` on the live command line) booted from virtual media through the machine's BMC, or by hand with `boot.method = "manual"`. The provider reads the k3s kubeconfig over SSH, uses the node as the management cluster until the pivot, then ejects the media and powers it off. Requires `management.self_managed = true`. (see [below for nested schema](#nestedatt--management--bootstrap--kairos))
+- `kind` (Attributes) The kind bootstrap cluster (`type = "kind"`). Create-only like the rest of the block: used when the bootstrap cluster is created. (see [below for nested schema](#nestedatt--management--bootstrap--kind))
 - `machine` (String) Hostname of the `inventory.machine` entry to boot the live image on. Its `bmc` and `network.ip_address` are used; a live node writes nothing to disk and needs no `disk`. Required when `type` is `coreos` or `kairos`.
 - `on_failure` (String) What a failed create does. `resume` (default): the resource is saved with the phase reached in `status.phase` and the error in `status.error`, nothing is torn down, and the next apply continues from there; `destroy` tears everything down at any phase. `fail`: the apply fails and nothing is saved (no taint, no destroy): the bootstrap cluster is removed and, if the cluster objects were already applied, the Cluster is deleted from it first so Cluster API powers off what it provisioned; a bootstrap that cannot be removed is reported in a warning. The next apply creates from scratch. `resume` is for an operator at the keyboard with hardware that takes long to come up; `fail` is for CI. Once CAPI management has moved to the cluster, a failure is always kept for the resume whatever this says: replacing the cluster then would provision its machines a second time. A resume or destroy that needs a kind bootstrap cluster stops at plan time when run on another machine than the one it lives on.
 - `type` (String) Bootstrap cluster type: `kind`, `coreos` or `kairos`.
@@ -972,6 +976,14 @@ Required:
 - `namespace` (String) Namespace of the workloads.
 - `selector` (String) Label selector of the workloads and their pods, e.g. `app.kubernetes.io/instance=tinkerbell`.
 
+
+
+<a id="nestedatt--management--bootstrap--kind"></a>
+### Nested Schema for `management.bootstrap.kind`
+
+Optional:
+
+- `node_image` (String) The node image kind runs (`kindest/node:v1.31.0`, or the same image in an air-gapped registry). Default: kind's own image for its release.
 
 
 

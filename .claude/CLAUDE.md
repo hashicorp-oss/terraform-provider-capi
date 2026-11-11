@@ -35,16 +35,22 @@ any schema change.
 A computed attribute without a plan modifier is planned unknown on every
 update, and Terraform renders an unknown nested object or list as its whole
 prior content removed (an import planned 1,371 `- reason = ... -> null`
-lines). So `status`, `conditions` and `object_name` take
-`UseStateForUnknown`; `manifest` (and a CRS's `objects`, a Hardware's
-`status` on `adopted`) takes `useStateForUnknownUnlessChanged(paths...)` /
-`...Func`, which keeps the prior value only while every listed input is
-known and unchanged (list exactly what renders it, never `timeouts`,
-`wait`, `seed`, `force_conflicts`; an Optional+Computed input planned
-unknown makes it unknown, hence MHC's `plannedWhenUnset`). Update must then
-return exactly the planned value: each resource names its observations
-(`objectObservations`, ...) for `keepPlannedObservations` after
+lines). So `object_name` takes `UseStateForUnknown`; `manifest`, `status`
+and `conditions` (and a CRS's `objects`, a Hardware's `status` on
+`adopted`) take `useStateForUnknownUnlessChanged(<resource>ManifestInputs...)`
+/ `...Func(nodeGroupManifestInputs)`, which keeps the prior value only while
+every listed input is known and unchanged (list exactly what renders it,
+never `timeouts`, `wait`, `seed`, `force_conflicts`; an Optional+Computed
+input planned unknown makes it unknown, hence MHC's `plannedWhenUnset`), so
+an update that changes what is applied returns `status`/`conditions` fresh.
+Update must then return exactly the planned value: each resource names its
+observations (`objectObservations`, ...) for `keepPlannedObservations` after
 `State.Set` (capi_cluster restores `status` on the model before `setRef`).
+`capi_cluster`'s own `status` keeps `UseStateForUnknown` (its ModifyPlan
+decides), and its Read refreshes `kubernetes_version`,
+`control_plane.replicas`, `network` and `variables` from the Cluster once it
+is ready (`cluster_drift.go`: projected onto what the configuration set, by
+content).
 capi_cluster's `ModifyPlan` plans `status` unknown for a resume and, when an
 update is already planned, for `statusMovesOnUpdate`; any plan that differs
 from state also plans `last_operation` unknown there.
@@ -70,8 +76,39 @@ it too, or `State.Set` fails on the zero object.
 (`internal/capi/kinds.go`, `KindCatalog`: CRDs labelled
 `cluster.x-k8s.io/provider=<label>`, resolved by kind suffix (the kinds named after the provider first: docker → DockerCluster, not CAPD's DevCluster; then the shortest unique), version by the
 contract label for the core contract in use; `ByKind` for a kind name;
-`KindsOf` for a provider's kinds). Ref shapes follow the contract: v1beta2
+`KindsOf` for a provider's kinds; `ResolveAs(key, suffix, kind)` for an
+explicit kind, the family's other kinds derived by prefix). The configuration
+may name a kind (`infrastructure.kind`, `control_plane.kind`,
+`class.bootstrap.kind`, a node group's `infrastructure.kind`/`bootstrap.kind`);
+every apply records the kinds in use (`templateRecord.Kinds` by
+`capi.KindRole*`, templates in their `RecordedTemplate.Kind`), import
+records the live ones, and `manifestBuilder.resolveKind` /
+`nodeGroupTemplateKind` refuse a heuristic that now differs from the record
+naming the attribute; `changedKinds` (ModifyPlan) replaces the cluster for a
+kind other than the recorded one. Ref shapes follow the contract: v1beta2
 `{apiGroup, kind, name}`, legacy `{apiVersion, kind, name, namespace}`.
+
+**Logging** (`internal/capi/logging`, `capi/engine_logger.go`): the engine
+logs through `logging.Logger` (`Debug`/`Info`/`Warn` taking the call's ctx,
+`With` for bound fields, `Nop` default, `Std` as a level-prefixed adapter
+for tests and e2e). INFO is progress (phases via `logging.F("phase", …)`,
+clusterctl init/upgrade/move, boot attempts, ISO build/upload, addons, the
+delete paths), WARN a tolerated failure with `error` as a field, DEBUG
+polling and session detail. The provider's `engineLogger` writes to the
+tflog subsystem `engine` (`TF_LOG_PROVIDER_CAPI_ENGINE`); `engineContext`
+registers it and sets `resource`/`cluster`/`namespace` at the top of every
+capi_cluster RPC. `Operation` events stay the record; the Logger is the
+progress.
+
+**Clients are shared per connection** (`internal/capi/clientcache.go`,
+`DefaultClientCache`): `NewObjectClient`, the CRD resolver, the waiter,
+quiescer, node stack and applier (`DynamicApplier.client`) share one dynamic
+client, REST mapper and kind catalog per `Fingerprint(rest.Config)`; the
+catalog is revalidated per use by a metadata-only CRD list and dropped by
+`Invalidate` after a clusterctl init/upgrade/delete; `Cluster.RESTConfig`
+carries the connection the provider built (`writeConnection`); `Describe`
+discovers the tree through a shared controller-runtime client on
+`describeScheme`.
 
 ---
 
@@ -98,12 +135,15 @@ schemas in `cluster_ref_variants.go`).
 | data `capi_cluster`, `capi_provider_components` | describe; kinds a release ships | — |
 
 Shared machinery: `internal/capi/objects.go` (`ObjectClient`: server-side
-apply with a field manager, get, list, delete, patch, condition and deletion
-waits, `WithFieldManager`, `WorkloadClient` through a cluster's kubeconfig
-Secret), `capi/object_engine.go` (render, apply-and-wait, subset
-drift detection, `wait` and metadata attributes, `attr.Value` ↔ Go for
-dynamic specs), `capi/connection.go` (`connectKubernetes`: kubeconfig content
-or a `kubernetes` block written to a private file).
+apply with a field manager, get, `GetByGroupKind`, list, delete, patch,
+condition and deletion waits, `WithFieldManager`, `WorkloadClient` through a
+cluster's kubeconfig Secret or `WithWorkloadClients`), `capi/object_engine.go`
+(render, apply-and-wait, subset drift detection, `wait` and metadata
+attributes, `attr.Value` ↔ Go for dynamic specs), `capi/connection.go`
+(`connectKubernetes`: kubeconfig content or a `kubernetes` block written to
+a private file), `capi/lifecycle.go` (`runCreate`/`runUpdate`/`runDelete`:
+the one Create/Update/Delete sequence of the six object resources, each
+naming its parts in a `lifecycle[M]`; `lifecycle_test.go` pins the order).
 
 ---
 
@@ -173,9 +213,10 @@ resource "capi_machine_deployment" "general" {       # builds from the cluster
 | `provider_secrets` | Computed, sensitive, `UseNonNullStateForUnknown` | root credential captured after the pivot (`<name>-talos` bundle or `<name>-ca`); until then a `coreos` bootstrap's PKI (`coreos/` keys), dropped when a self-managed create finishes (`finishedProviderSecrets`); connections read `rootSecrets(...)` only |
 
 Private state: `create`/`delete` (checkpoints), `import`, `templates` (the
-generated templates' names and hashes by role plus retired revisions,
-`cluster_templates.go`), `providers_adopted` (`{v, keys}`; the bare list is
-still read); every record carries `v`, checked by `checkPrivateVersion`.
+generated templates' names and hashes by role plus retired revisions and
+the `kinds` the cluster's objects were rendered under, `cluster_templates.go`),
+`providers_adopted` (`{v, keys}`; the bare list is still read),
+`manages_itself`; every record carries `v`, checked by `checkPrivateVersion`.
 Removed in v6: the provider
 block's connection, `capi_provider`, `capi_cluster_class` and the template
 resources; `class` is no longer a reference.
@@ -229,7 +270,9 @@ manifests: `internal/capi/testdata/golden/` (`UPDATE_GOLDEN=1 go test
 
 ### 3.5 Lifecycle (`cluster_resource.go`, `internal/capi/manager.go`)
 
-- **Create/Update** share `run`: external management (`!self_managed`) →
+- **Create/Update** share `run` (an update of a ready cluster that changes
+  only `management.bootstrap` or `timeouts` skips it: `tuningOnlyUpdate`,
+  `cluster_tuning.go`): external management (`!self_managed`) →
   `externalConnection` (management.kubeconfig/kubernetes/cluster), providers
   per `externalProviderPlan`, previous manifests pruned; a self-managed cluster that has
   pivoted (`status.phase == ready`) → a kubeconfig derived from
@@ -267,7 +310,9 @@ manifests: `internal/capi/testdata/golden/` (`UPDATE_GOLDEN=1 go test
   `fakePrivate`; `TestClusterResource_ModifyPlan_DestroyNeedsTheBootstrapHost`
   feeds real private bytes through the protocol server.
 - **Pivot** (`Manager.CreateCluster`, at most one DHCP responder at any step):
-  bootstrap (kind, or a live node: a CoreOS node boots the customized stock
+  bootstrap (kind named `BootstrapName(namespace, name)`:
+  `<name>-bootstrap`, `<namespace>-<name>-bootstrap` outside default, hashed
+  when too long; a resume reuses `cp.Bootstrap.Name`; or a live node: a CoreOS node boots the customized stock
   ISO and answers its generated PKI, a Kairos node answers SSH; §3.7; a
   bootstrapper whose Create fails after starting a node returns it with the
   error, and `fail` keeps or deletes it like any bootstrap) →
@@ -278,7 +323,8 @@ manifests: `internal/capi/testdata/golden/` (`UPDATE_GOLDEN=1 go test
   itself, `management.bootstrap.{coreos,kairos}.workloads` through `NodeStack`:
   Deployments/StatefulSets to zero, DaemonSets onto no node; both waited for
   after the bootstrap addons and both under step `bootstrap_addons_removed`,
-  `WaitForAddons` on the CAAPH proxies) → init workload → `clusterctl move` → re-apply inventory and
+  `WaitForAddons` on the CAAPH proxies) → init workload (unversioned
+  providers pinned to the bootstrap's inventory, `pinnedToInstalled`) → `clusterctl move` → re-apply inventory and
   manifests → delete bootstrap (a failure is kept for the resume at `moved`;
   `StepBootstrapDeleted` once done) → `readRootSecrets` into
   `provider_secrets` (3 attempts within 2 min; a read error other than
@@ -305,7 +351,10 @@ manifests: `internal/capi/testdata/golden/` (`UPDATE_GOLDEN=1 go test
   bootstrap name falls back from `status.bootstrap_cluster` to the checkpoint
   (`bootstrapNameFrom`), and `setStatusWithFallback` keeps
   `status.bootstrap_cluster` while the pivot is unfinished. Status carries the
-  Cluster's conditions and the description.
+  Cluster's conditions and the description. A self-managed cluster reached
+  through the checkpoint's kubeconfig (no root secrets) has it re-read from
+  `<name>-kubeconfig` and warns within 30 days of its certificate's expiry
+  (`cluster_kubeconfig_refresh.go`).
 - **Plan warnings**: an update that changes `controlPlaneInputs` (version, CP `machine_spec`/`spec`/`infrastructure`, class `variables`/`patches`, topology `variables`, the control-plane provider entry) warns that control-plane machines may be replaced (in place if an extension accepts, else delete-first under `maxSurge: 0`); dynamic values compare by content (`sameInput`).
 - **Delete**: unpivoted self-managed → delete through the kind bootstrap or
   power the live node off (`liveNode`, `managerFor`); otherwise `DeleteCluster` (wait for the Cluster
@@ -314,7 +363,9 @@ manifests: `internal/capi/testdata/golden/` (`UPDATE_GOLDEN=1 go test
   before probing the workload, `resumeDeleteFromBootstrap`). A destroy of an
   unfinished create whose bootstrap name is lost errors when
   `bootstrapStarted` instead of dropping the resource. Failures are errors,
-  never warnings.
+  never warnings, except `capi.ErrBootstrapLeft` (the reverse pivot deleted
+  the cluster but not its bootstrap): a warning naming the kind cluster, and
+  the resource leaves state.
 - **Import** (`cluster_import.go`, `internal/capi/adopt.go`; spec
   `2026-11-06-cluster-import-design.md`): `[namespace/]name[@<context>]` on
   the kubeconfig context the suffix names (written to `management.kubernetes`). `ReadLiveCluster`/`Inputs` read the version,
@@ -411,7 +462,10 @@ disk; after the move it is powered off and CAPT provisions it as a member.
   drops it when the create finishes. Plan-time checks: attribute validators
   (`validators.SHA256Validator`, `HTTPURLValidator`, `HostPortValidator`,
   `IgnitionValidator`, `KernelArgValidator`) and `validateCoreOSConfig` in
-  ValidateConfig; `validateCoreOSBootstrap` again at apply. QEMU end to end:
+  ValidateConfig; `validateCoreOSBootstrap` again at apply; with `upload`
+  the bootstrapper probes the BMC (`bmc.MediaProber.ProbeMedia`) before
+  building the ISO. `management.bootstrap.kind.node_image` wires
+  `NewKindBootstrapperWithNodeImage` through `managerFor`. QEMU end to end:
   `TestE2E` in `internal/capi/coreos` (env `COREOS_E2E_*`, doc comment).
 - **Kairos** (`internal/capi/kairos`): a user-built AuroraBoot ISO, k3s
   kubeconfig read over SSH; kept as is. Kairos v4.4 cannot run k3s from RAM
@@ -548,9 +602,15 @@ Structure and style follow terraform-provider-unifi.
   resource, action and import opens its connection through the
   `openObjectClient`/`openImportClient` variables (`cluster_ref.go`), which
   tests swap for a fake (`stubObjectClient`); `fakeObjectClient(...)
-  .WithKindResolver(...)` serves a fixture catalog; the fake's SSA reactor
+  .WithKindResolver(...)` serves a fixture catalog (`WithWorkloadClients` a
+  workload cluster; the fake's resource names are `lower(kind)+"s"`, so add
+  objects through `client.Apply` when the real plural differs); the fake's SSA reactor
   decodes integers as float64, so seed integer fields through
-  `fake.Tracker().Add`. `TestAttrTypes_MatchSchemas` (`attr_types_test.go`)
+  `fake.Tracker().Add`. Destructive paths run through the provider server
+  (`deleteViaServer`, `dependents_lifecycle_test.go`; `createViaServer`,
+  `cluster_create_test.go`); engine seams: `DynamicApplier.WithClients`,
+  `SDKHelmClient.WithConfiguration` (in-memory Helm), `recordingLogger`,
+  `providerLogContext` (tflog to a file). `TestAttrTypes_MatchSchemas` (`attr_types_test.go`)
   checks every `*AttrTypes()` map against its schema: register a new map
   there; render/readback tests next to each resource; fake dynamic client
   with an SSA reactor in `internal/capi/objects_test.go` (`newFakeObjectClient`,
@@ -565,8 +625,9 @@ Structure and style follow terraform-provider-unifi.
   resources, data sources, ephemeral resources, actions, `guides/`) with `examples/`; nothing in `docs/`
   is edited by hand except `docs/superpowers`.
 - **CI**: `.github/workflows/ci.yaml` (lint, build, generate diff, unit
-  tests), `acctest.yaml` (Terraform version matrix, `workflow_dispatch` only until it
-  provisions a cluster), `release.yaml`
+  tests), `acctest.yaml` (Terraform version matrix on a kind + CAPD cluster
+  the job stands up, `.github/kind/capd.yaml`; nightly and by hand until
+  three green runs), `release.yaml`
   (goreleaser); `CHANGELOG.md` keeps an `[Unreleased]` section with
   ✨ Features, ⚠️ Breaking Changes and 🐛 Bug Fixes.
 - `.test/`: gitignored harness on the Kairos pivot topology; `go install ./...
