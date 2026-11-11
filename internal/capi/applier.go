@@ -7,22 +7,17 @@ import (
 	"bytes"
 	"context"
 	"encoding/base64"
-	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
-	"k8s.io/apimachinery/pkg/api/meta"
 	meta_v1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	k8stypes "k8s.io/apimachinery/pkg/types"
 	k8syaml "k8s.io/apimachinery/pkg/util/yaml"
-	"k8s.io/client-go/discovery"
-	"k8s.io/client-go/discovery/cached/memory"
 	"k8s.io/client-go/dynamic"
-	"k8s.io/client-go/restmapper"
-	"k8s.io/client-go/tools/clientcmd"
 )
 
 // DynamicApplier applies and deletes Kubernetes manifests using the client-go
@@ -30,6 +25,8 @@ import (
 // hashicorp/kubernetes and kubectl providers instead of shelling out to kubectl.
 type DynamicApplier struct {
 	fieldManager string
+	// clients, when set, serves every client (WithClients).
+	clients func(cluster *Cluster, fieldManager string) (*ObjectClient, error)
 }
 
 // NewDynamicApplier creates a new DynamicApplier.
@@ -44,127 +41,55 @@ func NewDynamicApplierWithFieldManager(fieldManager string) *DynamicApplier {
 
 // Apply applies a YAML manifest to the cluster using server-side apply.
 // Multi-document YAML manifests are supported; each document is applied
-// individually via the Kubernetes dynamic client.
+// individually, forcing the applier's ownership of the fields it sets.
 func (a *DynamicApplier) Apply(ctx context.Context, cluster *Cluster, manifest []byte) error {
-	config, err := clientcmd.BuildConfigFromFlags("", cluster.KubeconfigPath)
-	if err != nil {
+	fail := func(err error) error {
 		return &CAPIError{
 			Operation: "apply-manifest",
 			Cluster:   cluster.Name,
-			Err:       fmt.Errorf("%w: loading kubeconfig: %v", ErrManifestApply, err),
+			Err:       fmt.Errorf("%w: %w", ErrManifestApply, err),
 		}
 	}
-
-	dynClient, err := dynamic.NewForConfig(config)
+	client, err := a.client(cluster)
 	if err != nil {
-		return &CAPIError{
-			Operation: "apply-manifest",
-			Cluster:   cluster.Name,
-			Err:       fmt.Errorf("%w: creating dynamic client: %v", ErrManifestApply, err),
-		}
+		return fail(err)
 	}
-
-	discoveryClient, err := discovery.NewDiscoveryClientForConfig(config)
-	if err != nil {
-		return &CAPIError{
-			Operation: "apply-manifest",
-			Cluster:   cluster.Name,
-			Err:       fmt.Errorf("%w: creating discovery client: %v", ErrManifestApply, err),
-		}
-	}
-
-	mapper := restmapper.NewDeferredDiscoveryRESTMapper(memory.NewMemCacheClient(discoveryClient))
-
-	// Parse and apply each document in the multi-document YAML
 	decoder := k8syaml.NewYAMLOrJSONDecoder(bytes.NewReader(manifest), 4096)
 	for {
 		var obj unstructured.Unstructured
 		if err := decoder.Decode(&obj); err != nil {
-			if err == io.EOF {
+			if errors.Is(err, io.EOF) {
 				break
 			}
-			return &CAPIError{
-				Operation: "apply-manifest",
-				Cluster:   cluster.Name,
-				Err:       fmt.Errorf("%w: parsing manifest: %v", ErrManifestApply, err),
-			}
+			return fail(fmt.Errorf("parsing manifest: %w", err))
 		}
-
 		if obj.Object == nil {
 			continue
 		}
-
-		// Resolve GVK to GVR via REST mapper
-		gvk := obj.GroupVersionKind()
-		mapping, err := mapper.RESTMapping(gvk.GroupKind(), gvk.Version)
-		if err != nil {
-			return &CAPIError{
-				Operation: "apply-manifest",
-				Cluster:   cluster.Name,
-				Err: fmt.Errorf(
-					"%w: resolving resource type for %s: %v",
-					ErrManifestApply,
-					gvk,
-					err,
-				),
-			}
-		}
-
-		// Build the resource client (namespaced or cluster-scoped)
-		var resourceClient dynamic.ResourceInterface
-		if mapping.Scope.Name() == meta.RESTScopeNameNamespace {
-			ns := obj.GetNamespace()
-			if ns == "" {
-				ns = "default"
-			}
-			resourceClient = dynClient.Resource(mapping.Resource).Namespace(ns)
-		} else {
-			resourceClient = dynClient.Resource(mapping.Resource)
-		}
-
-		// Server-side apply via Patch with ApplyPatchType
-		data, err := json.Marshal(obj.Object)
-		if err != nil {
-			return &CAPIError{
-				Operation: "apply-manifest",
-				Cluster:   cluster.Name,
-				Err: fmt.Errorf(
-					"%w: marshaling %s/%s: %v",
-					ErrManifestApply,
-					gvk.Kind,
-					obj.GetName(),
-					err,
-				),
-			}
-		}
-
-		force := true
-		_, err = resourceClient.Patch(
-			ctx,
-			obj.GetName(),
-			k8stypes.ApplyPatchType,
-			data,
-			meta_v1.PatchOptions{
-				FieldManager: a.fieldManager,
-				Force:        &force,
-			},
-		)
-		if err != nil {
-			return &CAPIError{
-				Operation: "apply-manifest",
-				Cluster:   cluster.Name,
-				Err: fmt.Errorf(
-					"%w: applying %s/%s: %v",
-					ErrManifestApply,
-					gvk.Kind,
-					obj.GetName(),
-					err,
-				),
-			}
+		if _, err := client.Apply(ctx, &obj, true); err != nil {
+			return fail(fmt.Errorf("applying %s/%s: %w", obj.GetKind(), obj.GetName(), err))
 		}
 	}
-
 	return nil
+}
+
+// client is the applier's client on a cluster: NewObjectClient under the
+// applier's field manager, or what WithClients serves.
+func (a *DynamicApplier) client(cluster *Cluster) (*ObjectClient, error) {
+	if a.clients != nil {
+		return a.clients(cluster, a.fieldManager)
+	}
+	return NewObjectClient(cluster, a.fieldManager)
+}
+
+// WithClients serves the applier's clients from f instead of
+// NewObjectClient: how a test drives the applier on a fake.
+func (a *DynamicApplier) WithClients(
+	f func(cluster *Cluster, fieldManager string) (*ObjectClient, error),
+) *DynamicApplier {
+	cp := *a
+	cp.clients = f
+	return &cp
 }
 
 // Delete deletes a CAPI cluster by name and namespace from the management
@@ -325,10 +250,11 @@ func (a *DynamicApplier) GetSecret(
 	namespace, name string,
 ) (*Secret, error) {
 	const op = "read-secret"
-	dynClient, err := buildDynamicClient(cluster.KubeconfigPath)
+	client, err := a.client(cluster)
 	if err != nil {
 		return nil, &CAPIError{Operation: op, Cluster: cluster.Name, Err: err}
 	}
+	dynClient := client.dyn
 	if namespace == "" {
 		namespace = "default"
 	}
@@ -368,7 +294,7 @@ func (a *DynamicApplier) clusters(
 	cluster *Cluster,
 	namespace string,
 ) (dynamic.ResourceInterface, error) {
-	client, err := NewObjectClient(cluster, a.fieldManager)
+	client, err := a.client(cluster)
 	if err != nil {
 		return nil, err
 	}

@@ -74,6 +74,9 @@ func (c *ObjectClient) WorkloadClient(
 	ctx context.Context,
 	namespace, cluster, fieldManager string,
 ) (*ObjectClient, func(), error) {
+	if c.workloads != nil {
+		return c.workloads(ctx, namespace, cluster, fieldManager)
+	}
 	raw, err := c.ClusterKubeconfig(ctx, namespace, cluster)
 	if err != nil {
 		return nil, nil, err

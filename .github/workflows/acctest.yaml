@@ -1,19 +1,29 @@
-# Acceptance tests: the provider against a real management cluster, in a
-# matrix of Terraform CLI versions.
+# Acceptance tests: the provider against a management cluster the job stands
+# up itself (kind, with the Cluster API docker provider), in a matrix of
+# Terraform CLI versions.
 #
-# Run by hand only: the tests need a management cluster with the docker and
-# kubeadm providers installed, which this workflow does not stand up yet, and
-# they skip when KUBE_CONFIG_PATH names no kubeconfig (capi/provider_test.go
-# testAccPreCheck). Add the pull_request trigger back once the job creates
-# that cluster (kind, `clusterctl init --infrastructure docker`) and exports
-# KUBE_CONFIG_PATH before `make testacc`.
+# Nightly and by hand. The pull_request trigger comes back once the job has
+# run green three times in a row: CAPD on a shared runner (Docker in Docker,
+# image pulls) is known to be flaky under load, so the node image and the
+# clusterctl release are pinned and the job is retried once.
 name: Acceptance Tests
 
 on:
   workflow_dispatch:
+  schedule:
+    - cron: "0 3 * * *"
 
 permissions:
   contents: read
+
+concurrency:
+  group: acceptance-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CLUSTERCTL_VERSION: v1.14.3
+  KIND_VERSION: v0.33.0
+  KIND_NODE_IMAGE: kindest/node:v1.37.0@sha256:a1ed56cfb0e7b93589bdf97c8cd566405a265939e3620fc4f5de89adff580ae5
 
 jobs:
   acceptance:
@@ -37,4 +47,47 @@ jobs:
           terraform_version: ${{ matrix.terraform }}
           terraform_wrapper: false
       - run: go mod download
-      - run: make testacc TEST=./capi/ TEST_TIMEOUT=50m
+
+      - name: Management cluster (kind)
+        uses: helm/kind-action@1544676c07bb3570fcb70166beaa07c4528fd4aa # v1.15.1
+        with:
+          version: ${{ env.KIND_VERSION }}
+          node_image: ${{ env.KIND_NODE_IMAGE }}
+          cluster_name: capi-acceptance
+          config: .github/kind/capd.yaml
+          wait: 120s
+
+      - name: clusterctl
+        run: |
+          curl -fsSL -o clusterctl \
+            "https://github.com/kubernetes-sigs/cluster-api/releases/download/${CLUSTERCTL_VERSION}/clusterctl-linux-amd64"
+          chmod +x clusterctl
+          sudo mv clusterctl /usr/local/bin/clusterctl
+          clusterctl version
+
+      - name: Cluster API with the docker provider
+        env:
+          CLUSTER_TOPOLOGY: "true"
+        run: |
+          clusterctl init --infrastructure docker --wait-providers
+          for deploy in \
+            capi-system/capi-controller-manager \
+            capi-kubeadm-bootstrap-system/capi-kubeadm-bootstrap-controller-manager \
+            capi-kubeadm-control-plane-system/capi-kubeadm-control-plane-controller-manager \
+            capd-system/capd-controller-manager; do
+            kubectl -n "${deploy%/*}" rollout status "deployment/${deploy#*/}" --timeout=300s
+          done
+          echo "KUBE_CONFIG_PATH=$HOME/.kube/config" >> "$GITHUB_ENV"
+
+      - name: Acceptance tests
+        uses: nick-fields/retry@ce71cc2ab81d554ebbe88c79ab5975992d79ba08 # v3.0.2
+        with:
+          timeout_minutes: 45
+          max_attempts: 2
+          command: make testacc TEST=./capi/ TEST_TIMEOUT=40m
+
+      - name: Diagnostics
+        if: failure()
+        run: |
+          kubectl get clusters,machines,machinedeployments,machinehealthchecks -A || true
+          kubectl -n capd-system logs deployment/capd-controller-manager --tail=200 || true

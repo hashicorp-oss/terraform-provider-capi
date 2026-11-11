@@ -1,0 +1,10 @@
+# The kind cluster the acceptance tests run against: one node with the
+# host's Docker socket mounted, which the Cluster API docker provider (CAPD)
+# needs to create the workload clusters' containers.
+kind: Cluster
+apiVersion: kind.x-k8s.io/v1alpha4
+nodes:
+  - role: control-plane
+    extraMounts:
+      - hostPath: /var/run/docker.sock
+        containerPath: /var/run/docker.sock

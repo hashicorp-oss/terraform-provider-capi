@@ -46,6 +46,25 @@ type ObjectClient struct {
 	// conn, when set, is the shared connection whose catalog Catalog
 	// returns (revalidated per call).
 	conn *connection
+	// workloads, when set, serves WorkloadClient instead of a connection
+	// through the cluster's kubeconfig Secret (WithWorkloadClients).
+	workloads WorkloadClientFunc
+}
+
+// WorkloadClientFunc opens a client on a workload cluster by namespace and
+// name; the cleanup is never nil.
+type WorkloadClientFunc func(
+	ctx context.Context,
+	namespace, cluster, fieldManager string,
+) (*ObjectClient, func(), error)
+
+// WithWorkloadClients returns a client sharing this one's connection whose
+// WorkloadClient opens workload clusters through f: how a test serves a
+// workload cluster from a fake.
+func (c *ObjectClient) WithWorkloadClients(f WorkloadClientFunc) *ObjectClient {
+	cp := *c
+	cp.workloads = f
+	return &cp
 }
 
 // NewObjectClient connects to a cluster's API with client-go, sharing the

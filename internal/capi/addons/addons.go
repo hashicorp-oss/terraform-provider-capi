@@ -173,6 +173,9 @@ func (d *Installer) applyManifests(
 // SDKHelmClient implements HelmClient with the Helm SDK.
 type SDKHelmClient struct {
 	logger logging.Logger
+	// configure, when set, builds the action configuration (a test's
+	// in-memory release store and fake kube client).
+	configure func(kubeconfigPath, namespace string) (*action.Configuration, error)
 }
 
 // NewSDKHelmClient returns a Helm SDK client.
@@ -183,9 +186,22 @@ func NewSDKHelmClient(logger logging.Logger) *SDKHelmClient {
 	return &SDKHelmClient{logger: logger}
 }
 
+// WithConfiguration returns a client whose action configurations come from
+// f instead of the kubeconfig.
+func (h *SDKHelmClient) WithConfiguration(
+	f func(kubeconfigPath, namespace string) (*action.Configuration, error),
+) *SDKHelmClient {
+	cp := *h
+	cp.configure = f
+	return &cp
+}
+
 func (h *SDKHelmClient) configuration(
 	kubeconfigPath, namespace string,
 ) (*action.Configuration, error) {
+	if h.configure != nil {
+		return h.configure(kubeconfigPath, namespace)
+	}
 	cfg := new(action.Configuration)
 	getter := kube.GetConfig(kubeconfigPath, "", namespace)
 	// Helm's own lines are detail.
