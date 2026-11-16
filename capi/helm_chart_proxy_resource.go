@@ -1300,6 +1300,85 @@ func (r *helmChartProxyResource) setFromLive(
 	return diags
 }
 
+// helmOptionsFromLive is the `options` block an import records: every
+// option the object sets, since no configuration says which ones it owns
+// (setFromLive only refreshes the configured ones, so an import that left
+// `options` null planned the whole block as an addition). Null when the
+// object sets none, and each nested block null when it sets none of its own.
+func helmOptionsFromLive(ctx context.Context, l helmOptions) (types.Object, diag.Diagnostics) {
+	var diags diag.Diagnostics
+	if l.render() == nil {
+		return types.ObjectNull(helmOptionsAttrTypes()), diags
+	}
+	boolOf := func(v *bool) types.Bool {
+		if v == nil {
+			return types.BoolNull()
+		}
+		return types.BoolValue(*v)
+	}
+	o := helmOptionsModel{
+		Wait:                     boolOf(l.Wait),
+		WaitForJobs:              boolOf(l.WaitForJobs),
+		Timeout:                  durationNull(),
+		SkipCRDs:                 boolOf(l.SkipCRDs),
+		Atomic:                   boolOf(l.Atomic),
+		DisableHooks:             boolOf(l.DisableHooks),
+		DependencyUpdate:         boolOf(l.DependencyUpdate),
+		DisableOpenAPIValidation: boolOf(l.DisableOpenAPIValidation),
+		TakeOwnership:            boolOf(l.TakeOwnership),
+		Install:                  types.ObjectNull(helmInstallOptionsAttrTypes()),
+		Upgrade:                  types.ObjectNull(helmUpgradeOptionsAttrTypes()),
+		Uninstall:                types.ObjectNull(helmUninstallOptionsAttrTypes()),
+	}
+	if l.Timeout != nil {
+		o.Timeout = durationValueOf(l.Timeout.String())
+	}
+	var d diag.Diagnostics
+	if l.CreateNamespace != nil || l.IncludeCRDs != nil {
+		o.Install, d = types.ObjectValueFrom(
+			ctx,
+			helmInstallOptionsAttrTypes(),
+			helmInstallOptionsModel{
+				CreateNamespace: boolOf(l.CreateNamespace),
+				IncludeCRDs:     boolOf(l.IncludeCRDs),
+			},
+		)
+		diags.Append(d...)
+	}
+	if l.Force != nil || l.ResetValues != nil || l.ReuseValues != nil ||
+		l.ResetThenReuseValues != nil || l.Recreate != nil || l.CleanupOnFail != nil ||
+		l.MaxHistory != nil {
+		o.Upgrade, d = types.ObjectValueFrom(
+			ctx,
+			helmUpgradeOptionsAttrTypes(),
+			helmUpgradeOptionsModel{
+				Force:                boolOf(l.Force),
+				ResetValues:          boolOf(l.ResetValues),
+				ReuseValues:          boolOf(l.ReuseValues),
+				ResetThenReuseValues: boolOf(l.ResetThenReuseValues),
+				Recreate:             boolOf(l.Recreate),
+				MaxHistory:           types.Int64PointerValue(l.MaxHistory),
+				CleanupOnFail:        boolOf(l.CleanupOnFail),
+			},
+		)
+		diags.Append(d...)
+	}
+	if l.KeepHistory != nil || l.UninstallDescription != "" {
+		o.Uninstall, d = types.ObjectValueFrom(
+			ctx,
+			helmUninstallOptionsAttrTypes(),
+			helmUninstallOptionsModel{
+				KeepHistory: boolOf(l.KeepHistory),
+				Description: stringOrNull(l.UninstallDescription),
+			},
+		)
+		diags.Append(d...)
+	}
+	out, d := types.ObjectValueFrom(ctx, helmOptionsAttrTypes(), o)
+	diags.Append(d...)
+	return out, diags
+}
+
 // fill writes the computed attributes.
 func (r *helmChartProxyResource) fill(
 	ctx context.Context,
@@ -1879,6 +1958,9 @@ func (r *helmChartProxyResource) ImportState(
 	ref, d := buildClusterRef(ctx, clusterName, namespace, conn)
 	resp.Diagnostics.Append(d...)
 	data.Cluster = ref
+	options, d := helmOptionsFromLive(ctx, live.Options)
+	resp.Diagnostics.Append(d...)
+	data.Options = options
 	resp.Diagnostics.Append(r.setFromLive(ctx, &data, live)...)
 	resp.Diagnostics.Append(r.fill(ctx, &data, obj, releases)...)
 	resp.Diagnostics.Append(resp.State.Set(ctx, &data)...)

@@ -10,11 +10,13 @@ import (
 	"time"
 
 	"github.com/hashicorp/terraform-plugin-framework/diag"
+	"github.com/hashicorp/terraform-plugin-framework/providerserver"
 	"github.com/hashicorp/terraform-plugin-framework/resource"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema"
 	"github.com/hashicorp/terraform-plugin-framework/tfsdk"
 	"github.com/hashicorp/terraform-plugin-framework/types"
 	"github.com/hashicorp/terraform-plugin-framework/types/basetypes"
+	"github.com/hashicorp/terraform-plugin-go/tfprotov6"
 	"github.com/tinkerbell-community/terraform-provider-capi/internal/capi"
 	apiextv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -595,5 +597,110 @@ func TestHelmChartProxyResource_OrphanedReleasesReuseTheCatalog(t *testing.T) {
 	}
 	if resolver.calls != 1 {
 		t.Errorf("the CRDs were listed %d times, want once per operation", resolver.calls)
+	}
+}
+
+// An import records the options the object sets: the configuration that
+// repeats them plans no `options` change, and a proxy that sets none
+// imports the block null.
+func TestHelmChartProxyResource_ImportReadsOptions(t *testing.T) {
+	ctx := context.Background()
+	proxyGVK := gvkFor("addons.cluster.x-k8s.io/v1alpha1", "HelmChartProxy")
+	releaseGVK := gvkFor("addons.cluster.x-k8s.io/v1alpha1", "HelmReleaseProxy")
+	client, _ := fakeObjectClient(t, proxyGVK, releaseGVK)
+	client = client.WithKindResolver(&countingResolver{catalog: caaphCatalog()})
+	stubObjectClient(t, client)
+	yes, no := true, false
+	proxy := func(name string, o helmOptions) {
+		t.Helper()
+		if _, err := client.Apply(ctx, renderHelmChartProxy(helmChartProxyInputs{
+			Name:            name,
+			Namespace:       "capi",
+			APIVersion:      "addons.cluster.x-k8s.io/v1alpha1",
+			ClusterSelector: map[string]string{clusterNameLabel: "prod"},
+			ChartName:       name,
+			RepoURL:         "oci://quay.io/cilium/charts",
+			Strategy:        "Continuous",
+			Options:         o,
+		}), false); err != nil {
+			t.Fatal(err)
+		}
+	}
+	proxy("cilium", helmOptions{
+		Wait:                 &yes,
+		Atomic:               &no,
+		Timeout:              dur(5 * time.Minute),
+		CreateNamespace:      &yes,
+		CleanupOnFail:        &yes,
+		UninstallDescription: "removed by terraform",
+	})
+	proxy("plain", helmOptions{})
+
+	s := helmChartProxySchema(t)
+	imported := func(id string) helmChartProxyResourceModel {
+		t.Helper()
+		server, err := providerserver.NewProtocol6WithError(New("test")())()
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp, err := server.ImportResourceState(
+			ctx,
+			&tfprotov6.ImportResourceStateRequest{TypeName: "capi_helm_chart_proxy", ID: id},
+		)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if hasError(resp.Diagnostics) || len(resp.ImportedResources) != 1 {
+			t.Fatalf("import %s: %v", id, resp.Diagnostics)
+		}
+		raw, err := resp.ImportedResources[0].State.Unmarshal(s.Type().TerraformType(ctx))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var got helmChartProxyResourceModel
+		if d := (tfsdk.State{Schema: s, Raw: raw}).Get(ctx, &got); d.HasError() {
+			t.Fatal(d)
+		}
+		return got
+	}
+
+	var o helmOptionsModel
+	if d := imported("capi/cilium").Options.As(ctx, &o, basetypes.ObjectAsOptions{}); d.HasError() {
+		t.Fatal(d)
+	}
+	if !o.Wait.ValueBool() || o.Atomic.IsNull() || o.Atomic.ValueBool() {
+		t.Errorf("wait = %s, atomic = %s, want true and an explicit false", o.Wait, o.Atomic)
+	}
+	if !o.WaitForJobs.IsNull() {
+		t.Errorf("wait_for_jobs = %s, want null: the object does not set it", o.WaitForJobs)
+	}
+	if got := o.Timeout.ValueString(); got != "5m0s" {
+		t.Errorf("timeout = %q, want 5m0s", got)
+	}
+	var install helmInstallOptionsModel
+	if d := o.Install.As(ctx, &install, basetypes.ObjectAsOptions{}); d.HasError() {
+		t.Fatal(d)
+	}
+	if !install.CreateNamespace.ValueBool() || !install.IncludeCRDs.IsNull() {
+		t.Errorf("install = %s", o.Install)
+	}
+	var upgrade helmUpgradeOptionsModel
+	if d := o.Upgrade.As(ctx, &upgrade, basetypes.ObjectAsOptions{}); d.HasError() {
+		t.Fatal(d)
+	}
+	if !upgrade.CleanupOnFail.ValueBool() || !upgrade.MaxHistory.IsNull() {
+		t.Errorf("upgrade = %s", o.Upgrade)
+	}
+	var uninstall helmUninstallOptionsModel
+	if d := o.Uninstall.As(ctx, &uninstall, basetypes.ObjectAsOptions{}); d.HasError() {
+		t.Fatal(d)
+	}
+	if uninstall.Description.ValueString() != "removed by terraform" ||
+		!uninstall.KeepHistory.IsNull() {
+		t.Errorf("uninstall = %s", o.Uninstall)
+	}
+
+	if plain := imported("capi/plain"); !plain.Options.IsNull() {
+		t.Errorf("options = %s, want null for a proxy that sets none", plain.Options)
 	}
 }

@@ -73,6 +73,7 @@ All notable changes to this project will be documented in this file.
 
 ### 🐛 Bug Fixes
 
+- **An import of `capi_helm_chart_proxy` records `options`**: every option the HelmChartProxy sets, `install`, `upgrade` and `uninstall` included. It was left null, so the first plan after an import showed the whole block as an addition.
 - **A self-managed destroy whose reverse pivot deleted the cluster but could not delete the bootstrap cluster it went through removes the resource with a warning naming the kind cluster**, instead of failing the destroy for a cluster that is gone.
 - **Error chains are kept** at the seven places that wrapped a cause with `%v`, and a move retries on a deadline, a network timeout or the API server's retry statuses by type before any message matching.
 - **Image URLs are redacted** (the password of their userinfo) in the Kairos boot events and the AMT storage-redirection log, as the CoreOS downloader already did.

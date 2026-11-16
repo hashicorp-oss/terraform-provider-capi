@@ -1267,8 +1267,7 @@ func (r *clusterResourceSetResource) fill(
 		models,
 	)
 	diags.Append(d...)
-	st, d := types.ObjectValueFrom(
-		ctx,
+	st, d := types.ObjectValue(
 		resourceSetStatusAttrTypes(),
 		map[string]attr.Value{"clusters": clusterList},
 	)
