@@ -33,6 +33,7 @@ var (
 	_ resource.ResourceWithUpgradeState   = &objectResource{}
 	_ resource.ResourceWithConfigure      = &objectResource{}
 	_ resource.ResourceWithImportState    = &objectResource{}
+	_ resource.ResourceWithModifyPlan     = &objectResource{}
 	_ resource.ResourceWithValidateConfig = &objectResource{}
 )
 
@@ -674,6 +675,16 @@ func (r *objectResource) Delete(
 	)
 }
 
+// ModifyPlan keeps an update of `timeouts` alone from planning anything else
+// (timeouts_only.go).
+func (r *objectResource) ModifyPlan(
+	ctx context.Context,
+	req resource.ModifyPlanRequest,
+	resp *resource.ModifyPlanResponse,
+) {
+	planTimeoutsOnly(ctx, req, resp)
+}
+
 func (r *objectResource) ImportState(
 	ctx context.Context,
 	req resource.ImportStateRequest,
@@ -738,11 +749,12 @@ func (r *objectResource) ImportState(
 		resp.Diagnostics.AddError("Reading object", err.Error())
 		return
 	}
-	clusterName := types.StringNull()
-	if n := live.GetLabels()[clusterNameLabel]; n != "" {
-		clusterName = types.StringValue(n)
-	}
-	ref, d := buildClusterRef(ctx, clusterName, namespace, conn)
+	ref, d := buildClusterRef(
+		ctx,
+		stringOrNull(importedObjectCluster(ctx, client, live)),
+		namespace,
+		conn,
+	)
 	resp.Diagnostics.Append(d...)
 	data := importedObjectModel(ref, kind, gvk, live)
 	resp.Diagnostics.Append(r.readInto(ctx, &data, live)...)
@@ -773,8 +785,11 @@ func importedObjectModel(
 	return objectResourceModel{
 		Cluster:  ref,
 		Timeouts: timeoutsNullValue(),
+		// The resolved kind, as every apply writes it: the import ID may
+		// qualify the kind with its group (Hardware.tinkerbell.org), and an
+		// id recorded that way differs from the one the first update returns.
 		ID: types.StringValue(
-			fmt.Sprintf("%s:%s/%s", kind, live.GetNamespace(), live.GetName()),
+			fmt.Sprintf("%s:%s/%s", gvk.Kind, live.GetNamespace(), live.GetName()),
 		),
 		APIVersion:     types.StringValue(gvk.GroupVersion().String()),
 		Kind:           types.StringValue(gvk.Kind),

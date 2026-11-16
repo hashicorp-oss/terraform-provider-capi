@@ -1,0 +1,196 @@
+// Copyright IBM Corp. 2021, 2026
+// SPDX-License-Identifier: MPL-2.0
+
+package capi
+
+import (
+	"context"
+	"testing"
+
+	"github.com/hashicorp/terraform-plugin-framework/path"
+	"github.com/hashicorp/terraform-plugin-framework/resource"
+	"github.com/hashicorp/terraform-plugin-framework/resource/schema"
+	"github.com/hashicorp/terraform-plugin-framework/tfsdk"
+	"github.com/hashicorp/terraform-plugin-framework/types"
+	"github.com/hashicorp/terraform-plugin-go/tftypes"
+)
+
+// withTimeouts is a configuration with `timeouts.update` set, and, like a
+// configuration that leaves them out, every Optional+Computed top-level
+// attribute null when unset is true.
+func withTimeouts(
+	t *testing.T,
+	s schema.Schema,
+	config tftypes.Value,
+	update string,
+	unset bool,
+) tftypes.Value {
+	t.Helper()
+	ctx := context.Background()
+	out, err := tftypes.Transform(
+		config,
+		func(p *tftypes.AttributePath, v tftypes.Value) (tftypes.Value, error) {
+			if len(p.Steps()) != 1 {
+				return v, nil
+			}
+			if p.Equal(tftypes.NewAttributePath().WithAttributeName("timeouts")) {
+				obj, ok := v.Type().(tftypes.Object)
+				if !ok {
+					t.Fatalf("timeouts is a %s", v.Type())
+				}
+				members := map[string]tftypes.Value{}
+				for name, typ := range obj.AttributeTypes {
+					members[name] = tftypes.NewValue(typ, nil)
+				}
+				members["update"] = tftypes.NewValue(tftypes.String, update)
+				return tftypes.NewValue(obj, members), nil
+			}
+			a, err := s.AttributeAtTerraformPath(ctx, p)
+			if err != nil {
+				return v, nil //nolint:nilerr // not an attribute: kept
+			}
+			// Attributes with a default plan that default when left out,
+			// which the stored fixtures do not hold: an input change.
+			defaulted := p.String() == `AttributeName("namespace")` ||
+				p.String() == `AttributeName("unhealthy_node_conditions")` ||
+				p.String() == `AttributeName("unhealthy_machine_conditions")`
+			if unset && a.IsComputed() && a.IsOptional() && !defaulted {
+				return tftypes.NewValue(v.Type(), nil), nil
+			}
+			return v, nil
+		},
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return out
+}
+
+// An update of `timeouts` alone plans nothing else on any object resource:
+// every other attribute, last_operation included, is planned as the state
+// has it, also when the configuration leaves its Optional+Computed
+// attributes to the provider. The update then records the plan without a
+// connection: it succeeds on a management cluster that cannot be reached.
+func TestTimeoutsOnly_PlansAndAppliesNothingElse(t *testing.T) {
+	for _, c := range lifecycleCases() {
+		for name, unset := range map[string]bool{"": false, "/computed left unset": true} {
+			t.Run(c.typeName+name, func(t *testing.T) {
+				ctx := context.Background()
+				s := schemaOf(t, c.resource())
+				priorRaw := modelRaw(t, s, c.prior(t))
+				prior := tfsdk.State{Schema: s, Raw: priorRaw}
+				config := withTimeouts(t, s, configOf(t, s, priorRaw), "45m", unset)
+				planned := planChange(t, c.typeName, s, priorRaw, config)
+				for attrName := range s.Attributes {
+					got := attrAt(t, planned, path.Root(attrName))
+					want := attrAt(t, prior, path.Root(attrName))
+					if attrName == "timeouts" {
+						if got.Equal(want) {
+							t.Fatal("the plan must carry the new timeouts")
+						}
+						continue
+					}
+					if !got.Equal(want) {
+						t.Errorf("%s planned %v, want the state's %v", attrName, got, want)
+					}
+				}
+
+				failingObjectClient(t)
+				resp := &resource.UpdateResponse{State: tfsdk.State{Schema: s, Raw: priorRaw}}
+				r, ok := c.resource().(resource.ResourceWithConfigure)
+				if !ok {
+					t.Fatal("not configurable")
+				}
+				r.Update(ctx, resource.UpdateRequest{
+					Plan:  tfsdk.Plan{Schema: s, Raw: planned.Raw},
+					State: prior,
+				}, resp)
+				if resp.Diagnostics.HasError() {
+					t.Fatalf("a timeouts-only update must not connect: %v", resp.Diagnostics)
+				}
+				if !resp.State.Raw.Equal(planned.Raw) {
+					t.Errorf("state = %v, want exactly the plan", resp.State.Raw)
+				}
+			})
+		}
+	}
+}
+
+// A change to an input next to the timeouts is an ordinary update, and an
+// unknown the configuration itself carries stays unknown.
+func TestTimeoutsOnlyPlan(t *testing.T) {
+	typ := tftypes.Object{AttributeTypes: map[string]tftypes.Type{
+		"name":     tftypes.String,
+		"version":  tftypes.String,
+		"timeouts": tftypes.String,
+		"status":   tftypes.String,
+	}}
+	val := func(name, version, timeouts, status any) tftypes.Value {
+		return tftypes.NewValue(typ, map[string]tftypes.Value{
+			"name":     tftypes.NewValue(tftypes.String, name),
+			"version":  tftypes.NewValue(tftypes.String, version),
+			"timeouts": tftypes.NewValue(tftypes.String, timeouts),
+			"status":   tftypes.NewValue(tftypes.String, status),
+		})
+	}
+	unknown := tftypes.UnknownValue
+	state := val("a", "v1", nil, "Ready")
+
+	kept, only, err := timeoutsOnlyPlan(
+		val("a", unknown, "45m", unknown), state, val("a", nil, "45m", nil))
+	if err != nil || !only || !kept.Equal(val("a", "v1", "45m", "Ready")) {
+		t.Errorf("timeouts alone: only = %v, plan = %v, err = %v", only, kept, err)
+	}
+	if _, only, _ := timeoutsOnlyPlan(
+		val("b", unknown, "45m", unknown), state, val("b", nil, "45m", nil)); only {
+		t.Error("an input changed with the timeouts: an ordinary update")
+	}
+	if _, only, _ := timeoutsOnlyPlan(
+		val("a", unknown, "45m", unknown), state, val("a", unknown, "45m", nil)); only {
+		t.Error("an unknown from the configuration is an input, not carried over")
+	}
+	if _, only, _ := timeoutsOnlyPlan(state, state, state); only {
+		t.Error("no change is not an update")
+	}
+}
+
+// capi_cluster too: a finished cluster whose `timeouts` alone change plans
+// nothing else, provider_secrets (null on an external cluster, so unknown
+// by its own plan modifier) and last_operation included, and the update
+// that follows is the one that applies nothing (tuningOnlyUpdate).
+func TestTimeoutsOnly_Cluster(t *testing.T) {
+	ctx := context.Background()
+	stored := storedExternalCluster(t)
+	// As an apply stores it: the schema's default, not the fixture's null.
+	prior := setAt(
+		t,
+		ctx,
+		clusterState(t, ctx, &stored),
+		path.Root("management").AtName("self_managed"),
+		types.BoolValue(false),
+	)
+	s := schemaOf(t, NewClusterResource())
+	config := withTimeouts(t, s, configOf(t, s, prior.Raw), "90m", false)
+	planned := planChange(t, "capi_cluster", s, prior.Raw, config)
+	for name := range s.Attributes {
+		got, want := attrAt(t, planned, path.Root(name)), attrAt(t, prior, path.Root(name))
+		if name == "timeouts" {
+			if got.Equal(want) {
+				t.Fatal("the plan must carry the new timeouts")
+			}
+			continue
+		}
+		if !got.Equal(want) {
+			t.Errorf("%s planned %v, want the state's %v", name, got, want)
+		}
+	}
+	tuning, d := tuningOnlyUpdate(
+		ctx,
+		resource.UpdateRequest{Plan: tfsdk.Plan(planned), State: prior},
+		&stored,
+		false,
+	)
+	if d.HasError() || !tuning {
+		t.Errorf("the update must apply nothing: tuning=%v diags=%v", tuning, d)
+	}
+}

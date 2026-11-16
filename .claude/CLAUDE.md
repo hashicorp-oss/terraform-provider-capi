@@ -130,7 +130,10 @@ Every resource except `capi_cluster` (and data `capi_provider_components`)
 takes `cluster` = a cluster reference (`capi/cluster_ref.go`: `{name,
 namespace, connection {kubeconfig | kubernetes | endpoint + secrets}}`,
 `objectClientFor` opens it per operation, `splitImportConnection` reads an
-import ID's `@<context>` suffix; variants for ephemeral, data source and action
+import ID's `@<context>` suffix; an import names the cluster only from the
+object itself, `cluster_ref_import.go`: `importedSelectorCluster` for the
+addons, `importedObjectCluster` for capi_object/capi_hardware, since a null
+name is a gap and a wrong one plans a replacement; variants for ephemeral, data source and action
 schemas in `cluster_ref_variants.go`).
 | data `capi_cluster`, `capi_provider_components` | describe; kinds a release ships | — |
 
@@ -581,7 +584,13 @@ Structure and style follow terraform-provider-unifi.
   timeout is diagnosed and recorded before the context expires; the Cluster
   waits end at once on a 401/403 and report the last read error (`ReadFailed`)
   when the object was never read. Models built outside
-  configuration (import) set `Timeouts: timeoutsNullValue()`.
+  configuration (import) set `Timeouts: timeoutsNullValue()`. A change to
+  `timeouts` alone plans and applies nothing else (`timeouts_only.go`): each
+  object resource's `ModifyPlan` is `planTimeoutsOnly` (unknowns the
+  configuration does not carry are planned as the state has them, so
+  `last_operation` stays), `runUpdate` then records the plan before any
+  connection (`timeoutsOnlyUpdate`, import marker kept); capi_cluster does
+  the same for a ready, non-imported cluster ahead of `tuningOnlyUpdate`.
 - **Identity**: every resource implements `ResourceWithIdentity`
   (`identity.go`: namespaced, node group, provider, object). Identity is set
   next to every `resp.State.Set` and at the top of every Read (the framework

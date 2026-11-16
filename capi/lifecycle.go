@@ -100,6 +100,18 @@ func runUpdate[M any](
 	if resp.Diagnostics.HasError() {
 		return
 	}
+	// An update of `timeouts` alone records them and applies nothing
+	// (timeouts_only.go); an import's marker stays for the update that does.
+	only, d := timeoutsOnlyUpdate(req.Plan, req.State)
+	resp.Diagnostics.Append(d...)
+	if resp.Diagnostics.HasError() {
+		return
+	}
+	if only {
+		resp.Diagnostics.Append(resp.State.Set(ctx, &data)...)
+		resp.Diagnostics.Append(setIdentity(ctx, resp.Identity, lc.identity(ctx, &data))...)
+		return
+	}
 	// The first update after an import takes the fields it applies over
 	// from the managers that applied them before (import_takeover.go).
 	takeOver, d := takeOverAfterImport(ctx, req.Private)

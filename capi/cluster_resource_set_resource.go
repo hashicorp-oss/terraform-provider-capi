@@ -38,6 +38,7 @@ var (
 	_ resource.ResourceWithUpgradeState   = &clusterResourceSetResource{}
 	_ resource.ResourceWithConfigure      = &clusterResourceSetResource{}
 	_ resource.ResourceWithImportState    = &clusterResourceSetResource{}
+	_ resource.ResourceWithModifyPlan     = &clusterResourceSetResource{}
 	_ resource.ResourceWithValidateConfig = &clusterResourceSetResource{}
 )
 
@@ -1487,6 +1488,16 @@ func (r *clusterResourceSetResource) Delete(
 	)
 }
 
+// ModifyPlan keeps an update of `timeouts` alone from planning anything else
+// (timeouts_only.go).
+func (r *clusterResourceSetResource) ModifyPlan(
+	ctx context.Context,
+	req resource.ModifyPlanRequest,
+	resp *resource.ModifyPlanResponse,
+) {
+	planTimeoutsOnly(ctx, req, resp)
+}
+
 // ImportState takes `namespace/name`.
 func (r *clusterResourceSetResource) ImportState(
 	ctx context.Context,
@@ -1546,11 +1557,14 @@ func (r *clusterResourceSetResource) ImportState(
 		Manifest:      types.StringNull(),
 		LastOperation: lastOperationNull(),
 	}
-	clusterName := types.StringNull()
-	if len(selector) == 1 && selector[clusterNameLabel] != "" {
-		clusterName = types.StringValue(selector[clusterNameLabel])
-	}
-	ref, d := buildClusterRef(ctx, clusterName, namespace, conn)
+	// Best effort: a list that fails leaves the name to the selector.
+	matching, _ := r.matchedClusters(ctx, client, kinds, namespace, selector)
+	ref, d := buildClusterRef(
+		ctx,
+		stringOrNull(importedSelectorCluster(selector, matching)),
+		namespace,
+		conn,
+	)
 	resp.Diagnostics.Append(d...)
 	data.Cluster = ref
 	setSelectorFromLive(

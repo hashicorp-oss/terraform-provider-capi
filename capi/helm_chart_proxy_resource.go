@@ -38,6 +38,7 @@ var (
 	_ resource.ResourceWithUpgradeState = &helmChartProxyResource{}
 	_ resource.ResourceWithConfigure    = &helmChartProxyResource{}
 	_ resource.ResourceWithImportState  = &helmChartProxyResource{}
+	_ resource.ResourceWithModifyPlan   = &helmChartProxyResource{}
 )
 
 // CAAPH labels and conditions.
@@ -1885,6 +1886,16 @@ func (r *helmChartProxyResource) removeFinalizers(
 	return err
 }
 
+// ModifyPlan keeps an update of `timeouts` alone from planning anything else
+// (timeouts_only.go).
+func (r *helmChartProxyResource) ModifyPlan(
+	ctx context.Context,
+	req resource.ModifyPlanRequest,
+	resp *resource.ModifyPlanResponse,
+) {
+	planTimeoutsOnly(ctx, req, resp)
+}
+
 // ImportState takes `namespace/name`.
 func (r *helmChartProxyResource) ImportState(
 	ctx context.Context,
@@ -1949,13 +1960,12 @@ func (r *helmChartProxyResource) ImportState(
 		Manifest:      types.StringNull(),
 		LastOperation: lastOperationNull(),
 	}
-	// The reference names the selected cluster when the selector is one
-	// cluster's name; otherwise its name is left to the configuration.
-	clusterName := types.StringNull()
-	if len(live.ClusterSelector) == 1 && live.ClusterSelector[clusterNameLabel] != "" {
-		clusterName = types.StringValue(live.ClusterSelector[clusterNameLabel])
-	}
-	ref, d := buildClusterRef(ctx, clusterName, namespace, conn)
+	ref, d := buildClusterRef(
+		ctx,
+		stringOrNull(importedSelectorCluster(live.ClusterSelector, matchingClusterNames(obj))),
+		namespace,
+		conn,
+	)
 	resp.Diagnostics.Append(d...)
 	data.Cluster = ref
 	options, d := helmOptionsFromLive(ctx, live.Options)

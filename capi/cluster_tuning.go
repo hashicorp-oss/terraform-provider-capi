@@ -44,28 +44,9 @@ func tuningOnlyUpdate(
 // tuningOnly compares a plan with a state with tuningPaths blanked out.
 func tuningOnly(plan tfsdk.Plan, state tfsdk.State) (bool, diag.Diagnostics) {
 	var diags diag.Diagnostics
-	blank := func(v tftypes.Value) (tftypes.Value, error) {
-		return tftypes.Transform(
-			v,
-			func(p *tftypes.AttributePath, v tftypes.Value) (tftypes.Value, error) {
-				for _, t := range tuningPaths {
-					if p.Equal(t) {
-						return tftypes.NewValue(v.Type(), nil), nil
-					}
-				}
-				return v, nil
-			},
-		)
-	}
-	p, err := blank(plan.Raw)
+	only, err := equalExcept(plan.Raw, state.Raw, tuningPaths)
 	if err != nil {
-		diags.AddError("Comparing the plan", err.Error())
-		return false, diags
+		diags.AddError("Comparing the plan with the state", err.Error())
 	}
-	s, err := blank(state.Raw)
-	if err != nil {
-		diags.AddError("Comparing the state", err.Error())
-		return false, diags
-	}
-	return p.Equal(s), diags
+	return only, diags
 }

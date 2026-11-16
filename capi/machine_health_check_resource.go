@@ -34,6 +34,7 @@ var (
 	_ resource.ResourceWithUpgradeState = &machineHealthCheckResource{}
 	_ resource.ResourceWithConfigure    = &machineHealthCheckResource{}
 	_ resource.ResourceWithImportState  = &machineHealthCheckResource{}
+	_ resource.ResourceWithModifyPlan   = &machineHealthCheckResource{}
 )
 
 // NewMachineHealthCheckResource returns the capi_machine_health_check resource.
@@ -1180,6 +1181,16 @@ func (r *machineHealthCheckResource) Delete(
 				)...)
 		},
 	)
+}
+
+// ModifyPlan keeps an update of `timeouts` alone from planning anything else
+// (timeouts_only.go).
+func (r *machineHealthCheckResource) ModifyPlan(
+	ctx context.Context,
+	req resource.ModifyPlanRequest,
+	resp *resource.ModifyPlanResponse,
+) {
+	planTimeoutsOnly(ctx, req, resp)
 }
 
 // ImportState takes `namespace/name`.

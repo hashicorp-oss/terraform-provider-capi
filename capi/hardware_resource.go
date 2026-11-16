@@ -37,6 +37,7 @@ var (
 	_ resource.ResourceWithUpgradeState = &hardwareResource{}
 	_ resource.ResourceWithConfigure    = &hardwareResource{}
 	_ resource.ResourceWithImportState  = &hardwareResource{}
+	_ resource.ResourceWithModifyPlan   = &hardwareResource{}
 )
 
 // NewHardwareResource returns the capi_hardware resource.
@@ -839,6 +840,16 @@ func (r *hardwareResource) deleteBMC(
 	}
 }
 
+// ModifyPlan keeps an update of `timeouts` alone from planning anything else
+// (timeouts_only.go).
+func (r *hardwareResource) ModifyPlan(
+	ctx context.Context,
+	req resource.ModifyPlanRequest,
+	resp *resource.ModifyPlanResponse,
+) {
+	planTimeoutsOnly(ctx, req, resp)
+}
+
 // ImportState takes `namespace/name`.
 func (r *hardwareResource) ImportState(
 	ctx context.Context,
@@ -877,11 +888,12 @@ func (r *hardwareResource) ImportState(
 		return
 	}
 	f := readHardware(hw)
-	clusterName := types.StringNull()
-	if f.Cluster != "" {
-		clusterName = types.StringValue(f.Cluster)
-	}
-	ref, d := buildClusterRef(ctx, clusterName, namespace, conn)
+	ref, d := buildClusterRef(
+		ctx,
+		stringOrNull(importedObjectCluster(ctx, client, hw)),
+		namespace,
+		conn,
+	)
 	resp.Diagnostics.Append(d...)
 	data := hardwareResourceModel{
 		Timeouts: timeoutsNullValue(),

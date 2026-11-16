@@ -160,9 +160,26 @@ func (r *clusterResource) ModifyPlan(
 	// carries over unless this update moves it itself.
 	updating := !req.Plan.Raw.Equal(req.State.Raw)
 	defer func() {
-		// Whatever plans an update (a resume included) plans a new
+		if resp.Diagnostics.HasError() {
+			return
+		}
+		// A finished cluster whose `timeouts` alone changed plans nothing
+		// else (timeouts_only.go); Update records them (tuningOnlyUpdate).
+		if imported, _ := importPending(ctx, req.Private); !imported && status != nil &&
+			status.Phase.ValueString() == string(capi.PhaseReady) {
+			kept, only, err := timeoutsOnlyPlan(resp.Plan.Raw, req.State.Raw, req.Config.Raw)
+			if err != nil {
+				resp.Diagnostics.AddError("Comparing the plan with the state", err.Error())
+				return
+			}
+			if only {
+				resp.Plan.Raw = kept
+				return
+			}
+		}
+		// Whatever else plans an update (a resume included) plans a new
 		// last_operation.
-		if !resp.Diagnostics.HasError() && !resp.Plan.Raw.Equal(req.State.Raw) {
+		if !resp.Plan.Raw.Equal(req.State.Raw) {
 			resp.Diagnostics.Append(resp.Plan.SetAttribute(
 				ctx,
 				path.Root("last_operation"),

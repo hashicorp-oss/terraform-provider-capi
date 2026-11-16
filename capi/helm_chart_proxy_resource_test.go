@@ -704,3 +704,112 @@ func TestHelmChartProxyResource_ImportReadsOptions(t *testing.T) {
 		t.Errorf("options = %s, want null for a proxy that sets none", plain.Options)
 	}
 }
+
+// An import records the `cluster` reference: the namespace and connection
+// always, and the name from the selector's cluster-name label (alone or
+// next to other labels) or, without one, from the single cluster the
+// controller reports as matched. cluster_selector keeps a selector that is
+// more than the name label.
+func TestHelmChartProxyResource_ImportReadsCluster(t *testing.T) {
+	ctx := context.Background()
+	proxyGVK := gvkFor("addons.cluster.x-k8s.io/v1alpha1", "HelmChartProxy")
+	releaseGVK := gvkFor("addons.cluster.x-k8s.io/v1alpha1", "HelmReleaseProxy")
+	client, fake := fakeObjectClient(t, proxyGVK, releaseGVK)
+	client = client.WithKindResolver(&countingResolver{catalog: caaphCatalog()})
+	stubObjectClient(t, client)
+	proxies := fake.Resource(proxyGVK.GroupVersion().WithResource("helmchartproxys")).
+		Namespace("capi")
+	proxy := func(name string, selector map[string]string, matching ...string) {
+		t.Helper()
+		obj := renderHelmChartProxy(helmChartProxyInputs{
+			Name:            name,
+			Namespace:       "capi",
+			APIVersion:      "addons.cluster.x-k8s.io/v1alpha1",
+			ClusterSelector: selector,
+			ChartName:       name,
+			RepoURL:         "oci://quay.io/cilium/charts",
+			Strategy:        "Continuous",
+		})
+		clusters := make([]any, 0, len(matching))
+		for _, m := range matching {
+			clusters = append(clusters, map[string]any{"name": m, "namespace": "capi"})
+		}
+		applied, err := client.Apply(ctx, obj, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(clusters) == 0 {
+			return
+		}
+		// The controller's status: an apply of the spec does not carry it.
+		applied.Object["status"] = map[string]any{"matchingClusters": clusters}
+		if _, err := proxies.Update(ctx, applied, metav1.UpdateOptions{}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	proxy("named", map[string]string{clusterNameLabel: "prod"}, "prod")
+	proxy("named-and-more", map[string]string{clusterNameLabel: "prod", "tier": "edge"})
+	proxy("by-label", map[string]string{"cni": "cilium"}, "prod")
+	proxy("fleet", map[string]string{"cni": "cilium-fleet"}, "prod", "staging")
+
+	s := helmChartProxySchema(t)
+	for id, want := range map[string]struct {
+		cluster  string
+		selector bool
+	}{
+		"capi/named":          {cluster: "prod"},
+		"capi/named-and-more": {cluster: "prod", selector: true},
+		"capi/by-label":       {cluster: "prod", selector: true},
+		"capi/fleet":          {selector: true},
+	} {
+		server, err := providerserver.NewProtocol6WithError(New("test")())()
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp, err := server.ImportResourceState(
+			ctx,
+			&tfprotov6.ImportResourceStateRequest{
+				TypeName: "capi_helm_chart_proxy",
+				ID:       id + "@mgmt",
+			},
+		)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if hasError(resp.Diagnostics) || len(resp.ImportedResources) != 1 {
+			t.Fatalf("import %s: %v", id, resp.Diagnostics)
+		}
+		raw, err := resp.ImportedResources[0].State.Unmarshal(s.Type().TerraformType(ctx))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var got helmChartProxyResourceModel
+		if d := (tfsdk.State{Schema: s, Raw: raw}).Get(ctx, &got); d.HasError() {
+			t.Fatal(d)
+		}
+		var ref clusterRefModel
+		if d := got.Cluster.As(ctx, &ref, basetypes.ObjectAsOptions{}); d.HasError() {
+			t.Fatal(d)
+		}
+		if ref.Name.ValueString() != want.cluster || (want.cluster == "") != ref.Name.IsNull() {
+			t.Errorf("%s: cluster.name = %s, want %q", id, ref.Name, want.cluster)
+		}
+		if ref.Namespace.ValueString() != "capi" {
+			t.Errorf("%s: cluster.namespace = %s, want capi", id, ref.Namespace)
+		}
+		var conn connectionModel
+		if d := ref.Connection.As(ctx, &conn, basetypes.ObjectAsOptions{}); d.HasError() {
+			t.Fatal(d)
+		}
+		var kube kubernetesConfigModel
+		if d := conn.Kubernetes.As(ctx, &kube, basetypes.ObjectAsOptions{}); d.HasError() {
+			t.Fatal(d)
+		}
+		if kube.ConfigContext.ValueString() != "mgmt" || kube.ConfigPath.ValueString() == "" {
+			t.Errorf("%s: cluster.connection.kubernetes = %s", id, conn.Kubernetes)
+		}
+		if got.ClusterSelector.IsNull() == want.selector {
+			t.Errorf("%s: cluster_selector = %s", id, got.ClusterSelector)
+		}
+	}
+}

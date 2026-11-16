@@ -1,0 +1,136 @@
+// Copyright IBM Corp. 2021, 2026
+// SPDX-License-Identifier: MPL-2.0
+
+package capi
+
+import (
+	"context"
+
+	"github.com/hashicorp/terraform-plugin-framework/diag"
+	"github.com/hashicorp/terraform-plugin-framework/resource"
+	"github.com/hashicorp/terraform-plugin-framework/tfsdk"
+	"github.com/hashicorp/terraform-plugin-go/tftypes"
+)
+
+// `timeouts` are operation budgets: they render nothing, so a change to them
+// alone must change nothing else. Terraform still plans the update (the
+// attribute is the configuration's and its new value has to be recorded),
+// but that update is the smallest one possible: the plan carries every
+// computed attribute over from the state, `last_operation` included (it has
+// no plan modifier, so any update planned it unknown, and
+// capi_machine_deployment's `version` with it), and the update records the
+// planned values without opening a connection, applying, waiting or taking
+// fields over. An import's marker stays for the first update that applies.
+
+// timeoutsOnlyPaths are what a timeouts-only update may differ from the
+// state in: the budgets themselves.
+var timeoutsOnlyPaths = []*tftypes.AttributePath{
+	tftypes.NewAttributePath().WithAttributeName("timeouts"),
+}
+
+// equalExcept compares two values of one schema with the attributes at
+// paths blanked out.
+func equalExcept(a, b tftypes.Value, paths []*tftypes.AttributePath) (bool, error) {
+	blank := func(v tftypes.Value) (tftypes.Value, error) {
+		return tftypes.Transform(
+			v,
+			func(p *tftypes.AttributePath, v tftypes.Value) (tftypes.Value, error) {
+				for _, t := range paths {
+					if p.Equal(t) {
+						return tftypes.NewValue(v.Type(), nil), nil
+					}
+				}
+				return v, nil
+			},
+		)
+	}
+	a, err := blank(a)
+	if err != nil {
+		return false, err
+	}
+	b, err = blank(b)
+	if err != nil {
+		return false, err
+	}
+	return a.Equal(b), nil
+}
+
+// carryComputedOver returns plan with every unknown value the configuration
+// does not set replaced by the state's: what a provider decides when no
+// input changed. An unknown the configuration itself carries (a reference to
+// a value not known yet) is an input and stays unknown.
+func carryComputedOver(plan, state, config tftypes.Value) (tftypes.Value, error) {
+	return tftypes.Transform(
+		plan,
+		func(p *tftypes.AttributePath, v tftypes.Value) (tftypes.Value, error) {
+			if v.IsKnown() {
+				return v, nil
+			}
+			if c, _, err := tftypes.WalkAttributePath(config, p); err == nil {
+				if cv, ok := c.(tftypes.Value); ok && !cv.IsNull() {
+					return v, nil
+				}
+			}
+			s, _, err := tftypes.WalkAttributePath(state, p)
+			if err != nil {
+				return v, nil //nolint:nilerr // No prior value at this path: it stays unknown.
+			}
+			if sv, ok := s.(tftypes.Value); ok {
+				return sv, nil
+			}
+			return v, nil
+		},
+	)
+}
+
+// timeoutsOnlyPlan returns the plan of an update that changes `timeouts`
+// alone, its computed attributes carried over from the state, and whether
+// the plan is one. Anything else that differs (an input, an unknown the
+// configuration carries) makes it an ordinary update.
+func timeoutsOnlyPlan(plan, state, config tftypes.Value) (tftypes.Value, bool, error) {
+	if plan.IsNull() || state.IsNull() || plan.Equal(state) {
+		return plan, false, nil
+	}
+	kept, err := carryComputedOver(plan, state, config)
+	if err != nil {
+		return plan, false, err
+	}
+	only, err := equalExcept(kept, state, timeoutsOnlyPaths)
+	if err != nil || !only {
+		return plan, false, err
+	}
+	return kept, true, nil
+}
+
+// planTimeoutsOnly is the ModifyPlan of the object resources: an update that
+// changes `timeouts` alone plans every computed attribute as the state has
+// it.
+func planTimeoutsOnly(
+	_ context.Context,
+	req resource.ModifyPlanRequest,
+	resp *resource.ModifyPlanResponse,
+) {
+	kept, only, err := timeoutsOnlyPlan(resp.Plan.Raw, req.State.Raw, req.Config.Raw)
+	if err != nil {
+		resp.Diagnostics.AddError("Comparing the plan with the state", err.Error())
+		return
+	}
+	if only {
+		resp.Plan.Raw = kept
+	}
+}
+
+// timeoutsOnlyUpdate reports an update whose plan differs from the state in
+// `timeouts` alone (planTimeoutsOnly planned the rest as the state has it):
+// the update records the plan and applies nothing.
+func timeoutsOnlyUpdate(plan tfsdk.Plan, state tfsdk.State) (bool, diag.Diagnostics) {
+	var diags diag.Diagnostics
+	if plan.Raw.IsNull() || state.Raw.IsNull() {
+		return false, diags
+	}
+	only, err := equalExcept(plan.Raw, state.Raw, timeoutsOnlyPaths)
+	if err != nil {
+		diags.AddError("Comparing the plan with the state", err.Error())
+	}
+	return only, diags
+}

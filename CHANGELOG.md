@@ -73,6 +73,8 @@ All notable changes to this project will be documented in this file.
 
 ### 🐛 Bug Fixes
 
+- **An import records the cluster's name in `cluster` in more cases**, read from the object and never guessed: `capi_helm_chart_proxy` and `capi_cluster_resource_set` from the selector's cluster-name label next to other labels, else the single cluster the selector matches; `capi_object` and `capi_hardware` from the object's label, a Cluster that owns it, an owner's label, or the TinkerbellMachine that claimed a Hardware. The name was left null there, so the first plan showed `cluster` changing.
+- **A change to `timeouts` alone changes nothing else**, on all seven resources: the plan carries every computed attribute over from the state (`last_operation`, and a node group's `version`, were planned unknown; an external cluster's `provider_secrets` too), and the update records the new budgets without connecting, applying, waiting or taking fields over. An import's first applying update still takes over.
 - **An import of `capi_helm_chart_proxy` records `options`**: every option the HelmChartProxy sets, `install`, `upgrade` and `uninstall` included. It was left null, so the first plan after an import showed the whole block as an addition.
 - **A self-managed destroy whose reverse pivot deleted the cluster but could not delete the bootstrap cluster it went through removes the resource with a warning naming the kind cluster**, instead of failing the destroy for a cluster that is gone.
 - **Error chains are kept** at the seven places that wrapped a cause with `%v`, and a move retries on a deadline, a network timeout or the API server's retry statuses by type before any message matching.

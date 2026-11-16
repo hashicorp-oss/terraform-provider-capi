@@ -37,6 +37,7 @@ var (
 	_ resource.ResourceWithUpgradeState = &machineDeploymentResource{}
 	_ resource.ResourceWithConfigure    = &machineDeploymentResource{}
 	_ resource.ResourceWithImportState  = &machineDeploymentResource{}
+	_ resource.ResourceWithModifyPlan   = &machineDeploymentResource{}
 )
 
 // NewMachineDeploymentResource returns the capi_machine_deployment resource.
@@ -1360,6 +1361,16 @@ func (r *machineDeploymentResource) waitZero(
 		case <-time.After(capi.PollDelay(5*time.Second, deadline)):
 		}
 	}
+}
+
+// ModifyPlan keeps an update of `timeouts` alone from planning anything else
+// (timeouts_only.go).
+func (r *machineDeploymentResource) ModifyPlan(
+	ctx context.Context,
+	req resource.ModifyPlanRequest,
+	resp *resource.ModifyPlanResponse,
+) {
+	planTimeoutsOnly(ctx, req, resp)
 }
 
 // ImportState takes `namespace/cluster/name`.
