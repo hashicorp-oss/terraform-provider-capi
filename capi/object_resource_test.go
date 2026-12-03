@@ -22,6 +22,7 @@ import (
 	"github.com/hashicorp/terraform-plugin-go/tftypes"
 	"github.com/tinkerbell-community/terraform-provider-capi/internal/capi"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
 	k8sschema "k8s.io/apimachinery/pkg/runtime/schema"
@@ -148,8 +149,9 @@ func hardwareSeed() map[string]any {
 	}
 }
 
-// hardwareModel is a capi_object Hardware as planned: spec and seed set,
-// the computed attributes unknown.
+// hardwareModel is a capi_object Hardware as configured, the computed
+// attributes unknown: with a nil seed it is also the plan, which never
+// carries the write-only seed.
 func hardwareModel(t *testing.T, spec, seed map[string]any) objectResourceModel {
 	t.Helper()
 	specValue, d := dynamicFromMap(spec)
@@ -206,7 +208,8 @@ func rawOf(t *testing.T, s resource.SchemaResponse, m *objectResourceModel) tfty
 	return st.Raw
 }
 
-// createHardware runs capi_object's Create for a Hardware with the seed and
+// createHardware runs capi_object's Create for a Hardware with the seed in
+// the configuration only, as Terraform hands over a write-only attribute, and
 // returns the state it stored.
 func createHardware(
 	t *testing.T,
@@ -215,13 +218,15 @@ func createHardware(
 ) objectResourceModel {
 	t.Helper()
 	ctx := context.Background()
-	planned := hardwareModel(t, spec, seed)
+	config := hardwareModel(t, spec, seed)
+	planned := hardwareModel(t, spec, nil)
 	resp := &resource.CreateResponse{State: tfsdk.State{
 		Schema: s.Schema,
 		Raw:    tftypes.NewValue(s.Schema.Type().TerraformType(ctx), nil),
 	}}
 	NewObjectResource().Create(ctx, resource.CreateRequest{
-		Plan: tfsdk.Plan{Schema: s.Schema, Raw: rawOf(t, s, &planned)},
+		Config: tfsdk.Config{Schema: s.Schema, Raw: rawOf(t, s, &config)},
+		Plan:   tfsdk.Plan{Schema: s.Schema, Raw: rawOf(t, s, &planned)},
 	}, resp)
 	if resp.Diagnostics.HasError() {
 		t.Fatal(resp.Diagnostics)
@@ -306,8 +311,8 @@ func TestObjectResource_CreateSeedsTheObject(t *testing.T) {
 		t.Errorf("seed apply metadata = %v, want no labels or annotations", md)
 	}
 
-	if created.Seed.IsNull() {
-		t.Error("state lost the configured seed")
+	if !created.Seed.IsNull() {
+		t.Errorf("state seed = %v: a write-only attribute is never stored", created.Seed)
 	}
 	if created.UID.ValueString() != "uid-nuc" {
 		t.Errorf("uid = %v", created.UID)
@@ -362,23 +367,13 @@ func TestObjectResource_SeedIsNeverReappliedOrCompared(t *testing.T) {
 	if !read.Spec.Equal(prior.Spec) {
 		t.Errorf("read spec = %v, want %v: seeded fields are not drift", read.Spec, prior.Spec)
 	}
-	if !read.Seed.Equal(prior.Seed) {
-		t.Errorf("read seed = %v, want the state's %v", read.Seed, prior.Seed)
-	}
 
-	// Update with a spec change and a seed change: only spec is applied.
-	changedSeed := hardwareSeed()
-	if err := unstructured.SetNestedField(
-		changedSeed,
-		int64(43200),
-		"networkInterfaces", seedMAC, "dhcp", "ipv4", "leaseTimeSeconds",
-	); err != nil {
-		t.Fatal(err)
-	}
+	// Update with a spec change: only spec is applied. A changed seed never
+	// reaches an update, whose plan carries no write-only value.
 	planned := hardwareModel(t, map[string]any{
 		"agentID": seedMAC,
 		"auto":    map[string]any{"enrollmentEnabled": true},
-	}, changedSeed)
+	}, nil)
 	planned.ID, planned.UID = prior.ID, prior.UID
 	before := len(appliesOf(fake))
 	plannedRaw := rawOf(t, s, &planned)
@@ -395,6 +390,20 @@ func TestObjectResource_SeedIsNeverReappliedOrCompared(t *testing.T) {
 			t.Errorf("update applied under %q: the seed is written at create only", m)
 		}
 	}
+	// An update only ever patches: a server-side apply of the configured
+	// fields, never a replace of the object, so what others wrote next to
+	// them is not this request's to drop.
+	for _, a := range fake.Actions() {
+		switch a.GetVerb() {
+		case "update", "delete", "create":
+			t.Errorf("the provider sent a %s of %s", a.GetVerb(), a.GetResource().Resource)
+		case "patch":
+			if pa, ok := a.(k8stesting.PatchAction); !ok ||
+				pa.GetPatchType() != k8stypes.ApplyPatchType {
+				t.Errorf("patch %v is not a server-side apply", a)
+			}
+		}
+	}
 	live = liveHardware(t, client)
 	if got := interfaceField(t, live, "netboot", "disabled"); got != true {
 		t.Errorf("netboot.disabled = %v, want the controller's true kept", got)
@@ -405,7 +414,7 @@ func TestObjectResource_SeedIsNeverReappliedOrCompared(t *testing.T) {
 	if got, _ := toFloat(
 		interfaceField(t, live, "dhcp", "ipv4", "leaseTimeSeconds"),
 	); got != 86400 {
-		t.Errorf("leaseTimeSeconds = %v, want 86400: a changed seed is not applied", got)
+		t.Errorf("leaseTimeSeconds = %v, want the seeded 86400 kept", got)
 	}
 	if got, _, _ := unstructured.NestedBool(
 		live.Object,
@@ -414,13 +423,6 @@ func TestObjectResource_SeedIsNeverReappliedOrCompared(t *testing.T) {
 		"enrollmentEnabled",
 	); !got {
 		t.Error("the spec change was not applied")
-	}
-	var updated objectResourceModel
-	if d := updateResp.State.Get(ctx, &updated); d.HasError() {
-		t.Fatal(d)
-	}
-	if !updated.Seed.Equal(planned.Seed) {
-		t.Errorf("state seed = %v, want the configured %v", updated.Seed, planned.Seed)
 	}
 }
 
@@ -444,7 +446,8 @@ func TestObjectResource_ReadRefreshesLabelsAndAnnotations(t *testing.T) {
 		Raw:    tftypes.NewValue(s.Schema.Type().TerraformType(ctx), nil),
 	}}
 	NewObjectResource().Create(ctx, resource.CreateRequest{
-		Plan: tfsdk.Plan{Schema: s.Schema, Raw: rawOf(t, s, &planned)},
+		Config: tfsdk.Config{Schema: s.Schema, Raw: rawOf(t, s, &planned)},
+		Plan:   tfsdk.Plan{Schema: s.Schema, Raw: rawOf(t, s, &planned)},
 	}, createResp)
 	if createResp.Diagnostics.HasError() {
 		t.Fatal(createResp.Diagnostics)
@@ -511,19 +514,11 @@ func TestObjectResource_ReadRefreshesLabelsAndAnnotations(t *testing.T) {
 	}
 }
 
-// An import binds the live object, seeded fields and all, and records no
-// seed: the object was created by something else.
-func TestObjectResource_ImportLeavesSeedNull(t *testing.T) {
+// importHardware imports the Hardware "nuc" through the protocol server and
+// returns the imported state and private state.
+func importHardware(t *testing.T) (tftypes.Value, []byte) {
+	t.Helper()
 	ctx := context.Background()
-	t.Setenv("KUBE_CONFIG_PATH", importKubeconfig)
-	client, _ := mergingObjectClient(t)
-	stubObjectClient(t, client)
-	live := newObject(gvkHardware, "tinkerbell", "nuc", nil, nil)
-	live.Object["spec"] = hardwareSeed()
-	if _, err := client.Apply(ctx, live, false); err != nil {
-		t.Fatal(err)
-	}
-
 	server, err := providerserver.NewProtocol6WithError(New("test")())()
 	if err != nil {
 		t.Fatal(err)
@@ -548,19 +543,257 @@ func TestObjectResource_ImportLeavesSeedNull(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	var attrs map[string]tftypes.Value
-	if err := state.As(&attrs); err != nil {
+	return state, resp.ImportedResources[0].Private
+}
+
+// An import records the live object's spec, seeded fields and all, with its
+// labels and annotations, and no seed: the object was created by something
+// else.
+func TestObjectResource_ImportRecordsTheLiveObject(t *testing.T) {
+	ctx := context.Background()
+	t.Setenv("KUBE_CONFIG_PATH", importKubeconfig)
+	client, _ := mergingObjectClient(t)
+	stubObjectClient(t, client)
+	live := newObject(
+		gvkHardware,
+		"tinkerbell",
+		"nuc",
+		map[string]string{"tinkerbell.org/role": "worker"},
+		map[string]string{"tinkerbell.org/talos-arch": "amd64", lastAppliedAnnotation: "{}"},
+	)
+	live.Object["spec"] = hardwareSeed()
+	if _, err := client.Apply(ctx, live, false); err != nil {
 		t.Fatal(err)
 	}
-	if !attrs["seed"].IsNull() || !attrs["spec"].IsNull() {
-		t.Errorf("seed = %v, spec = %v: an import copies neither", attrs["seed"], attrs["spec"])
+
+	raw, _ := importHardware(t)
+	s := objectSchema(t)
+	var data objectResourceModel
+	if d := (tfsdk.State{Schema: s.Schema, Raw: raw}).Get(ctx, &data); d.HasError() {
+		t.Fatal(d)
 	}
-	if !attrs["labels"].IsNull() || !attrs["annotations"].IsNull() {
+	if !data.Seed.IsNull() {
+		t.Errorf("seed = %v: an import records none", data.Seed)
+	}
+	spec, d := dynamicToMap(data.Spec)
+	if d.HasError() {
+		t.Fatal(d)
+	}
+	if got := spec["networkInterfaces"]; got == nil {
+		t.Errorf("spec = %v, want the live spec", spec)
+	}
+	labels, _ := stringMap(ctx, data.Labels)
+	annotations, _ := stringMap(ctx, data.Annotations)
+	if labels["tinkerbell.org/role"] != "worker" || len(labels) != 1 {
+		t.Errorf("labels = %v, want the live ones", labels)
+	}
+	if annotations["tinkerbell.org/talos-arch"] != "amd64" || len(annotations) != 1 {
+		t.Errorf("annotations = %v, want the live ones less kubectl's last-applied", annotations)
+	}
+}
+
+// planAfterImport plans config against an imported state, as `terraform
+// plan` with an import block does, and returns the plan's warnings, whether
+// the planned spec differs from the imported one, and whether anything does.
+func planAfterImport(
+	t *testing.T,
+	prior tftypes.Value,
+	private []byte,
+	configure func(*objectResourceModel),
+) (warnings []string, specChanged, changed bool) {
+	t.Helper()
+	ctx := context.Background()
+	s := objectSchema(t)
+	typ := s.Schema.Type().TerraformType(ctx)
+	var imported objectResourceModel
+	if d := (tfsdk.State{Schema: s.Schema, Raw: prior}).Get(ctx, &imported); d.HasError() {
+		t.Fatal(d)
+	}
+	// The configuration: the imported inputs as changed, no computed value.
+	config := imported
+	configure(&config)
+	// Terraform proposes no write-only value.
+	proposed := config
+	proposed.Seed = types.ObjectNull(objectSeedAttrTypes())
+	config.ID = types.StringNull()
+	config.UID = types.StringNull()
+	config.Manifest = types.StringNull()
+	config.Status = types.DynamicNull()
+	config.LastOperation = types.ObjectNull(lastOperationAttrTypes())
+
+	dvPrior, _ := tfprotov6.NewDynamicValue(typ, prior)
+	dvConfig, _ := tfprotov6.NewDynamicValue(typ, rawOf(t, s, &config))
+	dvProposed, _ := tfprotov6.NewDynamicValue(typ, rawOf(t, s, &proposed))
+	server, err := providerserver.NewProtocol6WithError(New("test")())()
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp, err := server.PlanResourceChange(ctx, &tfprotov6.PlanResourceChangeRequest{
+		TypeName:         "capi_object",
+		PriorState:       &dvPrior,
+		ProposedNewState: &dvProposed,
+		Config:           &dvConfig,
+		PriorPrivate:     private,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, d := range resp.Diagnostics {
+		if d.Severity == tfprotov6.DiagnosticSeverityError {
+			t.Fatalf("plan: %s: %s", d.Summary, d.Detail)
+		}
+		warnings = append(warnings, d.Summary+": "+d.Detail)
+	}
+	planned, err := resp.PlannedState.Unmarshal(typ)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var pv, sv map[string]tftypes.Value
+	if err := planned.As(&pv); err != nil {
+		t.Fatal(err)
+	}
+	if err := prior.As(&sv); err != nil {
+		t.Fatal(err)
+	}
+	return warnings, !pv["spec"].Equal(sv["spec"]), !planned.Equal(prior)
+}
+
+// An object this provider applied before imports as what it applied, so the
+// configuration that applied it, seed and all, plans nothing: the fields the
+// seed and the controllers wrote are on the object and in no plan.
+func TestObjectResource_PlanAfterImportOfAnAppliedObjectIgnoresTheRest(t *testing.T) {
+	ctx := context.Background()
+	t.Setenv("KUBE_CONFIG_PATH", importKubeconfig)
+	client, fake := mergingObjectClient(t)
+	stubObjectClient(t, client)
+	live := newObject(
+		gvkHardware,
+		"tinkerbell",
+		"nuc",
+		map[string]string{"tinkerbell.org/role": "worker", "owner": "capt"},
+		nil,
+	)
+	spec := hardwareSeed()
+	spec["agentID"] = "b8:ae:ed:76:79:61"
+	spec["instance"] = map[string]any{"userdata": "machine: {}\n"}
+	live.Object["spec"] = spec
+	live.SetManagedFields([]metav1.ManagedFieldsEntry{
+		{
+			Manager:    capi.DefaultFieldManager,
+			Operation:  metav1.ManagedFieldsOperationApply,
+			APIVersion: gvkHardware.GroupVersion().String(),
+			FieldsV1: metav1.NewFieldsV1(`{
+				"f:metadata": {"f:labels": {"f:tinkerbell.org/role": {}}},
+				"f:spec": {"f:agentID": {}}
+			}`),
+		},
+		{
+			Manager:    capi.DefaultFieldManager + "/seed",
+			Operation:  metav1.ManagedFieldsOperationApply,
+			APIVersion: gvkHardware.GroupVersion().String(),
+			FieldsV1:   metav1.NewFieldsV1(`{"f:spec": {"f:networkInterfaces": {}}}`),
+		},
+	})
+	gvr := gvkHardware.GroupVersion().WithResource("hardwares")
+	if err := fake.Tracker().Add(live); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := fake.Resource(gvr).Namespace("tinkerbell").
+		Get(ctx, "nuc", metav1.GetOptions{}); err != nil || len(got.GetManagedFields()) != 2 {
+		t.Fatalf("fixture: %v, %v", got, err)
+	}
+
+	prior, private := importHardware(t)
+	s := objectSchema(t)
+	var imported objectResourceModel
+	if d := (tfsdk.State{Schema: s.Schema, Raw: prior}).Get(ctx, &imported); d.HasError() {
+		t.Fatal(d)
+	}
+	recorded, d := dynamicToMap(imported.Spec)
+	if d.HasError() {
+		t.Fatal(d)
+	}
+	if !reflect.DeepEqual(recorded, map[string]any{"agentID": "b8:ae:ed:76:79:61"}) {
+		t.Errorf("imported spec = %v, want only what this provider applied", recorded)
+	}
+
+	// The configuration that applied it: a spec literal, the label, the seed.
+	warnings, _, changed := planAfterImport(t, prior, private, func(m *objectResourceModel) {
+		m.Spec = mustDynamic(t, map[string]any{"agentID": "b8:ae:ed:76:79:61"})
+		m.Labels = types.MapValueMust(types.StringType, map[string]attr.Value{
+			"tinkerbell.org/role": types.StringValue("worker"),
+		})
+		m.Seed = hardwareModel(t, nil, hardwareSeed()).Seed
+	})
+	if changed || len(warnings) != 0 {
+		t.Errorf("changed %v, warnings %v: want no plan at all", changed, warnings)
+	}
+}
+
+// The first plan after an import compares the configuration with the live
+// object: a configuration that states it plans no change to it, and one that
+// leaves part of it out is told that the part stays on the object.
+func TestObjectResource_PlanAfterImportNamesWhatTheConfigurationLeavesOut(t *testing.T) {
+	ctx := context.Background()
+	t.Setenv("KUBE_CONFIG_PATH", importKubeconfig)
+	client, _ := mergingObjectClient(t)
+	stubObjectClient(t, client)
+	live := newObject(
+		gvkHardware,
+		"tinkerbell",
+		"nuc",
+		map[string]string{"tinkerbell.org/role": "worker", "owner": "capt"},
+		nil,
+	)
+	spec := hardwareSeed()
+	spec["agentID"] = "b8:ae:ed:76:79:61"
+	live.Object["spec"] = spec
+	if _, err := client.Apply(ctx, live, false); err != nil {
+		t.Fatal(err)
+	}
+	prior, private := importHardware(t)
+
+	warnings, _, changed := planAfterImport(t, prior, private, func(*objectResourceModel) {})
+	if changed || len(warnings) != 0 {
 		t.Errorf(
-			"labels = %v, annotations = %v: an import names no keys to compare",
-			attrs["labels"],
-			attrs["annotations"],
+			"the imported content as the configuration: changed %v, warnings %v",
+			changed,
+			warnings,
 		)
+	}
+
+	// A seed in the configuration plans nothing: it is written at create
+	// only, and an imported object was created by something else.
+	warnings, _, changed = planAfterImport(t, prior, private, func(m *objectResourceModel) {
+		m.Seed = hardwareModel(t, nil, hardwareSeed()).Seed
+	})
+	if changed || len(warnings) != 0 {
+		t.Errorf("a seed in the configuration: changed %v, warnings %v", changed, warnings)
+	}
+
+	warnings, changed, _ = planAfterImport(t, prior, private, func(m *objectResourceModel) {
+		m.Spec = mustDynamic(t, map[string]any{"agentID": "b8:ae:ed:76:79:61"})
+		m.Labels = types.MapValueMust(types.StringType, map[string]attr.Value{
+			"tinkerbell.org/role": types.StringValue("worker"),
+		})
+	})
+	if !changed {
+		t.Error("a narrower spec is a planned change of the imported one")
+	}
+	if len(warnings) != 1 ||
+		!strings.Contains(warnings[0], "Imported content the configuration does not set") ||
+		!strings.Contains(warnings[0], "spec.networkInterfaces") ||
+		!strings.Contains(warnings[0], `labels["owner"]`) ||
+		strings.Contains(warnings[0], "spec.agentID") {
+		t.Errorf("warnings = %v", warnings)
+	}
+
+	// Once the first apply has cleared the import mark the same plan is an
+	// ordinary one.
+	if warnings, _, _ = planAfterImport(t, prior, nil, func(m *objectResourceModel) {
+		m.Spec = mustDynamic(t, map[string]any{"agentID": "b8:ae:ed:76:79:61"})
+	}); len(warnings) != 0 {
+		t.Errorf("warnings without the import mark = %v", warnings)
 	}
 }
 

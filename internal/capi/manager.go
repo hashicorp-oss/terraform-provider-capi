@@ -1259,8 +1259,11 @@ func (m *Manager) GetClusterInfo(
 		result.Kubeconfig = string(kubeconfig)
 		result.Endpoint, result.CACertificate = kubeconfigEndpoint(result.Kubeconfig)
 	}
-	if result.Endpoint == "" {
-		result.Endpoint = controlPlaneEndpoint(obj)
+	// The Cluster's declared endpoint (the control plane VIP) over the
+	// server its kubeconfig Secret happens to name, which may be one node:
+	// connections derived from the root credential go here.
+	if endpoint := controlPlaneEndpoint(obj); endpoint != "" {
+		result.Endpoint = endpoint
 	}
 
 	// Get description
@@ -1352,6 +1355,12 @@ func kubeconfigEndpoint(kubeconfig string) (endpoint, caCertificate string) {
 
 // controlPlaneEndpoint renders Cluster.spec.controlPlaneEndpoint as a URL,
 // or "" when unset.
+// ControlPlaneEndpoint is the URL of the endpoint a Cluster declares
+// (spec.controlPlaneEndpoint), "" when it declares none.
+func ControlPlaneEndpoint(obj *unstructured.Unstructured) string {
+	return controlPlaneEndpoint(obj)
+}
+
 func controlPlaneEndpoint(obj *unstructured.Unstructured) string {
 	if obj == nil {
 		return ""
@@ -1493,6 +1502,24 @@ func (m *Manager) rootSecrets(
 		return out, nil
 	}
 	return nil, nil
+}
+
+// RootSecrets reads the cluster's root credential (rootSecrets) from the
+// management cluster the kubeconfig reaches; nil when its providers keep
+// none.
+func (m *Manager) RootSecrets(
+	ctx context.Context,
+	mgmtKubeconfig, name, namespace string,
+) (map[string]string, error) {
+	if namespace == "" {
+		namespace = "default"
+	}
+	return m.rootSecrets(
+		ctx,
+		&Cluster{Name: "management", KubeconfigPath: mgmtKubeconfig},
+		name,
+		namespace,
+	)
 }
 
 // readRootSecrets is rootSecrets retried on a failure, rootSecretsAttempts

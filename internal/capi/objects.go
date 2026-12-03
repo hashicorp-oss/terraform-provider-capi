@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strconv"
 	"strings"
 	"time"
 
@@ -197,6 +198,30 @@ func (c *ObjectClient) getCore(
 	return obj, nil
 }
 
+// conflictOnlyWithAppliers reports whether err is a server-side-apply
+// conflict in which every conflicting manager is another tool's apply on the
+// object itself: the API server names such a manager as a bare quoted name,
+// and appends the subresource, or "using <version>" for an update, to any
+// other.
+func conflictOnlyWithAppliers(err error) bool {
+	var status *apierrors.StatusError
+	if !apierrors.IsConflict(err) || !errors.As(err, &status) || status.ErrStatus.Details == nil {
+		return false
+	}
+	found := false
+	for _, cause := range status.ErrStatus.Details.Causes {
+		if cause.Type != meta_v1.CauseTypeFieldManagerConflict {
+			return false
+		}
+		manager, err := strconv.Unquote(strings.TrimPrefix(cause.Message, "conflict with "))
+		if err != nil || manager == "" || ownManager(manager) {
+			return false
+		}
+		found = true
+	}
+	return found
+}
+
 // conflictManagers names the field managers a server-side-apply conflict
 // reports (" (kubectl, capt-controller)"), read from the status causes the
 // API server attaches; "" when the error carries none.
@@ -244,13 +269,24 @@ func (c *ObjectClient) Apply(
 	if err != nil {
 		return nil, fmt.Errorf("encoding %s %s: %w", gvk.Kind, obj.GetName(), err)
 	}
-	live, err := res.Patch(
-		ctx,
-		obj.GetName(),
-		k8stypes.ApplyPatchType,
-		data,
-		meta_v1.PatchOptions{FieldManager: c.fieldManager, Force: &force},
-	)
+	patch := func(force bool) (*unstructured.Unstructured, error) {
+		return res.Patch(
+			ctx,
+			obj.GetName(),
+			k8stypes.ApplyPatchType,
+			data,
+			meta_v1.PatchOptions{FieldManager: c.fieldManager, Force: &force},
+		)
+	}
+	live, err := patch(force)
+	// Taking over (the first apply after an import) includes a field whose
+	// value this apply changes: the manager that applied it before would
+	// otherwise refuse the change. Only from managers that applied; a
+	// controller's update or one of this provider's own managers still
+	// conflicts.
+	if err != nil && !force && c.takeOver != nil && conflictOnlyWithAppliers(err) {
+		live, err = patch(true)
+	}
 	if err != nil {
 		if apierrors.IsConflict(err) {
 			return nil, fmt.Errorf(

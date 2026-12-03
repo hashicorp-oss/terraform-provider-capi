@@ -847,6 +847,7 @@ func (r *hardwareResource) ModifyPlan(
 	req resource.ModifyPlanRequest,
 	resp *resource.ModifyPlanResponse,
 ) {
+	keepPriorContent(ctx, req, resp)
 	planTimeoutsOnly(ctx, req, resp)
 }
 

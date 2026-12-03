@@ -54,7 +54,7 @@ resource "capi_hardware" "worker_1" {
 
 ### Required
 
-- `cluster` (Attributes) The cluster the machine belongs to: its name is stamped as the `cluster.x-k8s.io/cluster-name` label, and the Hardware lives on its management cluster. Set it to `capi_cluster.<name>.ref`, or write `{ name, namespace, connection }` for a cluster outside the configuration. A change of `name` or `namespace` replaces the resource; a change of `connection` does not. (see [below for nested schema](#nestedatt--cluster))
+- `cluster` (Attributes) The cluster the machine belongs to: its name is stamped as the `cluster.x-k8s.io/cluster-name` label, and the Hardware lives on its management cluster. Set it to `capi_cluster.<name>.ref`, or write `{ name, namespace, connection }` for a cluster outside the configuration. A change of `name` or `namespace` replaces the resource; a change of `connection` does not, and when nothing else changes the update only records it: nothing is contacted, applied or waited for, and the computed attributes stay as they are. A connection not known until apply (its cluster is being created) applies the object to it. (see [below for nested schema](#nestedatt--cluster))
 - `name` (String) Hostname; the object names.
 - `network` (Attributes) The primary interface. (see [below for nested schema](#nestedatt--network))
 

@@ -225,13 +225,17 @@ func clusterRefActionAttribute(desc string) aschema.SingleNestedAttribute {
 	}
 }
 
-// buildClusterRef assembles a cluster reference, as imports write it.
+// buildClusterRef assembles a cluster reference, as imports write it: the
+// connection the import ran on, or the one capi_cluster's ref carries for a
+// cluster that manages itself (importedConnection).
 func buildClusterRef(
 	ctx context.Context,
 	name types.String,
 	namespace string,
 	conn connectionModel,
 ) (types.Object, diag.Diagnostics) {
+	// As capi_cluster's ref carries it for a cluster that manages itself.
+	conn = importedConnection(ctx, conn, namespace, name.ValueString())
 	connObj, diags := types.ObjectValueFrom(ctx, connectionAttrTypes(), conn)
 	if diags.HasError() {
 		return types.ObjectNull(clusterRefAttrTypes()), diags

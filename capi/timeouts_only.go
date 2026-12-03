@@ -21,12 +21,27 @@ import (
 // capi_machine_deployment's `version` with it), and the update records the
 // planned values without opening a connection, applying, waiting or taking
 // fields over. An import's marker stays for the first update that applies.
+//
+// `cluster` is the same kind of input on the object resources: it says how
+// the management cluster is reached, not what is applied to it. A change to
+// it that does not replace the resource (the connection; on capi_object the
+// name and namespace too) is recorded the same way: an import that connected
+// through a kubeconfig context where the configuration passes
+// capi_cluster.<name>.ref, a sensitivity mark, a moved kubeconfig. A
+// connection not known until apply is the exception: its cluster is being
+// created or replaced, and the object has to be applied to it. A recorded
+// connection that reaches another management cluster shows on the next
+// refresh, where the object is not found and the plan creates it.
 
-// timeoutsOnlyPaths are what a timeouts-only update may differ from the
-// state in: the budgets themselves.
-var timeoutsOnlyPaths = []*tftypes.AttributePath{
+// recordOnlyPaths are what a record-only update may differ from the state
+// in: the budgets, and how the management cluster is reached.
+var recordOnlyPaths = []*tftypes.AttributePath{
 	tftypes.NewAttributePath().WithAttributeName("timeouts"),
+	recordOnlyCluster,
 }
+
+// recordOnlyCluster is the cluster reference of the object resources.
+var recordOnlyCluster = tftypes.NewAttributePath().WithAttributeName("cluster")
 
 // equalExcept compares two values of one schema with the attributes at
 // paths blanked out.
@@ -83,19 +98,25 @@ func carryComputedOver(plan, state, config tftypes.Value) (tftypes.Value, error)
 	)
 }
 
-// timeoutsOnlyPlan returns the plan of an update that changes `timeouts`
-// alone, its computed attributes carried over from the state, and whether
-// the plan is one. Anything else that differs (an input, an unknown the
-// configuration carries) makes it an ordinary update.
+// timeoutsOnlyPlan returns the plan of an update that changes `timeouts` and
+// `cluster` alone, its computed attributes carried over from the state, and
+// whether the plan is one. Anything else that differs (an input, an unknown
+// the configuration carries, a cluster not known yet) makes it an ordinary
+// update.
 func timeoutsOnlyPlan(plan, state, config tftypes.Value) (tftypes.Value, bool, error) {
 	if plan.IsNull() || state.IsNull() || plan.Equal(state) {
 		return plan, false, nil
+	}
+	if c, _, err := tftypes.WalkAttributePath(plan, recordOnlyCluster); err == nil {
+		if cv, ok := c.(tftypes.Value); ok && !cv.IsFullyKnown() {
+			return plan, false, nil
+		}
 	}
 	kept, err := carryComputedOver(plan, state, config)
 	if err != nil {
 		return plan, false, err
 	}
-	only, err := equalExcept(kept, state, timeoutsOnlyPaths)
+	only, err := equalExcept(kept, state, recordOnlyPaths)
 	if err != nil || !only {
 		return plan, false, err
 	}
@@ -103,13 +124,17 @@ func timeoutsOnlyPlan(plan, state, config tftypes.Value) (tftypes.Value, bool, e
 }
 
 // planTimeoutsOnly is the ModifyPlan of the object resources: an update that
-// changes `timeouts` alone plans every computed attribute as the state has
-// it.
+// changes `timeouts` and `cluster` alone plans every computed attribute as
+// the state has it. A plan that replaces the resource (another cluster name
+// or namespace, where those are its identity) is left as it is.
 func planTimeoutsOnly(
 	_ context.Context,
 	req resource.ModifyPlanRequest,
 	resp *resource.ModifyPlanResponse,
 ) {
+	if len(resp.RequiresReplace) > 0 {
+		return
+	}
 	kept, only, err := timeoutsOnlyPlan(resp.Plan.Raw, req.State.Raw, req.Config.Raw)
 	if err != nil {
 		resp.Diagnostics.AddError("Comparing the plan with the state", err.Error())
@@ -121,14 +146,14 @@ func planTimeoutsOnly(
 }
 
 // timeoutsOnlyUpdate reports an update whose plan differs from the state in
-// `timeouts` alone (planTimeoutsOnly planned the rest as the state has it):
-// the update records the plan and applies nothing.
+// `timeouts` and `cluster` alone (planTimeoutsOnly planned the rest as the
+// state has it): the update records the plan and applies nothing.
 func timeoutsOnlyUpdate(plan tfsdk.Plan, state tfsdk.State) (bool, diag.Diagnostics) {
 	var diags diag.Diagnostics
 	if plan.Raw.IsNull() || state.Raw.IsNull() {
 		return false, diags
 	}
-	only, err := equalExcept(plan.Raw, state.Raw, timeoutsOnlyPaths)
+	only, err := equalExcept(plan.Raw, state.Raw, recordOnlyPaths)
 	if err != nil {
 		diags.AddError("Comparing the plan with the state", err.Error())
 	}

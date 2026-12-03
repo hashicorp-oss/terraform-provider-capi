@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"time"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	meta_v1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -209,7 +210,11 @@ func (c *ObjectClient) takeOverLive(
 	res dynamic.ResourceInterface,
 	live *unstructured.Unstructured,
 ) (*unstructured.Unstructured, []string, []skippedManager, error) {
-	const attempts = 3
+	// A controller that reconciles the object (an IPAM pool's, say) writes it
+	// between the read and the patch, sometimes several times in a row: each
+	// conflict re-reads after a short, growing pause.
+	const attempts = 8
+	pause := 50 * time.Millisecond
 	kind, namespace, name := live.GetKind(), live.GetNamespace(), live.GetName()
 	for attempt := 1; ; attempt++ {
 		entries, taken, skipped, changed, err := takeOverEntries(
@@ -252,6 +257,18 @@ func (c *ObjectClient) takeOverLive(
 				err,
 			)
 		}
+		select {
+		case <-ctx.Done():
+			return nil, nil, nil, fmt.Errorf(
+				"taking over fields of %s %s/%s: %w",
+				kind,
+				namespace,
+				name,
+				ctx.Err(),
+			)
+		case <-time.After(pause):
+		}
+		pause = min(2*pause, time.Second)
 		// The client returns no object with an error: name the one being
 		// re-read from what was read before.
 		reread, err := res.Get(ctx, name, meta_v1.GetOptions{})

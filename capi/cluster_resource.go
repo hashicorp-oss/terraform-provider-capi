@@ -151,6 +151,9 @@ func (r *clusterResource) ModifyPlan(
 		return
 	}
 
+	// An input written with other types than the state records it with is
+	// no change (plan_content.go).
+	keepPriorContent(ctx, req, resp)
 	var plan clusterResourceModel
 	resp.Diagnostics.Append(req.Plan.Get(ctx, &plan)...)
 	if resp.Diagnostics.HasError() {
@@ -902,25 +905,56 @@ func (r *clusterResource) Read(
 		resp.Diagnostics.Append(
 			setIdentity(ctx, resp.Identity, namespacedIdentity(data.Namespace, data.Name))...)
 	}
-	kubeconfig, cleanup, err := r.managementKubeconfig(ctx, &data, cp)
-	if cleanup != nil {
-		defer cleanup()
+	// read opens the cluster's connection and reads the Cluster through it.
+	var cleanups []func()
+	defer func() {
+		for _, c := range cleanups {
+			c()
+		}
+	}()
+	read := func() (string, *capi.ClusterResult, string, error) {
+		kubeconfig, cleanup, err := r.managementKubeconfig(ctx, &data, cp)
+		if cleanup != nil {
+			cleanups = append(cleanups, cleanup)
+		}
+		if err != nil {
+			return "", nil, "Management cluster connection", err
+		}
+		result, err := r.manager.GetClusterInfo(
+			ctx,
+			kubeconfig,
+			data.Name.ValueString(),
+			data.Namespace.ValueString(),
+		)
+		return kubeconfig, result, "Reading cluster", err
 	}
-	if err != nil {
+	kubeconfig, result, failed, err := read()
+	if _, hosted := hostedConnection(ctx, &data); hosted && err != nil &&
+		!errors.Is(err, capi.ErrClusterNotFound) {
+		// The captured root credential no longer gets in (cluster_self_hosted.go):
+		// the configured connection is the way back, and a read through it
+		// captures the credential again.
+		captured := data.ProviderSecrets
+		data.ProviderSecrets = types.DynamicNull()
+		k, res, _, retryErr := read()
+		if retryErr == nil || errors.Is(retryErr, capi.ErrClusterNotFound) {
+			tflog.Warn(ctx, "The captured root credential did not reach the cluster; "+
+				"read through the configured connection instead",
+				map[string]any{"error": err.Error()})
+			kubeconfig, result, err = k, res, retryErr
+		} else {
+			data.ProviderSecrets = captured
+		}
+	}
+	if err != nil && !errors.Is(err, capi.ErrClusterNotFound) {
 		keepState(
 			unfinishedCreate,
-			"Management cluster connection",
+			failed,
 			fmt.Sprintf("Cluster %s was not refreshed: %s.", subject, err),
 		)
 		return
 	}
 
-	result, err := r.manager.GetClusterInfo(
-		ctx,
-		kubeconfig,
-		data.Name.ValueString(),
-		data.Namespace.ValueString(),
-	)
 	if errors.Is(err, capi.ErrClusterNotFound) {
 		if dcp.MovedTo != nil {
 			// An interrupted destroy moved the objects to a bootstrap
@@ -949,16 +983,9 @@ func (r *clusterResource) Read(
 		resp.State.RemoveResource(ctx)
 		return
 	}
-	if err != nil {
-		keepState(
-			unfinishedCreate,
-			"Reading cluster",
-			fmt.Sprintf("Cluster %s was not refreshed: %s.", subject, err),
-		)
-		return
-	}
 
-	resp.Diagnostics.Append(recordManagesItself(ctx, resp.Private, &data, kubeconfig)...)
+	self, selfKnown, d := recordManagesItself(ctx, resp.Private, &data, kubeconfig)
+	resp.Diagnostics.Append(d...)
 	resp.Diagnostics.Append(
 		refreshCheckpointKubeconfig(ctx, resp.Private, &data, cp, kubeconfig, selfManaged)...)
 
@@ -971,6 +998,7 @@ func (r *clusterResource) Read(
 		// The inputs the Cluster carries, once it is the truth (cluster_drift.go).
 		resp.Diagnostics.Append(refreshInputs(ctx, &data, result.Inputs)...)
 	}
+	r.refreshRootCredential(ctx, &data, kubeconfig, self, selfKnown)
 	resp.Diagnostics.Append(setRef(ctx, &data)...)
 	if resp.Diagnostics.HasError() {
 		return

@@ -44,7 +44,7 @@ resource "capi_machine_health_check" "control_plane" {
 
 ### Required
 
-- `cluster` (Attributes) The Cluster whose machines are checked. Set it to `capi_cluster.<name>.ref`, or write `{ name, namespace, connection }` for a cluster outside the configuration. A change of `name` or `namespace` replaces the resource; a change of `connection` does not. (see [below for nested schema](#nestedatt--cluster))
+- `cluster` (Attributes) The Cluster whose machines are checked. Set it to `capi_cluster.<name>.ref`, or write `{ name, namespace, connection }` for a cluster outside the configuration. A change of `name` or `namespace` replaces the resource; a change of `connection` does not, and when nothing else changes the update only records it: nothing is contacted, applied or waited for, and the computed attributes stay as they are. A connection not known until apply (its cluster is being created) applies the object to it. (see [below for nested schema](#nestedatt--cluster))
 - `name` (String) Object name.
 
 ### Optional

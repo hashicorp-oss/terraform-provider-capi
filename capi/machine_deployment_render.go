@@ -720,19 +720,28 @@ func (f machineFailure) String() string {
 	var b strings.Builder
 	b.WriteString(f.Name)
 	if f.Phase != "" {
-		b.WriteString(" phase=" + f.Phase)
+		b.WriteString(" phase=")
+		b.WriteString(f.Phase)
 	}
 	for _, c := range f.Conditions {
-		b.WriteString(" " + c.Type + "=" + c.Status)
+		b.WriteString(" ")
+		b.WriteString(c.Type)
+		b.WriteString("=")
+		b.WriteString(c.Status)
 		if c.Reason != "" {
-			b.WriteString(" (" + c.Reason + ")")
+			b.WriteString(" (")
+			b.WriteString(c.Reason)
+			b.WriteString(")")
 		}
 		if c.Message != "" {
-			b.WriteString(": " + c.Message)
+			b.WriteString(": ")
+			b.WriteString(c.Message)
 		}
 	}
 	if f.Deleting && f.Timeout != "" {
-		b.WriteString(" [" + f.Timeout + "]")
+		b.WriteString(" [")
+		b.WriteString(f.Timeout)
+		b.WriteString("]")
 	}
 	return b.String()
 }

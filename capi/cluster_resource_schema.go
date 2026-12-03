@@ -246,7 +246,7 @@ func (r *clusterResource) Schema(
 				},
 			},
 			"provider_secrets": schema.DynamicAttribute{
-				MarkdownDescription: "The root credential of a self-managed cluster, captured after the pivot (the Talos machine-secrets bundle, or the kubeadm CA): what later runs derive their connection from, and what `ephemeral.capi_kubeconfig` takes as `secrets`. Until the pivot finishes, a `coreos` bootstrap keeps here the certificate authorities its node was started with (keys under `coreos/`), so a resumed apply reaches the same node; they are dropped once the node is gone. Computed and sensitive; never set by practitioners.",
+				MarkdownDescription: "The root credential of a self-managed cluster, captured after the pivot (the Talos machine-secrets bundle, or the kubeadm CA): what later runs derive their connection from, and what `ephemeral.capi_kubeconfig` takes as `secrets`. A cluster imported through its own kubeconfig that manages itself has it captured by the first refresh, once a certificate derived from it reached the cluster; `ref.connection` is then its endpoint and these secrets, and the kubeconfig is no longer needed. Until the pivot finishes, a `coreos` bootstrap keeps here the certificate authorities its node was started with (keys under `coreos/`), so a resumed apply reaches the same node; they are dropped once the node is gone. Computed and sensitive; never set by practitioners.",
 				Computed:            true,
 				Sensitive:           true,
 				PlanModifiers: []planmodifier.Dynamic{

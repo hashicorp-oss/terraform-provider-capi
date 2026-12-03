@@ -525,3 +525,94 @@ func TestManager_AdoptCluster_ReappliesTheImportedObjects(t *testing.T) {
 		t.Errorf("the old tool still owns %v", got)
 	}
 }
+
+// applyConflicts makes every unforced server-side apply conflict with the
+// managers the causes name, and counts the forced ones that go through.
+func applyConflicts(fake *dynamicfake.FakeDynamicClient, forced *int, causes ...string) {
+	fake.PrependReactor("patch", "*", func(action k8stesting.Action) (bool, runtime.Object, error) {
+		pa, ok := action.(k8stesting.PatchActionImpl)
+		if !ok || pa.GetPatchType() != k8stypes.ApplyPatchType {
+			return false, nil, nil
+		}
+		if pa.PatchOptions.Force != nil && *pa.PatchOptions.Force {
+			*forced++
+			return false, nil, nil
+		}
+		var list []meta_v1.StatusCause
+		for _, c := range causes {
+			list = append(list, meta_v1.StatusCause{
+				Type:    meta_v1.CauseTypeFieldManagerConflict,
+				Message: "conflict with " + c,
+				Field:   ".spec.resources",
+			})
+		}
+		return true, nil, apierrors.NewApplyConflict(list, "Apply failed")
+	})
+}
+
+// The first apply after an import changes a field the old tool applied: the
+// conflict is with that tool's apply alone, so the apply takes the field.
+// A controller's update, a subresource or one of this provider's own
+// managers still conflicts, and so does any apply outside take-over mode.
+func TestObjectClient_ApplyInTakeOverModeForcesPastOtherAppliers(t *testing.T) {
+	ctx := context.Background()
+	obj := coOwnedCluster(t)
+
+	client, fake := newFakeObjectClient(t, coOwnedCluster(t))
+	forced := 0
+	applyConflicts(fake, &forced, `"terraform"`, `"kubectl"`)
+	if _, err := client.WithTakeOver(&TakeOverReport{}).Apply(ctx, obj, false); err != nil {
+		t.Fatalf("a conflict with other tools' applies is taken over: %v", err)
+	}
+	if forced != 1 {
+		t.Errorf("forced applies = %d, want 1", forced)
+	}
+	if _, err := client.Apply(ctx, obj, false); !apierrors.IsConflict(err) {
+		t.Errorf("outside take-over mode the conflict stays: %v", err)
+	}
+
+	for name, causes := range map[string][]string{
+		"a controller's update": {`"terraform"`, `"capt-controller" using v1beta2`},
+		"a subresource":         {`"terraform" with subresource "status"`},
+		"this provider's own":   {`"` + DefaultFieldManager + `/seed"`},
+	} {
+		client, fake := newFakeObjectClient(t, coOwnedCluster(t))
+		forced := 0
+		applyConflicts(fake, &forced, causes...)
+		_, err := client.WithTakeOver(&TakeOverReport{}).Apply(ctx, obj, false)
+		if !apierrors.IsConflict(err) || forced != 0 {
+			t.Errorf("%s: err = %v, forced = %d; want the conflict and no forced apply",
+				name, err, forced)
+		}
+	}
+}
+
+// A controller that keeps writing the object makes the managedFields patch
+// conflict several times in a row; the take-over outlasts it.
+func TestObjectClient_TakeOver_OutlastsRepeatedConflicts(t *testing.T) {
+	client, fake := newFakeObjectClient(t, coOwnedCluster(t))
+	conflicts := 0
+	fake.PrependReactor(
+		"patch",
+		"clusters",
+		func(action k8stesting.Action) (bool, runtime.Object, error) {
+			pa, ok := action.(k8stesting.PatchAction)
+			if !ok || pa.GetPatchType() != k8stypes.JSONPatchType || conflicts >= 5 {
+				return false, nil, nil
+			}
+			conflicts++
+			return true, nil, apierrors.NewConflict(
+				schema.GroupResource{Group: "cluster.x-k8s.io", Resource: "clusters"},
+				"talos",
+				errors.New("the object has been modified"),
+			)
+		},
+	)
+	taken, err := client.TakeOver(context.Background(), gvkTestCluster, "capi", "talos")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if conflicts != 5 || !reflect.DeepEqual(taken, []string{"terraform"}) {
+		t.Errorf("conflicts = %d, taken = %v; want 5 and [terraform]", conflicts, taken)
+	}
+}

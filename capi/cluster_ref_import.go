@@ -5,18 +5,30 @@ package capi
 
 import (
 	"context"
+	"sync"
 
+	"github.com/hashicorp/terraform-plugin-framework/types"
+	"github.com/hashicorp/terraform-plugin-log/tflog"
 	"github.com/tinkerbell-community/terraform-provider-capi/internal/capi"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	k8sschema "k8s.io/apimachinery/pkg/runtime/schema"
 )
 
-// An import records the `cluster` reference: the namespace and the
-// connection it ran on always, and the cluster's name when the object itself
-// says which cluster it belongs to. A name left null is a gap the first
-// apply fills (clusterRefReplace never replaces for it); a wrong one would
-// plan a replacement, so the name is only ever read from the object: never
-// guessed from what else lives in the namespace.
+// An import records the `cluster` reference as the configuration will give
+// it, so the first plan changes neither part of it.
+//
+// The name is recorded when the object itself says which cluster it belongs
+// to. A name left null is a gap the first apply fills (clusterRefReplace
+// never replaces for it); a wrong one would plan a replacement, so the name
+// is only ever read from the object: never guessed from what else lives in
+// the namespace, except by capi_object, which uses the connection alone and
+// replaces for nothing (soleCluster).
+//
+// The connection is the one the import ran on, unless the cluster manages
+// itself and its root credential can be read and proven: then it is the
+// cluster's endpoint and those secrets, which is what capi_cluster records
+// as its `ref.connection` for such a cluster (cluster_self_hosted.go), and
+// so what a configuration passing `capi_cluster.<name>.ref` holds.
 
 // clusterCoreGroup is the API group of Cluster API's core kinds.
 const clusterCoreGroup = "cluster.x-k8s.io"
@@ -37,16 +49,21 @@ func importedSelectorCluster(selector map[string]string, matching []string) stri
 }
 
 // importedObjectCluster is the cluster an imported object belongs to, ""
-// when nothing on it says: its cluster-name label, else a Cluster among its
-// owners, else the cluster-name label of an owner (one hop: a template's or
-// a machine's object), else, for a Tinkerbell Hardware a machine claimed,
-// that TinkerbellMachine's. A failed lookup is no answer, not an error.
+// when nothing on it says: its cluster-name label, else its cluster-name
+// annotation (where a Tinkerbell Hardware carries it: CAPT selects Hardware
+// by its own labels), else a Cluster among its owners, else the cluster-name
+// label of an owner (one hop: a template's or a machine's object), else,
+// for a Tinkerbell Hardware a machine claimed, that TinkerbellMachine's. A
+// failed lookup is no answer, not an error.
 func importedObjectCluster(
 	ctx context.Context,
 	client *capi.ObjectClient,
 	obj *unstructured.Unstructured,
 ) string {
 	if name := obj.GetLabels()[clusterNameLabel]; name != "" {
+		return name
+	}
+	if name := obj.GetAnnotations()[clusterNameLabel]; name != "" {
 		return name
 	}
 	owners := obj.GetOwnerReferences()
@@ -100,4 +117,146 @@ func labelOfOwner(
 		return ""
 	}
 	return owner.GetLabels()[clusterNameLabel]
+}
+
+// soleCluster is the one Cluster in a namespace, "" when it holds none or
+// several or they cannot be listed: capi_object's last resort for an object
+// that names no cluster, where a wrong name replaces nothing.
+func soleCluster(ctx context.Context, client *capi.ObjectClient, namespace string) string {
+	gvk, err := client.PreferredGVK(k8sschema.GroupKind{Group: clusterCoreGroup, Kind: "Cluster"})
+	if err != nil {
+		return ""
+	}
+	clusters, err := client.List(ctx, gvk, namespace, "")
+	if err != nil || len(clusters) != 1 {
+		return ""
+	}
+	return clusters[0].GetName()
+}
+
+// clusterEndpointAt reads the endpoint a Cluster declares through a
+// management kubeconfig. A variable so tests run without a cluster.
+var clusterEndpointAt = func(
+	ctx context.Context,
+	kubeconfig, namespace, name string,
+) (string, error) {
+	client, err := capi.NewObjectClient(
+		&capi.Cluster{Name: "management", KubeconfigPath: kubeconfig},
+		capi.DefaultFieldManager,
+	)
+	if err != nil {
+		return "", err
+	}
+	ctx, cancel := context.WithTimeout(ctx, managesItselfTimeout)
+	defer cancel()
+	obj, err := client.GetByGroupKind(
+		ctx,
+		k8sschema.GroupKind{Group: clusterCoreGroup, Kind: "Cluster"},
+		namespace,
+		name,
+	)
+	if err != nil {
+		return "", err
+	}
+	return capi.ControlPlaneEndpoint(obj), nil
+}
+
+// importedConnections remembers what importedConnection found for a cluster
+// on a connection: one plan imports many objects of one cluster.
+var importedConnections sync.Map
+
+// importedConnection is the connection an import records for an object of
+// the named cluster, reached through conn: the cluster's endpoint and root
+// secrets when it manages itself and a certificate derived from them
+// reaches it, as capi_cluster records it for such a cluster; conn itself in
+// every other case, a failed lookup included. A variable so tests run
+// without a cluster.
+var importedConnection = func(
+	ctx context.Context,
+	conn connectionModel,
+	namespace, name string,
+) connectionModel {
+	if name == "" {
+		return conn
+	}
+	key := conn.Kubeconfig.String() + "|" + conn.Kubernetes.String() + "|" + namespace + "/" + name
+	if found, ok := importedConnections.Load(key); ok {
+		if hosted, isConn := found.(connectionModel); isConn {
+			return hosted
+		}
+	}
+	out := conn
+	if hosted, ok := selfHostedConnection(ctx, conn, namespace, name); ok {
+		out = hosted
+	}
+	importedConnections.Store(key, out)
+	return out
+}
+
+// selfHostedConnection is the endpoint-and-secrets connection to a cluster
+// that manages itself, found through conn and proven before it is returned.
+func selfHostedConnection(
+	ctx context.Context,
+	conn connectionModel,
+	namespace, name string,
+) (connectionModel, bool) {
+	var none connectionModel
+	skip := func(why string, err error) (connectionModel, bool) {
+		fields := map[string]any{"cluster": namespace + "/" + name, "reason": why}
+		if err != nil {
+			fields["error"] = err.Error()
+		}
+		tflog.Debug(ctx, "Import records the connection it ran on", fields)
+		return none, false
+	}
+	if !conn.Endpoint.IsNull() {
+		return skip("it is already an endpoint with secrets", nil)
+	}
+	opened, cleanup, err := conn.open(ctx, name, managesItselfTimeout)
+	defer cleanup()
+	if err != nil {
+		return skip("opening it failed", err)
+	}
+	if self, err := managesItselfAt(ctx, opened.KubeconfigPath, namespace, name); err != nil ||
+		!self {
+		return skip("the cluster does not manage itself through it", err)
+	}
+	secrets, err := readRootSecretsAt(
+		ctx,
+		newClusterManager(),
+		opened.KubeconfigPath,
+		name,
+		namespace,
+	)
+	if err != nil {
+		return skip("reading the root credential failed", err)
+	}
+	if secrets = rootSecrets(secrets); len(secrets) == 0 {
+		return skip("the cluster's providers keep no root credential", nil)
+	}
+	endpoint, err := clusterEndpointAt(ctx, opened.KubeconfigPath, namespace, name)
+	if err != nil || endpoint == "" {
+		return skip("the cluster declares no endpoint", err)
+	}
+	m, d := types.MapValueFrom(ctx, types.StringType, secrets)
+	if d.HasError() {
+		return skip("encoding the root credential failed", diagsError("secrets", d))
+	}
+	hosted := connectionModel{
+		Kubeconfig:     types.StringNull(),
+		Kubernetes:     types.ObjectNull(kubernetesConfigAttrTypes()),
+		Endpoint:       types.StringValue(endpoint),
+		Secrets:        m,
+		SecretsCluster: types.StringValue(name),
+	}
+	derived, cleanupDerived, err := hosted.open(ctx, name, managesItselfTimeout)
+	defer cleanupDerived()
+	if err != nil {
+		return skip("deriving a certificate from the root credential failed", err)
+	}
+	if proven, err := managesItselfAt(ctx, derived.KubeconfigPath, namespace, name); err != nil ||
+		!proven {
+		return skip("a certificate derived from the root credential did not reach it", err)
+	}
+	return hosted, true
 }

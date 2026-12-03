@@ -194,3 +194,121 @@ func TestTimeoutsOnly_Cluster(t *testing.T) {
 		t.Errorf("the update must apply nothing: tuning=%v diags=%v", tuning, d)
 	}
 }
+
+// withClusterAt is config with the value at a path under `cluster` replaced.
+func withClusterAt(
+	t *testing.T,
+	config tftypes.Value,
+	value func(tftypes.Type) tftypes.Value,
+	steps ...string,
+) tftypes.Value {
+	t.Helper()
+	target := tftypes.NewAttributePath().WithAttributeName("cluster")
+	for _, step := range steps {
+		target = target.WithAttributeName(step)
+	}
+	found := false
+	out, err := tftypes.Transform(
+		config,
+		func(p *tftypes.AttributePath, v tftypes.Value) (tftypes.Value, error) {
+			if !p.Equal(target) {
+				return v, nil
+			}
+			found = true
+			return value(v.Type()), nil
+		},
+	)
+	if err != nil || !found {
+		t.Fatalf("cluster.%v: found %v, %v", steps, found, err)
+	}
+	return out
+}
+
+func stringAt(s string) func(tftypes.Type) tftypes.Value {
+	return func(typ tftypes.Type) tftypes.Value { return tftypes.NewValue(typ, s) }
+}
+
+// A change to how the management cluster is reached plans nothing else on
+// any object resource and applies nothing: every other attribute,
+// last_operation, manifest and status included, is planned as the state has
+// it, and the update records the plan on a management cluster that cannot
+// be reached.
+func TestClusterOnly_PlansAndAppliesNothingElse(t *testing.T) {
+	for _, c := range lifecycleCases() {
+		t.Run(c.typeName, func(t *testing.T) {
+			ctx := context.Background()
+			s := schemaOf(t, c.resource())
+			priorRaw := modelRaw(t, s, c.prior(t))
+			prior := tfsdk.State{Schema: s, Raw: priorRaw}
+			config := withClusterAt(
+				t,
+				configOf(t, s, priorRaw),
+				stringAt("apiVersion: v1\nkind: Config\n"),
+				"connection", "kubeconfig",
+			)
+			planned := planChange(t, c.typeName, s, priorRaw, config)
+			for attrName := range s.Attributes {
+				got := attrAt(t, planned, path.Root(attrName))
+				want := attrAt(t, prior, path.Root(attrName))
+				if attrName == "cluster" {
+					if got.Equal(want) {
+						t.Fatal("the plan must carry the new connection")
+					}
+					continue
+				}
+				if !got.Equal(want) {
+					t.Errorf("%s planned %v, want the state's %v", attrName, got, want)
+				}
+			}
+
+			failingObjectClient(t)
+			resp := &resource.UpdateResponse{State: tfsdk.State{Schema: s, Raw: priorRaw}}
+			r, ok := c.resource().(resource.ResourceWithConfigure)
+			if !ok {
+				t.Fatal("not configurable")
+			}
+			r.Update(ctx, resource.UpdateRequest{
+				Plan:  tfsdk.Plan{Schema: s, Raw: planned.Raw},
+				State: prior,
+			}, resp)
+			if resp.Diagnostics.HasError() {
+				t.Fatalf("a cluster-only update must not connect: %v", resp.Diagnostics)
+			}
+			if !resp.State.Raw.Equal(planned.Raw) {
+				t.Errorf("state = %v, want exactly the plan", resp.State.Raw)
+			}
+
+			// A connection not known until apply belongs to a cluster being
+			// created or replaced: the object has to be applied to it.
+			unknown := withClusterAt(
+				t,
+				configOf(t, s, priorRaw),
+				func(typ tftypes.Type) tftypes.Value {
+					return tftypes.NewValue(typ, tftypes.UnknownValue)
+				},
+				"connection",
+			)
+			planned = planChange(t, c.typeName, s, priorRaw, unknown)
+			if !attrAt(t, planned, path.Root("last_operation")).IsUnknown() {
+				t.Error("an unknown connection must plan an ordinary update")
+			}
+		})
+	}
+}
+
+// capi_object uses only the connection of its cluster reference, so another
+// cluster name is recorded like any other change to it.
+func TestClusterOnly_ObjectIgnoresTheClusterName(t *testing.T) {
+	s := schemaOf(t, NewObjectResource())
+	_, model, _ := objectStatePair(t)
+	priorRaw := modelRaw(t, s, &model)
+	prior := tfsdk.State{Schema: s, Raw: priorRaw}
+	config := withClusterAt(t, configOf(t, s, priorRaw), stringAt("another"), "name")
+	planned := planChange(t, "capi_object", s, priorRaw, config)
+	for attrName := range s.Attributes {
+		got, want := attrAt(t, planned, path.Root(attrName)), attrAt(t, prior, path.Root(attrName))
+		if attrName != "cluster" && !got.Equal(want) {
+			t.Errorf("%s planned %v, want the state's %v", attrName, got, want)
+		}
+	}
+}

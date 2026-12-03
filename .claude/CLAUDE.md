@@ -46,6 +46,13 @@ an update that changes what is applied returns `status`/`conditions` fresh.
 Update must then return exactly the planned value: each resource names its
 observations (`objectObservations`, ...) for `keepPlannedObservations` after
 `State.Set` (capi_cluster restores `status` on the model before `setRef`).
+Inputs compare by content (`sameAttrContent`), and every ModifyPlan starts
+with `keepPriorContent` (`capi/plan_content.go`): a dynamic attribute whose
+planned content is the state's under other types (a `list(string)` variable
+for the tuple an import records) is planned as the state has it, which
+Terraform accepts for a non-computed attribute only when the planned value
+is exactly the prior one; otherwise it plans an update that shows nothing
+(tftypes' `Equal` is lenient there, so the framework sees no change).
 `capi_cluster`'s own `status` keeps `UseStateForUnknown` (its ModifyPlan
 decides), and its Read refreshes `kubernetes_version`,
 `control_plane.replicas`, `network` and `variables` from the Cluster once it
@@ -130,10 +137,17 @@ Every resource except `capi_cluster` (and data `capi_provider_components`)
 takes `cluster` = a cluster reference (`capi/cluster_ref.go`: `{name,
 namespace, connection {kubeconfig | kubernetes | endpoint + secrets}}`,
 `objectClientFor` opens it per operation, `splitImportConnection` reads an
-import ID's `@<context>` suffix; an import names the cluster only from the
-object itself, `cluster_ref_import.go`: `importedSelectorCluster` for the
-addons, `importedObjectCluster` for capi_object/capi_hardware, since a null
-name is a gap and a wrong one plans a replacement; variants for ephemeral, data source and action
+import ID's `@<context>` suffix; an import records the reference the
+configuration will pass, `cluster_ref_import.go`: the name only from the
+object itself (`importedSelectorCluster` for the addons,
+`importedObjectCluster` for capi_object/capi_hardware: label, annotation,
+owners, claiming machine; a null name is a gap and a wrong one plans a
+replacement, except on capi_object, which adds `soleCluster`), and through
+`buildClusterRef` the connection capi_cluster's ref carries
+(`importedConnection`: endpoint + root secrets of a cluster that manages
+itself, proven like `refreshRootCredential` and memoised per process, else
+the import's own; tests stub `clusterEndpointAt` next to
+`managesItselfAt`/`readRootSecretsAt`); variants for ephemeral, data source and action
 schemas in `cluster_ref_variants.go`).
 | data `capi_cluster`, `capi_provider_components` | describe; kinds a release ships | — |
 
@@ -213,7 +227,7 @@ resource "capi_machine_deployment" "general" {       # builds from the cluster
 | `timeouts` | `{ create (2h), update (60m), delete (2h) }` | operation budgets; the waits get what is left (`remaining(ctx, …)`) |
 | `status` | Computed, `UseStateForUnknown` | `phase`, `error`, `endpoint`, `ca_certificate`, `description`, `bootstrap_cluster`, `conditions[]`; unknown for a resume or `statusMovesOnUpdate` (ModifyPlan) |
 | `last_operation` | Computed | what the last apply did (§1); `resume` for a create continued from a phase, `resumable` when one stopped again; a `PhaseError` is a failure |
-| `provider_secrets` | Computed, sensitive, `UseNonNullStateForUnknown` | root credential captured after the pivot (`<name>-talos` bundle or `<name>-ca`); until then a `coreos` bootstrap's PKI (`coreos/` keys), dropped when a self-managed create finishes (`finishedProviderSecrets`); connections read `rootSecrets(...)` only |
+| `provider_secrets` | Computed, sensitive, `UseNonNullStateForUnknown` | root credential captured after the pivot (`<name>-talos` bundle or `<name>-ca`); for an external cluster that manages itself (imported through its own kubeconfig), captured by Read once a derived certificate proved it (`cluster_self_hosted.go`: `refreshRootCredential`, `hostedConnection`; `externalConnection` and `refValue` then use endpoint + secrets, Read falls back to the configured connection when it stops working and drops it when the cluster is managed from elsewhere; tests stub `readRootSecretsAt`/`managesItselfAt`); until then a `coreos` bootstrap's PKI (`coreos/` keys), dropped when a self-managed create finishes (`finishedProviderSecrets`); connections read `rootSecrets(...)` only |
 
 Private state: `create`/`delete` (checkpoints), `import`, `templates` (the
 generated templates' names and hashes by role plus retired revisions and
@@ -529,21 +543,41 @@ disk; after the move it is powered off and CAPT provisions it as a member.
   manager owns after its apply: whole list items, leaves elsewhere, never a
   field it does not set (taking a whole foreign set would delete, say, a
   Hardware's user data on the next apply). The managedFields rewrite is a
-  JSON patch with the resourceVersion. capi_cluster and node groups (also on
+  JSON patch with the resourceVersion. retried on a write conflict (8 attempts,
+  growing pause). In take-over mode an unforced `Apply` that conflicts only
+  with other tools' applies (`conflictOnlyWithAppliers`: the API server
+  names those as a bare quoted manager) is repeated with force, so a field
+  whose value the first update changes is taken too. capi_cluster and node groups (also on
   delete) first re-apply the state (`AdoptCluster`, `adoptNodeGroup`) so a
   removal in that update takes effect.
 - **`capi_object` Read** projects live labels/annotations onto the configured
-  keys (`readMetadata`, shared with capi_hardware); an import leaves both
-  null. Dynamic specs: `dynamicToMap` leaves null members out, `dynamicToPatch`
+  keys (`readMetadata`, shared with capi_hardware). An import
+  (`importedObjectModel`) records what a configuration states, since
+  Terraform diffs state against configuration and an import sees none: for
+  an object this provider's manager applied at the live API version, what
+  that `managedFields` entry owns (`capi.OwnedBy`, `internal/capi/owned.go`:
+  spec fields, labels, annotations; never a controller's or the `/seed`
+  manager's fields), so the configuration that applied it plans nothing;
+  for any other object the whole live spec, labels and annotations (kubectl's
+  last-applied annotation left out), where the first plan is the takeover
+  update anyway and, while the import mark is set, `ModifyPlan` warns with
+  what the configuration leaves out (`warnImportedContentLeftOut`: planned
+  as removed, left on the object; a field `seed.spec` sets is not counted).
+  The update never re-applies the imported state. Every write is a
+  server-side apply PATCH, never a replace. Dynamic specs: `dynamicToMap` leaves null members out, `dynamicToPatch`
   keeps them for the specs merged over defaults/`resource_config`, so `null`
   deletes through `buildSpec`. Durations (`node_startup_timeout`, condition
   `timeout`s, helm `options.timeout`) use `durationType`
   (`duration_type.go`, semantic equality on the parsed value). Wrap
   `diag.Diagnostics` in errors with `diagsError`/`diagsText`, never `%v`.
-- **`capi_object.seed`**: Create applies the object, then `seed.spec` (spec
-  only, no metadata) through `WithFieldManager(<manager>/seed)` without
-  forcing (`applySeed`), then waits (`waitForObject`); Update, Read and
-  import never apply or compare it, and import leaves it null. The `/seed`
+- **`capi_object.seed`** is write-only (`WriteOnly` on `seed` and
+  `seed.spec`, Terraform 1.11+): never in a plan or a state, so Create reads
+  it from `req.Config` (a test calling Create directly must pass `Config`),
+  a later change plans nothing and an imported object plans no update for
+  it. Create applies the object, then `seed.spec` (spec only, no metadata)
+  through `WithFieldManager(<manager>/seed)` without forcing (`applySeed`),
+  then waits (`waitForObject`); Update, Read and import never apply or
+  compare it. The `/seed`
   manager is one of this provider's own, so takeover never strips it.
   `ValidateConfig` refuses a field in both `spec` and `seed.spec`
   (`overlappingFields`). Tests stub `objectResourceClient` /
@@ -585,7 +619,10 @@ Structure and style follow terraform-provider-unifi.
   waits end at once on a 401/403 and report the last read error (`ReadFailed`)
   when the object was never read. Models built outside
   configuration (import) set `Timeouts: timeoutsNullValue()`. A change to
-  `timeouts` alone plans and applies nothing else (`timeouts_only.go`): each
+  `timeouts` or to a known `cluster` (`recordOnlyPaths`: the connection; on
+  capi_object the name too; never a plan that replaces, never a connection
+  still unknown, which is a cluster being created) plans and applies nothing
+  else (`timeouts_only.go`): each
   object resource's `ModifyPlan` is `planTimeoutsOnly` (unknowns the
   configuration does not carry are planned as the state has them, so
   `last_operation` stays), `runUpdate` then records the plan before any

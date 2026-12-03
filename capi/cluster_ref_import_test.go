@@ -7,6 +7,7 @@ import (
 	"context"
 	"testing"
 
+	"github.com/hashicorp/terraform-plugin-framework/types"
 	"github.com/tinkerbell-community/terraform-provider-capi/internal/capi"
 	apiextv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -129,6 +130,137 @@ func TestImportedObjectCluster(t *testing.T) {
 	} {
 		if got := importedObjectCluster(ctx, client, c.obj); got != c.want {
 			t.Errorf("%s: %q, want %q", name, got, c.want)
+		}
+	}
+
+	// A Hardware no machine has claimed names its cluster in an annotation:
+	// CAPT selects Hardware by its own labels.
+	annotated := hardware(nil)
+	annotated.SetAnnotations(map[string]string{clusterNameLabel: "talos"})
+	if got := importedObjectCluster(ctx, client, annotated); got != "talos" {
+		t.Errorf("annotation: %q, want talos", got)
+	}
+
+	// capi_object's last resort: the one Cluster of the namespace, and no
+	// name where there is none or more than one.
+	if got := soleCluster(ctx, client, "tinkerbell"); got != "talos" {
+		t.Errorf("sole cluster = %q, want talos", got)
+	}
+	if got := soleCluster(ctx, client, "elsewhere"); got != "" {
+		t.Errorf("sole cluster of an empty namespace = %q", got)
+	}
+	if _, err := client.Apply(
+		ctx,
+		object("cluster.x-k8s.io/v1beta2", "Cluster", "edge", nil),
+		false,
+	); err != nil {
+		t.Fatal(err)
+	}
+	if got := soleCluster(ctx, client, "tinkerbell"); got != "" {
+		t.Errorf("sole cluster among two = %q", got)
+	}
+}
+
+// stubSelfHostedCluster answers the lookups an import makes about the
+// cluster it runs on: whether it manages itself through the import's
+// connection (self) and through a certificate derived from its root
+// credential (proven), that credential, and its endpoint.
+func stubSelfHostedCluster(
+	t *testing.T,
+	self, proven bool,
+	secrets map[string]string,
+	endpoint string,
+) {
+	t.Helper()
+	prevSelf, prevRead, prevEndpoint := managesItselfAt, readRootSecretsAt, clusterEndpointAt
+	checks := 0
+	managesItselfAt = func(context.Context, string, string, string) (bool, error) {
+		if checks++; checks == 1 {
+			return self, nil
+		}
+		return proven, nil
+	}
+	readRootSecretsAt = func(
+		context.Context, *capi.Manager, string, string, string,
+	) (map[string]string, error) {
+		return secrets, nil
+	}
+	clusterEndpointAt = func(context.Context, string, string, string) (string, error) {
+		return endpoint, nil
+	}
+	importedConnections.Clear()
+	t.Cleanup(func() {
+		managesItselfAt, readRootSecretsAt, clusterEndpointAt = prevSelf, prevRead, prevEndpoint
+		importedConnections.Clear()
+	})
+}
+
+// An import of an object of a cluster that manages itself records the
+// reference capi_cluster exports for that cluster: its endpoint and root
+// secrets, not the kubeconfig the import ran on, so a configuration passing
+// capi_cluster.<name>.ref plans no change of `cluster`.
+func TestBuildClusterRef_RecordsTheSelfHostedConnection(t *testing.T) {
+	ctx := context.Background()
+	crt, key := testClusterCA(t)
+	root := map[string]string{"dev-ca/tls.crt": crt, "dev-ca/tls.key": key}
+	imported := nullConnection()
+	imported.Kubeconfig = types.StringValue(twoContextKubeconfig)
+
+	stubSelfHostedCluster(t, true, true, root, "https://10.0.0.100:6443")
+	ref, d := buildClusterRef(ctx, types.StringValue("dev"), "default", imported)
+	if d.HasError() {
+		t.Fatal(d)
+	}
+
+	// What capi_cluster exports once it has captured the same credential.
+	state := storedExternalCluster(t)
+	withCaptured(t, &state, root)
+	want, d := refValue(ctx, &state)
+	if d.HasError() {
+		t.Fatal(d)
+	}
+	if !ref.Equal(want) {
+		t.Errorf("imported cluster = %v\nwant capi_cluster's ref %v", ref, want)
+	}
+
+	// Anything short of a proven credential keeps the import's connection,
+	// and so does an object that names no cluster.
+	plain, d := types.ObjectValueFrom(ctx, connectionAttrTypes(), imported)
+	if d.HasError() {
+		t.Fatal(d)
+	}
+	for name, c := range map[string]struct {
+		stub    func()
+		cluster types.String
+	}{
+		"managed from elsewhere": {
+			func() { stubSelfHostedCluster(t, false, true, root, "https://10.0.0.100:6443") },
+			types.StringValue("dev"),
+		},
+		"no root credential": {
+			func() { stubSelfHostedCluster(t, true, true, nil, "https://10.0.0.100:6443") },
+			types.StringValue("dev"),
+		},
+		"no endpoint": {
+			func() { stubSelfHostedCluster(t, true, true, root, "") },
+			types.StringValue("dev"),
+		},
+		"unproven": {
+			func() { stubSelfHostedCluster(t, true, false, root, "https://10.0.0.100:6443") },
+			types.StringValue("dev"),
+		},
+		"no cluster named": {
+			func() { stubSelfHostedCluster(t, true, true, root, "https://10.0.0.100:6443") },
+			types.StringNull(),
+		},
+	} {
+		c.stub()
+		ref, d := buildClusterRef(ctx, c.cluster, "default", imported)
+		if d.HasError() {
+			t.Fatal(d)
+		}
+		if got := ref.Attributes()["connection"]; !got.Equal(plain) {
+			t.Errorf("%s: connection = %v, want the import's own", name, got)
 		}
 	}
 }

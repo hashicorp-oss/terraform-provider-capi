@@ -381,7 +381,8 @@ func TestLifecycle_FailedCreateSavesNothing(t *testing.T) {
 			null := tftypes.NewValue(s.Type().TerraformType(ctx), nil)
 			resp := &resource.CreateResponse{State: tfsdk.State{Schema: s, Raw: null}}
 			c.resource().Create(ctx, resource.CreateRequest{
-				Plan: tfsdk.Plan{Schema: s, Raw: plannedRaw},
+				Config: tfsdk.Config{Schema: s, Raw: configOf(t, s, plannedRaw)},
+				Plan:   tfsdk.Plan{Schema: s, Raw: plannedRaw},
 			}, resp)
 			if !resp.Diagnostics.HasError() {
 				t.Fatal("want the connection error")

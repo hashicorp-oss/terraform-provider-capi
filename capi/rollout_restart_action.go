@@ -27,9 +27,9 @@ var (
 func rolloutRestartPatch(contract bool, at time.Time) []byte {
 	stamp := at.UTC().Format(time.RFC3339)
 	if contract {
-		return []byte(fmt.Sprintf(`{"spec":{"rollout":{"after":%q}}}`, stamp))
+		return fmt.Appendf(nil, `{"spec":{"rollout":{"after":%q}}}`, stamp)
 	}
-	return []byte(fmt.Sprintf(`{"spec":{"rolloutAfter":%q}}`, stamp))
+	return fmt.Appendf(nil, `{"spec":{"rolloutAfter":%q}}`, stamp)
 }
 
 // isContract reports whether a core API version is on the v1beta2 contract.

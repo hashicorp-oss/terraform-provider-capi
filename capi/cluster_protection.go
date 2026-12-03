@@ -93,16 +93,17 @@ func saveManagesItself(ctx context.Context, w privateWriter, self bool) diag.Dia
 }
 
 // recordManagesItself records, on a Read through the management kubeconfig,
-// whether a cluster that is not self-managed manages itself. A check that
-// cannot tell keeps what was recorded.
+// whether a cluster that is not self-managed manages itself, and returns
+// what it found. A check that cannot tell keeps what was recorded (known is
+// false then, and for a self-managed cluster, which is never checked).
 func recordManagesItself(
 	ctx context.Context,
 	w privateWriter,
 	data *clusterResourceModel,
 	kubeconfig string,
-) diag.Diagnostics {
+) (self, known bool, diags diag.Diagnostics) {
 	if mgmt, _ := extractManagement(ctx, data); mgmt != nil && mgmt.SelfManaged.ValueBool() {
-		return nil
+		return false, false, nil
 	}
 	start := time.Now()
 	self, err := managesItselfAt(
@@ -116,9 +117,9 @@ func recordManagesItself(
 			"error":   err.Error(),
 			"elapsed": time.Since(start).Round(time.Millisecond).String(),
 		})
-		return nil
+		return false, false, nil
 	}
-	return saveManagesItself(ctx, w, self)
+	return self, true, saveManagesItself(ctx, w, self)
 }
 
 // recordedManagesItself reports whether the cluster is recorded as managing

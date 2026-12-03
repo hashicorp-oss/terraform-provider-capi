@@ -191,9 +191,17 @@ func connectionResourceAttributes(computed bool) map[string]schema.Attribute {
 
 // clusterRefInputAttribute is the `cluster` attribute of a resource that
 // builds from a cluster: typically `capi_cluster.<x>.ref`.
+// clusterRefUsage and clusterRefChanges end the description of a cluster
+// reference: how to set one, and what a change to it does on the object
+// resources (timeouts_only.go).
+const (
+	clusterRefUsage   = " Set it to `capi_cluster.<name>.ref`, or write `{ name, namespace, connection }` for a cluster outside the configuration."
+	clusterRefChanges = " A change of `name` or `namespace` replaces the resource; a change of `connection` does not, and when nothing else changes the update only records it: nothing is contacted, applied or waited for, and the computed attributes stay as they are. A connection not known until apply (its cluster is being created) applies the object to it."
+)
+
 func clusterRefInputAttribute(desc string) schema.SingleNestedAttribute {
 	return schema.SingleNestedAttribute{
-		MarkdownDescription: desc + " Set it to `capi_cluster.<name>.ref`, or write `{ name, namespace, connection }` for a cluster outside the configuration. A change of `name` or `namespace` replaces the resource; a change of `connection` does not.",
+		MarkdownDescription: desc + clusterRefUsage + clusterRefChanges,
 		Required:            true,
 		Attributes: map[string]schema.Attribute{
 			"name": schema.StringAttribute{
@@ -498,9 +506,9 @@ func expandHome(p string) (string, error) {
 // managementClusterAttribute is capi_cluster's management.cluster: another
 // capi_cluster's ref, whose cluster manages this one. A change is in place.
 func managementClusterAttribute() schema.SingleNestedAttribute {
-	a := clusterRefInputAttribute(
-		"A `capi_cluster` that manages this one: `management = { cluster = capi_cluster.<management>.ref }`.",
-	)
+	a := clusterRefInputAttribute("")
+	a.MarkdownDescription = "A `capi_cluster` that manages this one: `management = { cluster = capi_cluster.<management>.ref }`." +
+		clusterRefUsage + " A change is applied in place."
 	a.Required = false
 	a.Optional = true
 	a.PlanModifiers = nil

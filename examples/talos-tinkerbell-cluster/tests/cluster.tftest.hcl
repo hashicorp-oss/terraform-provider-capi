@@ -3,17 +3,10 @@
 # provider's own tests cover how they are computed.
 
 mock_provider "capi" {}
-mock_provider "kubernetes" {}
-mock_provider "kubernetes" {
-  alias = "management"
-}
 
 variables {
-  # A mock provider cannot import (import.tf), and the mocked cluster has no
-  # kubeconfig to read (providers.tf): plan the cluster as a create, with the
-  # kubernetes provider unconfigured.
-  import_existing    = false
-  cluster_kubeconfig = false
+  # A mock provider cannot import (import.tf): plan the cluster as a create.
+  import_existing = false
 
   cluster_name       = "talos"
   namespace          = "tinkerbell"
@@ -141,21 +134,21 @@ run "hardware_carries_role_variant_and_adoption" {
 
   assert {
     condition = (
-      capi_object.hardware["talos-10-1-40-32"].seed.spec.networkInterfaces["88:a2:9e:87:76:6c"].ipam.ipv4.address == "10.1.40.32" &&
-      capi_object.hardware["talos-10-1-40-32"].seed.spec.networkInterfaces["88:a2:9e:87:76:6c"].ipam.ipv4.prefix == "16" &&
-      capi_object.hardware["talos-10-1-40-32"].seed.spec.networkInterfaces["88:a2:9e:87:76:6c"].ipam.ipv4.hostname == "talos-10-1-40-32" &&
-      capi_object.hardware["talos-10-1-40-32"].seed.spec.networkInterfaces["88:a2:9e:87:76:6c"].ipam.ipv4.classlessStaticRoutes[0].destinationDescriptor == "10.1.40.100/32" &&
-      capi_object.hardware["talos-10-1-40-32"].seed.spec.networkInterfaces["88:a2:9e:87:76:6c"].ipam.ipv4.nameservers[0] == "10.1.0.1" && capi_object.hardware["talos-10-1-40-32"].seed.spec.networkInterfaces["88:a2:9e:87:76:6c"].ipam.ipv4.nameservers[1] == "1.1.1.1" &&
-      capi_object.hardware["talos-10-1-40-32"].seed.spec.networkInterfaces["88:a2:9e:87:76:6c"].netboot.disabled == true
+      local.hardware_network["talos-10-1-40-32"]["88:a2:9e:87:76:6c"].ipam.ipv4.address == "10.1.40.32" &&
+      local.hardware_network["talos-10-1-40-32"]["88:a2:9e:87:76:6c"].ipam.ipv4.prefix == "16" &&
+      local.hardware_network["talos-10-1-40-32"]["88:a2:9e:87:76:6c"].ipam.ipv4.hostname == "talos-10-1-40-32" &&
+      local.hardware_network["talos-10-1-40-32"]["88:a2:9e:87:76:6c"].ipam.ipv4.classlessStaticRoutes[0].destinationDescriptor == "10.1.40.100/32" &&
+      local.hardware_network["talos-10-1-40-32"]["88:a2:9e:87:76:6c"].ipam.ipv4.nameservers[0] == "10.1.0.1" && local.hardware_network["talos-10-1-40-32"]["88:a2:9e:87:76:6c"].ipam.ipv4.nameservers[1] == "1.1.1.1" &&
+      local.hardware_network["talos-10-1-40-32"]["88:a2:9e:87:76:6c"].netboot.disabled == true
     )
     error_message = "a pinned node's seed carries its address, and the node already running the cluster is kept off PXE"
   }
 
   assert {
     condition = (
-      try(capi_object.hardware["talos-b8-ae-ed-76-79-61"].seed.spec.networkInterfaces["b8:ae:ed:76:79:61"].ipam.ipv4.address, null) == null &&
-      try(capi_object.hardware["talos-b8-ae-ed-76-79-61"].seed.spec.networkInterfaces["b8:ae:ed:76:79:61"].netboot.disabled, null) == null &&
-      capi_object.hardware["talos-b8-ae-ed-76-79-61"].seed.spec.networkInterfaces["b8:ae:ed:76:79:61"].netboot.ipxe.binary == "snp-x86_64.efi"
+      try(local.hardware_network["talos-b8-ae-ed-76-79-61"]["b8:ae:ed:76:79:61"].ipam.ipv4.address, null) == null &&
+      try(local.hardware_network["talos-b8-ae-ed-76-79-61"]["b8:ae:ed:76:79:61"].netboot.disabled, null) == null &&
+      local.hardware_network["talos-b8-ae-ed-76-79-61"]["b8:ae:ed:76:79:61"].netboot.ipxe.binary == "snp-x86_64.efi"
     )
     error_message = "an unpinned node's seed leaves the address to CAPT, the netboot flag to Tinkerbell, and carries its iPXE build under its MAC"
   }
@@ -171,13 +164,21 @@ run "hardware_carries_role_variant_and_adoption" {
   }
 
   assert {
-    condition     = try(capi_object.hardware["talos-pi-worker"].spec.bmc.connection.credentialsRef, null) == null && !contains(keys(kubernetes_secret_v1.bmc_auth), "talos-pi-worker")
+    condition     = try(capi_object.hardware["talos-pi-worker"].spec.bmc.connection.credentialsRef, null) == null && !contains([for s in nonsensitive(capi_cluster.this.manifests.secrets) : yamldecode(s).metadata.name], "talos-pi-worker-auth")
     error_message = "a BMC without credentials gets no Secret and no credentialsRef"
   }
 
   assert {
-    condition     = kubernetes_secret_v1.bmc_auth["talos-10-1-40-32"].metadata[0].name == "talos-10-1-40-32-auth" && kubernetes_secret_v1.bmc_auth["talos-10-1-40-32"].type == "kubernetes.io/basic-auth"
-    error_message = "the credentials are a basic-auth Secret named after the node"
+    condition = alltrue([
+      for s in [for s in nonsensitive(capi_cluster.this.manifests.secrets) : yamldecode(s) if yamldecode(s).metadata.name == "talos-10-1-40-32-auth"] :
+      s.kind == "Secret" && s.type == "kubernetes.io/basic-auth" && s.metadata.namespace == "tinkerbell" && sort(keys(s.data)) == tolist(["password", "username"]) && length(base64decode(s.data.username)) > 0
+    ]) && length([for s in nonsensitive(capi_cluster.this.manifests.secrets) : s if yamldecode(s).metadata.name == "talos-10-1-40-32-auth"]) == 1
+    error_message = "the credentials are a basic-auth Secret named after the node, a sensitive manifest of the cluster with base64 data"
+  }
+
+  assert {
+    condition     = yamldecode(nonsensitive(capi_cluster.this.manifests.secrets)[0]).metadata.name == "unifi-credentials" && contains(keys(yamldecode(nonsensitive(capi_cluster.this.manifests.secrets)[0]).data), "apiKey")
+    error_message = "the UniFi credentials the IPAM instance reads are the cluster's first sensitive manifest"
   }
 
   assert {
@@ -748,8 +749,8 @@ run "pivot_stands_up_through_a_coreos_node" {
   }
 
   assert {
-    condition     = length(capi_object.hardware) == 4 && !contains(keys(capi_object.hardware), "talos-10-1-40-32") && length(kubernetes_secret_v1.bmc_auth) == 3 && length(kubernetes_secret_v1.unifi_credentials) == 0
-    error_message = "every node but the seed control plane gets its Hardware from the cluster after the pivot; the seed's and the UniFi credentials are the cluster's manifests"
+    condition     = length(capi_object.hardware) == 4 && !contains(keys(capi_object.hardware), "talos-10-1-40-32")
+    error_message = "every node but the seed control plane gets its Hardware from the cluster after the pivot"
   }
 
   assert {
@@ -771,8 +772,8 @@ run "pivot_stands_up_through_a_coreos_node" {
   }
 
   assert {
-    condition     = [for s in nonsensitive(capi_cluster.this.manifests.secrets) : yamldecode(s).metadata.name] == ["unifi-credentials", "talos-10-1-40-32-auth"]
-    error_message = "the UniFi credentials and the seed's BMC credentials reach the node as sensitive manifests"
+    condition     = length(capi_cluster.this.manifests.secrets) == 5 && alltrue([for name in ["unifi-credentials", "talos-10-1-40-32-auth"] : contains([for s in nonsensitive(capi_cluster.this.manifests.secrets) : yamldecode(s).metadata.name], name)])
+    error_message = "the UniFi credentials and every node's BMC credentials, the seed's included, reach the node as sensitive manifests"
   }
 
   assert {

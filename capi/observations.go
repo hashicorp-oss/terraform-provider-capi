@@ -87,7 +87,7 @@ func (m unlessChanged) keep(
 			return false
 		}
 		prior, known := knownValueAt(ctx, state, p)
-		if !known || !planned.Equal(prior) {
+		if !known || !sameAttrContent(ctx, planned, prior) {
 			return false
 		}
 	}

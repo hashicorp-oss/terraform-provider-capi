@@ -42,6 +42,12 @@ func (r *clusterResource) externalConnection(
 		}
 		return conn.open(ctx, ref.Name.ValueString(), ttl)
 	}
+	// A cluster that manages itself is reached through the root credential
+	// captured from it (cluster_self_hosted.go), not through the kubeconfig
+	// it was imported with.
+	if hosted, ok := hostedConnection(ctx, data); ok {
+		return hosted.open(ctx, data.Name.ValueString(), ttl)
+	}
 	conn, cleanup, err := connectionModel{
 		Kubeconfig:     mgmt.Kubeconfig,
 		Kubernetes:     mgmt.Kubernetes,
@@ -71,7 +77,9 @@ func hasManagementConnection(ctx context.Context, data *clusterResourceModel) bo
 // and the connection to the cluster that manages it. External: the
 // connection as configured (for management.cluster, that cluster's
 // connection verbatim). Self-managed: the cluster's endpoint and root
-// secrets once it has pivoted; null before. Null too when no connection is
+// secrets once it has pivoted; null before. A cluster imported through its
+// own kubeconfig that manages itself: its endpoint and the root secrets
+// captured from it (hostedConnection). Null too when no connection is
 // recorded (state upgraded from v5).
 func refValue(ctx context.Context, data *clusterResourceModel) (types.Object, diag.Diagnostics) {
 	null := types.ObjectNull(clusterRefAttrTypes())
@@ -108,6 +116,11 @@ func refValue(ctx context.Context, data *clusterResourceModel) (types.Object, di
 		conn = ref.Connection
 	case !mgmt.Kubeconfig.IsNull() || !mgmt.Kubernetes.IsNull():
 		var d diag.Diagnostics
+		if hosted, ok := hostedConnection(ctx, data); ok {
+			conn, d = types.ObjectValueFrom(ctx, connectionAttrTypes(), hosted)
+			diags.Append(d...)
+			break
+		}
 		conn, d = types.ObjectValue(connectionAttrTypes(), map[string]attr.Value{
 			"kubeconfig":      mgmt.Kubeconfig,
 			"kubernetes":      mgmt.Kubernetes,

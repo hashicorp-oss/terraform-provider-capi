@@ -137,15 +137,15 @@ func (r *objectResource) Schema(
 	_ resource.SchemaRequest,
 	resp *resource.SchemaResponse,
 ) {
-	cluster := clusterRefInputAttribute(
-		"The cluster whose management cluster holds the object: only its `connection` is used.",
-	)
+	cluster := clusterRefInputAttribute("")
+	cluster.MarkdownDescription = "The cluster whose management cluster holds the object: only its `connection` is used." +
+		clusterRefUsage + " No change to it replaces the object, and when nothing else changes the update only records it, another `name` or `namespace` included: nothing is contacted, applied or waited for, and the computed attributes stay as they are. A connection not known until apply (its cluster is being created) applies the object to it."
 	// Only the connection matters: another cluster name on the same
 	// management cluster is not a different object.
 	cluster.PlanModifiers = nil
 	resp.Schema = schema.Schema{
 		Version:             1,
-		MarkdownDescription: "One object of an installed provider on the management cluster, server-side applied under this provider's field manager: the generic form of the typed object resources, for kinds they do not cover. `api_version` and `kind` name the object (take them from `data.capi_provider_components`); or give `kind` with `provider_type` and `provider_name` and the version is resolved from the installed CRDs at apply. Read compares every field `spec` sets, and every label and annotation the configuration names, against the live object; fields, labels and annotations a controller adds never show as drift. Import with `kind:namespace/name[@<context>]` (a kind outside the installed providers, such as Tinkerbell's Hardware, as `Hardware.tinkerbell.org`): the import binds the live object without copying its content, so the first plan after it applies the configured `spec`, `labels` and `annotations` in place.",
+		MarkdownDescription: "One object of an installed provider on the management cluster, server-side applied under this provider's field manager: the generic form of the typed object resources, for kinds they do not cover. `api_version` and `kind` name the object (take them from `data.capi_provider_components`); or give `kind` with `provider_type` and `provider_name` and the version is resolved from the installed CRDs at apply. Read compares every field `spec` sets, and every label and annotation the configuration names, against the live object; fields, labels and annotations a controller adds never show as drift. Import with `kind:namespace/name[@<context>]` (a kind outside the installed providers, such as Tinkerbell's Hardware, as `Hardware.tinkerbell.org`): the import records the `spec` fields, labels and annotations a configuration states, so the first plan after it compares the configuration with the object and ignores everything else on it. For an object this provider applied before, that is what its field manager owns (the object's `managedFields`): what a controller or the `seed` wrote is never recorded, and the configuration that applied the object plans no change. An object this provider never applied records its whole live `spec`, labels and annotations, what controllers wrote included (a Tinkerbell Hardware's `instance.userdata` holds credentials): its first plan is an update in any case, the one that takes the configured fields over, it shows what the configuration leaves out as removed and lists it in a warning, and the apply leaves that on the object and tracks only the configured fields from then on. `terraform plan -generate-config-out` writes out what was recorded.",
 		Attributes: map[string]schema.Attribute{
 			"cluster": cluster,
 			"id": schema.StringAttribute{
@@ -184,22 +184,24 @@ func (r *objectResource) Schema(
 				PlanModifiers:       []planmodifier.String{stringplanmodifier.RequiresReplace()},
 			},
 			"labels": metadataMapAttribute(
-				"Labels. Read compares the keys the configuration names against the live object.",
+				"Labels. Read compares the keys the configuration names against the live object. An import records the labels this provider applied, or every live one on an object it never applied.",
 			),
 			"annotations": metadataMapAttribute(
-				"Annotations. Read compares the keys the configuration names against the live object.",
+				"Annotations. Read compares the keys the configuration names against the live object. An import records the annotations this provider applied, or every live one (except kubectl's `last-applied-configuration`) on an object it never applied.",
 			),
 			"spec": schema.DynamicAttribute{
-				MarkdownDescription: "The object's `spec`, as an object with the CRD's camelCase keys. A `null` member is left out.",
+				MarkdownDescription: "The object's `spec`, as an object with the CRD's camelCase keys. A `null` member is left out. A field the object carries and `spec` does not set is never compared or planned.",
 				Optional:            true,
 			},
 			"seed": schema.SingleNestedAttribute{
-				MarkdownDescription: "Fields applied once, when the object is created, under their own field manager (`" + capi.DefaultFieldManager + objectSeedFieldManagerSuffix + "`, without forcing), and never compared, re-applied or removed afterwards: for fields a controller takes over after create, such as a Tinkerbell Hardware's `networkInterfaces`. Changing `seed` later plans an update that writes nothing; an imported object never receives it. A field cannot be set in both `spec` and `seed.spec`.",
+				MarkdownDescription: "Fields applied once, when the object is created, under their own field manager (`" + capi.DefaultFieldManager + objectSeedFieldManagerSuffix + "`, without forcing), and never compared, re-applied or removed afterwards: for fields a controller takes over after create, such as a Tinkerbell Hardware's `networkInterfaces`. Write-only (Terraform 1.11 or later): read from the configuration at create and never stored, so it is in no plan or state, changing it later plans nothing, and an imported object, which never receives it, plans no update for it. A field cannot be set in both `spec` and `seed.spec`.",
 				Optional:            true,
+				WriteOnly:           true,
 				Attributes: map[string]schema.Attribute{
 					"spec": schema.DynamicAttribute{
 						MarkdownDescription: "Fields of the object's `spec` to write at create, as an object with the CRD's camelCase keys.",
 						Optional:            true,
+						WriteOnly:           true,
 					},
 				},
 			},
@@ -335,13 +337,20 @@ func (r *objectResource) Create(
 	req resource.CreateRequest,
 	resp *resource.CreateResponse,
 ) {
+	// The seed is write-only: the plan and the state never carry it, so it
+	// is read from the configuration.
+	seed := types.ObjectNull(objectSeedAttrTypes())
+	resp.Diagnostics.Append(req.Config.GetAttribute(ctx, path.Root("seed"), &seed)...)
+	if resp.Diagnostics.HasError() {
+		return
+	}
 	runCreate(
 		ctx,
 		req,
 		resp,
 		objectLifecycle,
 		func(ctx context.Context, data *objectResourceModel, diags *diag.Diagnostics) {
-			r.apply(ctx, data, nil, true, diags)
+			r.apply(ctx, data, nil, &seed, diags)
 		},
 	)
 }
@@ -362,7 +371,7 @@ func (r *objectResource) Update(
 			takeOver *capi.TakeOverReport,
 			diags *diag.Diagnostics,
 		) {
-			r.apply(ctx, data, takeOver, false, diags)
+			r.apply(ctx, data, takeOver, nil, diags)
 		},
 	)
 }
@@ -374,13 +383,14 @@ func objectSubject(data *objectResourceModel) string {
 }
 
 // apply renders, applies and waits, then fills the computed attributes. On
-// create the seed is applied between the object and the wait, so the wait
-// sees the object as created; an update never touches it.
+// create the configuration's seed is applied between the object and the
+// wait, so the wait sees the object as created; an update passes none and
+// never touches it.
 func (r *objectResource) apply(
 	ctx context.Context,
 	data *objectResourceModel,
 	takeOver *capi.TakeOverReport,
-	create bool,
+	seed *types.Object,
 	diags *diag.Diagnostics,
 ) {
 	client, cleanup, d := openObjectClient(ctx, data.Cluster)
@@ -413,8 +423,8 @@ func (r *objectResource) apply(
 	if diags.HasError() {
 		return
 	}
-	if create {
-		live, d = applySeed(ctx, client, obj, data.Seed, live)
+	if seed != nil {
+		live, d = applySeed(ctx, client, obj, *seed, live)
 		diags.Append(d...)
 		if diags.HasError() {
 			return
@@ -676,13 +686,16 @@ func (r *objectResource) Delete(
 }
 
 // ModifyPlan keeps an update of `timeouts` alone from planning anything else
-// (timeouts_only.go).
+// (timeouts_only.go), and names what an import recorded that the
+// configuration leaves out.
 func (r *objectResource) ModifyPlan(
 	ctx context.Context,
 	req resource.ModifyPlanRequest,
 	resp *resource.ModifyPlanResponse,
 ) {
+	keepPriorContent(ctx, req, resp)
 	planTimeoutsOnly(ctx, req, resp)
+	warnImportedContentLeftOut(ctx, req, resp)
 }
 
 func (r *objectResource) ImportState(
@@ -749,14 +762,16 @@ func (r *objectResource) ImportState(
 		resp.Diagnostics.AddError("Reading object", err.Error())
 		return
 	}
-	ref, d := buildClusterRef(
-		ctx,
-		stringOrNull(importedObjectCluster(ctx, client, live)),
-		namespace,
-		conn,
-	)
+	// Only the connection of this reference is used, so the one Cluster of
+	// the namespace is name enough for an object that names none.
+	clusterName := importedObjectCluster(ctx, client, live)
+	if clusterName == "" {
+		clusterName = soleCluster(ctx, client, namespace)
+	}
+	ref, d := buildClusterRef(ctx, stringOrNull(clusterName), namespace, conn)
 	resp.Diagnostics.Append(d...)
-	data := importedObjectModel(ref, kind, gvk, live)
+	data, d := importedObjectModel(ctx, ref, gvk, live, client.FieldManager())
+	resp.Diagnostics.Append(d...)
 	resp.Diagnostics.Append(r.readInto(ctx, &data, live)...)
 	resp.Diagnostics.Append(resp.State.Set(ctx, &data)...)
 	resp.Diagnostics.Append(markImported(ctx, resp.Private)...)
@@ -769,19 +784,53 @@ func (r *objectResource) UpgradeState(context.Context) map[int64]resource.StateU
 	return clusterRefUpgraders()
 }
 
+// lastAppliedAnnotation is kubectl's copy of the whole object as it last
+// applied it: a client's bookkeeping, credentials included, never content.
+const lastAppliedAnnotation = "kubectl.kubernetes.io/last-applied-configuration"
+
 // importedObjectModel is the state an import writes: the live object's
-// identity, and none of its content. The spec, labels and annotations are
-// the configuration's to state (the first plan adopts them, and Read then
-// compares only what the configuration sets); copying the live spec or the
-// whole object would put controller-written fields, secrets included, into
-// state and into the plan. The seed stays null: it is written at create
-// only, and an imported object was created by something else.
+// identity and, of its spec, labels and annotations, the part a
+// configuration states, so the first plan compares the configuration with
+// the object and with nothing else on it.
+//
+// An import never sees the configuration, so the object's own record decides
+// what that part is. Where this provider's field manager applied the object
+// before (a state lost, or moved to another root), it is exactly what that
+// manager owns: fields a controller or the seed wrote are not in it, and the
+// configuration that applied them plans no change. An object this provider
+// never applied records its whole live content, less kubectl's last-applied
+// annotation: its first plan is an update either way, the one that takes the
+// configured fields over, and importedContentLeftOut names what the
+// configuration leaves out. Read keeps comparing what the state names. The
+// seed is write-only: null in every state.
 func importedObjectModel(
+	ctx context.Context,
 	ref types.Object,
-	kind string,
 	gvk k8sschema.GroupVersionKind,
 	live *unstructured.Unstructured,
-) objectResourceModel {
+	manager string,
+) (objectResourceModel, diag.Diagnostics) {
+	var diags diag.Diagnostics
+	liveSpec, _, _ := unstructured.NestedMap(live.Object, "spec")
+	labels := live.GetLabels()
+	annotations := map[string]string{}
+	for k, v := range live.GetAnnotations() {
+		if k != lastAppliedAnnotation {
+			annotations[k] = v
+		}
+	}
+	owned, applied, err := capi.OwnedBy(live, manager)
+	if err != nil {
+		diags.AddWarning(
+			"Reading the object's field managers",
+			fmt.Sprintf("The import records the whole live object instead: %s.", err),
+		)
+	}
+	if applied && err == nil {
+		liveSpec, labels, annotations = owned.Spec, owned.Labels, owned.Annotations
+	}
+	spec, d := dynamicFromMap(liveSpec)
+	diags.Append(d...)
 	return objectResourceModel{
 		Cluster:  ref,
 		Timeouts: timeoutsNullValue(),
@@ -797,9 +846,9 @@ func importedObjectModel(
 		ProviderName:   types.StringNull(),
 		Name:           types.StringValue(live.GetName()),
 		Namespace:      types.StringValue(live.GetNamespace()),
-		Labels:         types.MapNull(types.StringType),
-		Annotations:    types.MapNull(types.StringType),
-		Spec:           types.DynamicNull(),
+		Labels:         importedMetadata(ctx, labels, &diags),
+		Annotations:    importedMetadata(ctx, annotations, &diags),
+		Spec:           spec,
 		Seed:           types.ObjectNull(objectSeedAttrTypes()),
 		ForceConflicts: types.BoolValue(false),
 		Wait:           types.ObjectNull(objectWaitAttrTypes()),
@@ -807,7 +856,152 @@ func importedObjectModel(
 		UID:            types.StringValue(string(live.GetUID())),
 		Status:         types.DynamicNull(),
 		LastOperation:  lastOperationNull(),
+	}, diags
+}
+
+// importedMetadata is a live labels or annotations map as an import records
+// it: null when the object carries none, so a configuration that sets none
+// plans no change.
+func importedMetadata(
+	ctx context.Context,
+	live map[string]string,
+	diags *diag.Diagnostics,
+) types.Map {
+	if len(live) == 0 {
+		return types.MapNull(types.StringType)
 	}
+	v, d := types.MapValueFrom(ctx, types.StringType, live)
+	diags.Append(d...)
+	return v
+}
+
+// importedLeftOutLimit caps the entries the plan warning lists.
+const importedLeftOutLimit = 25
+
+// warnImportedContentLeftOut warns, on the plans between an import and the
+// first apply, about what the import recorded and the configuration does not
+// set. Terraform plans those as removed, since the state has them and the
+// configuration does not, but a server-side apply removes only what its own
+// field manager owns: the rest stays on the object and leaves the state.
+func warnImportedContentLeftOut(
+	ctx context.Context,
+	req resource.ModifyPlanRequest,
+	resp *resource.ModifyPlanResponse,
+) {
+	if req.State.Raw.IsNull() || req.Plan.Raw.IsNull() || req.Config.Raw.IsNull() {
+		return
+	}
+	if imported, _ := importPending(ctx, req.Private); !imported {
+		return
+	}
+	var state, config objectResourceModel
+	if req.State.Get(ctx, &state).HasError() || req.Config.Get(ctx, &config).HasError() {
+		return
+	}
+	leftOut := importedContentLeftOut(ctx, &state, &config)
+	if len(leftOut) == 0 {
+		return
+	}
+	more := ""
+	if n := len(leftOut) - importedLeftOutLimit; n > 0 {
+		leftOut = leftOut[:importedLeftOutLimit]
+		more = fmt.Sprintf("\n  ... and %d more", n)
+	}
+	resp.Diagnostics.AddWarning(
+		"Imported content the configuration does not set",
+		fmt.Sprintf(
+			"The import of %s recorded its live spec, labels and annotations. The "+
+				"configuration leaves these out, so the plan shows them as removed:\n\n  %s%s\n\n"+
+				"The apply removes one of them only where this provider's field manager "+
+				"applied it before; every other one stays on the object as it is and is no "+
+				"longer tracked. Set a field in `spec` to manage it from here.",
+			objectSubject(&state),
+			strings.Join(leftOut, "\n  "),
+			more,
+		),
+	)
+}
+
+// importedContentLeftOut lists, sorted, what state holds and config does not
+// set: spec fields by path (an object both set is compared key by key, a
+// list or a value both set is a change the plan shows as one), label and
+// annotation keys. A field seed.spec sets is the configuration's too. A part
+// of the configuration that is unknown is skipped.
+func importedContentLeftOut(ctx context.Context, state, config *objectResourceModel) []string {
+	var out []string
+	have, haveErr := goFromAttr(state.Spec)
+	// An unknown anywhere in the configured spec is an error here.
+	want, wantErr := goFromAttr(config.Spec)
+	seeded, seedDiags := seedSpec(ctx, config.Seed)
+	if haveErr == nil && wantErr == nil && !seedDiags.HasError() && !config.Spec.IsUnknown() &&
+		!config.Seed.IsUnknown() {
+		haveMap, _ := have.(map[string]any)
+		wantMap, _ := want.(map[string]any)
+		for _, p := range unsetFields(haveMap, wantMap, "spec") {
+			if !fieldSet(seeded, strings.Split(strings.TrimPrefix(p, "spec."), ".")) {
+				out = append(out, p)
+			}
+		}
+	}
+	for _, m := range []struct {
+		name          string
+		state, config types.Map
+	}{
+		{"labels", state.Labels, config.Labels},
+		{"annotations", state.Annotations, config.Annotations},
+	} {
+		if m.config.IsUnknown() {
+			continue
+		}
+		have, _ := stringMap(ctx, m.state)
+		want, d := stringMap(ctx, m.config)
+		if d.HasError() {
+			// A value unknown until apply cannot be read as a string yet.
+			continue
+		}
+		for k := range have {
+			if _, ok := want[k]; !ok {
+				out = append(out, fmt.Sprintf("%s[%q]", m.name, k))
+			}
+		}
+	}
+	slices.Sort(out)
+	return out
+}
+
+// fieldSet reports whether m sets the field at path, or part of it.
+func fieldSet(m map[string]any, path []string) bool {
+	var v any = m
+	for _, key := range path {
+		mm, ok := v.(map[string]any)
+		if !ok {
+			return false
+		}
+		if v, ok = mm[key]; !ok {
+			return false
+		}
+	}
+	return true
+}
+
+// unsetFields lists the paths under prefix that have sets and want does not:
+// a key want lacks, whole; an object both set, key by key.
+func unsetFields(have, want map[string]any, prefix string) []string {
+	var out []string
+	for k, hv := range have {
+		p := prefix + "." + k
+		wv, ok := want[k]
+		if !ok {
+			out = append(out, p)
+			continue
+		}
+		hm, hMap := hv.(map[string]any)
+		wm, wMap := wv.(map[string]any)
+		if hMap && wMap {
+			out = append(out, unsetFields(hm, wm, p)...)
+		}
+	}
+	return out
 }
 
 // splitKindGroup splits kubectl's Kind.group form; the group is empty for a

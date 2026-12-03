@@ -173,7 +173,9 @@ func (r *clusterResource) ImportState(
 			"Cluster manages itself",
 			fmt.Sprintf(
 				"Cluster %s/%s holds its own Cluster object: the import's kubeconfig context and the Cluster's kubeconfig Secret reach the same cluster. "+
-					"It is imported as externally managed, since importing a self-managed cluster is not supported yet. "+
+					"It is imported as externally managed, since importing a self-managed cluster is not supported yet; "+
+					"its root credential is captured into provider_secrets, so later runs and the resources built from its ref "+
+					"reach it without this kubeconfig. "+
 					"Destroying it through this resource would delete the Cluster object on the cluster itself, "+
 					"which tears down the nodes running its controllers, so a plan that destroys or replaces it is refused "+
 					"unless deletion_protection is false. A removed block with destroy = false (or terraform state rm) stops managing it.",

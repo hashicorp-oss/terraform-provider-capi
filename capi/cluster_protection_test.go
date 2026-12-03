@@ -244,7 +244,7 @@ func TestRecordManagesItself(t *testing.T) {
 
 	private := fakePrivate{}
 	stub(true, nil)
-	if d := recordManagesItself(ctx, private, data, "/kubeconfig"); d.HasError() {
+	if _, _, d := recordManagesItself(ctx, private, data, "/kubeconfig"); d.HasError() {
 		t.Fatal(d)
 	}
 	if _, ok := private[privateKeyManagesItself]; !ok {
@@ -252,7 +252,7 @@ func TestRecordManagesItself(t *testing.T) {
 	}
 
 	stub(false, errors.New("workload API unreachable"))
-	if d := recordManagesItself(ctx, private, data, "/kubeconfig"); d.HasError() {
+	if _, _, d := recordManagesItself(ctx, private, data, "/kubeconfig"); d.HasError() {
 		t.Fatal(d)
 	}
 	if _, ok := private[privateKeyManagesItself]; !ok {
@@ -260,7 +260,7 @@ func TestRecordManagesItself(t *testing.T) {
 	}
 
 	stub(false, nil)
-	if d := recordManagesItself(ctx, private, data, "/kubeconfig"); d.HasError() {
+	if _, _, d := recordManagesItself(ctx, private, data, "/kubeconfig"); d.HasError() {
 		t.Fatal(d)
 	}
 	if _, ok := private[privateKeyManagesItself]; ok {
@@ -272,7 +272,7 @@ func TestRecordManagesItself(t *testing.T) {
 	mgmt.SelfManaged = types.BoolValue(true)
 	selfManaged.Management = mustObject(t, ctx, managementAttrTypes(), mgmt)
 	stub(true, nil)
-	if d := recordManagesItself(ctx, private, selfManaged, "/kubeconfig"); d.HasError() {
+	if _, _, d := recordManagesItself(ctx, private, selfManaged, "/kubeconfig"); d.HasError() {
 		t.Fatal(d)
 	}
 	if _, ok := private[privateKeyManagesItself]; ok {

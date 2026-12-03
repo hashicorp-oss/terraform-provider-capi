@@ -2,12 +2,12 @@
 page_title: Object (Resource)
 subcategory: ""
 description: |-
-  One object of an installed provider on the management cluster, server-side applied under this provider's field manager: the generic form of the typed object resources, for kinds they do not cover. api_version and kind name the object (take them from data.capi_provider_components); or give kind with provider_type and provider_name and the version is resolved from the installed CRDs at apply. Read compares every field spec sets, and every label and annotation the configuration names, against the live object; fields, labels and annotations a controller adds never show as drift. Import with kind:namespace/name[@<context>] (a kind outside the installed providers, such as Tinkerbell's Hardware, as Hardware.tinkerbell.org): the import binds the live object without copying its content, so the first plan after it applies the configured spec, labels and annotations in place.
+  One object of an installed provider on the management cluster, server-side applied under this provider's field manager: the generic form of the typed object resources, for kinds they do not cover. api_version and kind name the object (take them from data.capi_provider_components); or give kind with provider_type and provider_name and the version is resolved from the installed CRDs at apply. Read compares every field spec sets, and every label and annotation the configuration names, against the live object; fields, labels and annotations a controller adds never show as drift. Import with kind:namespace/name[@<context>] (a kind outside the installed providers, such as Tinkerbell's Hardware, as Hardware.tinkerbell.org): the import records the spec fields, labels and annotations a configuration states, so the first plan after it compares the configuration with the object and ignores everything else on it. For an object this provider applied before, that is what its field manager owns (the object's managedFields): what a controller or the seed wrote is never recorded, and the configuration that applied the object plans no change. An object this provider never applied records its whole live spec, labels and annotations, what controllers wrote included (a Tinkerbell Hardware's instance.userdata holds credentials): its first plan is an update in any case, the one that takes the configured fields over, it shows what the configuration leaves out as removed and lists it in a warning, and the apply leaves that on the object and tracks only the configured fields from then on. terraform plan -generate-config-out writes out what was recorded.
 ---
 
 # Object (Resource)
 
-One object of an installed provider on the management cluster, server-side applied under this provider's field manager: the generic form of the typed object resources, for kinds they do not cover. `api_version` and `kind` name the object (take them from `data.capi_provider_components`); or give `kind` with `provider_type` and `provider_name` and the version is resolved from the installed CRDs at apply. Read compares every field `spec` sets, and every label and annotation the configuration names, against the live object; fields, labels and annotations a controller adds never show as drift. Import with `kind:namespace/name[@<context>]` (a kind outside the installed providers, such as Tinkerbell's Hardware, as `Hardware.tinkerbell.org`): the import binds the live object without copying its content, so the first plan after it applies the configured `spec`, `labels` and `annotations` in place.
+One object of an installed provider on the management cluster, server-side applied under this provider's field manager: the generic form of the typed object resources, for kinds they do not cover. `api_version` and `kind` name the object (take them from `data.capi_provider_components`); or give `kind` with `provider_type` and `provider_name` and the version is resolved from the installed CRDs at apply. Read compares every field `spec` sets, and every label and annotation the configuration names, against the live object; fields, labels and annotations a controller adds never show as drift. Import with `kind:namespace/name[@<context>]` (a kind outside the installed providers, such as Tinkerbell's Hardware, as `Hardware.tinkerbell.org`): the import records the `spec` fields, labels and annotations a configuration states, so the first plan after it compares the configuration with the object and ignores everything else on it. For an object this provider applied before, that is what its field manager owns (the object's `managedFields`): what a controller or the `seed` wrote is never recorded, and the configuration that applied the object plans no change. An object this provider never applied records its whole live `spec`, labels and annotations, what controllers wrote included (a Tinkerbell Hardware's `instance.userdata` holds credentials): its first plan is an update in any case, the one that takes the configured fields over, it shows what the configuration leaves out as removed and lists it in a warning, and the apply leaves that on the object and tracks only the configured fields from then on. `terraform plan -generate-config-out` writes out what was recorded.
 
 ## Example Usage
 
@@ -73,21 +73,23 @@ resource "capi_object" "hardware" {
 
 ### Required
 
-- `cluster` (Attributes) The cluster whose management cluster holds the object: only its `connection` is used. Set it to `capi_cluster.<name>.ref`, or write `{ name, namespace, connection }` for a cluster outside the configuration. A change of `name` or `namespace` replaces the resource; a change of `connection` does not. (see [below for nested schema](#nestedatt--cluster))
+- `cluster` (Attributes) The cluster whose management cluster holds the object: only its `connection` is used. Set it to `capi_cluster.<name>.ref`, or write `{ name, namespace, connection }` for a cluster outside the configuration. No change to it replaces the object, and when nothing else changes the update only records it, another `name` or `namespace` included: nothing is contacted, applied or waited for, and the computed attributes stay as they are. A connection not known until apply (its cluster is being created) applies the object to it. (see [below for nested schema](#nestedatt--cluster))
 - `kind` (String) Kind.
 - `name` (String) Object name.
 
 ### Optional
 
-- `annotations` (Map of String) Annotations. Read compares the keys the configuration names against the live object.
+> **NOTE**: [Write-only arguments](https://developer.hashicorp.com/terraform/language/resources/ephemeral#write-only-arguments) are supported in Terraform 1.11 and later.
+
+- `annotations` (Map of String) Annotations. Read compares the keys the configuration names against the live object. An import records the annotations this provider applied, or every live one (except kubectl's `last-applied-configuration`) on an object it never applied.
 - `api_version` (String) `group/version`. Resolved from the management cluster's CRDs when unset and `provider_type`/`provider_name` are given.
 - `force_conflicts` (Boolean) Take ownership of fields another field manager holds instead of failing on the conflict.
-- `labels` (Map of String) Labels. Read compares the keys the configuration names against the live object.
+- `labels` (Map of String) Labels. Read compares the keys the configuration names against the live object. An import records the labels this provider applied, or every live one on an object it never applied.
 - `namespace` (String) Namespace. Default `default`; ignored for cluster-scoped kinds.
 - `provider_name` (String) Provider name as clusterctl knows it.
 - `provider_type` (String) With `provider_name`, the provider whose CRDs serve `kind`: `core`, `infrastructure`, `bootstrap`, `control_plane`, `ipam` or `addon`. Only needed when `api_version` is unset.
-- `seed` (Attributes) Fields applied once, when the object is created, under their own field manager (`terraform-provider-capi/seed`, without forcing), and never compared, re-applied or removed afterwards: for fields a controller takes over after create, such as a Tinkerbell Hardware's `networkInterfaces`. Changing `seed` later plans an update that writes nothing; an imported object never receives it. A field cannot be set in both `spec` and `seed.spec`. (see [below for nested schema](#nestedatt--seed))
-- `spec` (Dynamic) The object's `spec`, as an object with the CRD's camelCase keys. A `null` member is left out.
+- `seed` (Attributes, [Write-only](https://developer.hashicorp.com/terraform/language/resources/ephemeral#write-only-arguments)) Fields applied once, when the object is created, under their own field manager (`terraform-provider-capi/seed`, without forcing), and never compared, re-applied or removed afterwards: for fields a controller takes over after create, such as a Tinkerbell Hardware's `networkInterfaces`. Write-only (Terraform 1.11 or later): read from the configuration at create and never stored, so it is in no plan or state, changing it later plans nothing, and an imported object, which never receives it, plans no update for it. A field cannot be set in both `spec` and `seed.spec`. (see [below for nested schema](#nestedatt--seed))
+- `spec` (Dynamic) The object's `spec`, as an object with the CRD's camelCase keys. A `null` member is left out. A field the object carries and `spec` does not set is never compared or planned.
 - `timeouts` (Attributes) (see [below for nested schema](#nestedatt--timeouts))
 - `wait` (Attributes) What to wait for after the object is applied. By default nothing is waited for. (see [below for nested schema](#nestedatt--wait))
 
@@ -151,7 +153,7 @@ Optional:
 
 Optional:
 
-- `spec` (Dynamic) Fields of the object's `spec` to write at create, as an object with the CRD's camelCase keys.
+- `spec` (Dynamic, [Write-only](https://developer.hashicorp.com/terraform/language/resources/ephemeral#write-only-arguments)) Fields of the object's `spec` to write at create, as an object with the CRD's camelCase keys.
 
 
 <a id="nestedatt--timeouts"></a>
