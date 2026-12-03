@@ -6,6 +6,7 @@ package capi
 import (
 	"context"
 	"encoding/base64"
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -42,8 +43,9 @@ func rbacObject(kind, ns, name string, body map[string]any) *unstructured.Unstru
 }
 
 // poolRole is the namespaced Role spec §7 gives the cluster's token: the kinds
-// the stacks render, the Cluster API objects a pool reads, Secrets, and IP
-// address claims.
+// the stacks render, the machines' Tinkerbell Hardware and rufio Machines, the
+// Cluster API objects a pool reads, Secrets, and IP address claims. The CAPD
+// proof exercises only the docker/kubeadm and Cluster API rules.
 func poolRole(ns string) *unstructured.Unstructured {
 	read := []any{"get", "list", "watch"}
 	return rbacObject("Role", ns, proofPoolAccount, map[string]any{"rules": []any{
@@ -57,7 +59,13 @@ func poolRole(ns string) *unstructured.Unstructured {
 			"machinehealthchecks",
 		),
 		rule("infrastructure.cluster.x-k8s.io", allVerbs,
-			"dockermachinetemplates", "tinkerbellmachinetemplates", "hardware"),
+			"dockermachinetemplates", "tinkerbellmachinetemplates"),
+		rule(
+			schema.FromAPIVersionAndKind(tinkHardwareAPIVersion, tinkHardwareKind).Group,
+			allVerbs,
+			"hardware",
+		),
+		rule(rufioAPIGroup, allVerbs, "machines"),
 		rule(
 			"bootstrap.cluster.x-k8s.io",
 			allVerbs,
@@ -159,6 +167,44 @@ func TestProof_ScopedTokenRunsAPool(t *testing.T) {
 	admin := proofClient(t, adminCfg, "proof/cluster")
 	ns := proofNamespace(t, admin)
 	opts := proofDockerClass(ns, nil) // no worker patch: the only pool comes and goes
+
+	// The CRD-read ClusterRole step 2 adds. Cluster scoped and named after the
+	// namespace, which every run reuses: a copy a failed run left behind would
+	// grant the CRD list before step 1, so it goes first (RBAC has the setup
+	// below to catch up), and cleanup removes it however the test ends.
+	crdRead := "capi-pool-crd-read-" + ns
+	crdRole := rbacObject("ClusterRole", "", crdRead, map[string]any{"rules": []any{
+		rule("apiextensions.k8s.io", []any{"get", "list", "watch"}, "customresourcedefinitions"),
+	}})
+	crdBinding := rbacObject("ClusterRoleBinding", "", crdRead, map[string]any{
+		"roleRef": map[string]any{
+			"apiGroup": "rbac.authorization.k8s.io", "kind": "ClusterRole", "name": crdRead,
+		},
+		"subjects": []any{map[string]any{
+			"kind": "ServiceAccount", "name": proofPoolAccount, "namespace": ns,
+		}},
+	})
+	deleteCRDRead := func() error {
+		for _, o := range []*unstructured.Unstructured{crdBinding, crdRole} {
+			if err := admin.Delete(
+				context.Background(),
+				o.GroupVersionKind(),
+				"",
+				crdRead,
+			); err != nil {
+				return fmt.Errorf("deleting %s %s: %w", o.GetKind(), crdRead, err)
+			}
+		}
+		return nil
+	}
+	if err := deleteCRDRead(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := deleteCRDRead(); err != nil {
+			t.Errorf("cleanup: %v", err)
+		}
+	})
 	applyAll(t, admin, proofRender(t, opts))
 	waitUntil(t, 10*time.Minute, "the workload kubeconfig Secret", func() (bool, error) {
 		_, err := admin.Get(
@@ -209,42 +255,17 @@ func TestProof_ScopedTokenRunsAPool(t *testing.T) {
 		}
 	}
 
-	// 1. The namespaced Role alone.
+	// 1. The namespaced Role alone: everything but the kind catalog's CRD list.
 	denied := denials(t, operations(proofClient(t, cfg, "proof/pool/md-t")))
-	t.Logf("denied with the namespaced Role alone: %v", denied)
+	if !slices.Equal(denied, []string{"list CRDs (the kind catalog)"}) {
+		t.Fatalf(
+			"denied with the namespaced Role alone: %v, want [list CRDs (the kind catalog)]",
+			denied,
+		)
+	}
 
 	// 2. The kind catalog lists CRDs, which are cluster scoped.
-	if slices.Contains(denied, "list CRDs (the kind catalog)") {
-		name := "capi-pool-crd-read-" + ns
-		role := rbacObject("ClusterRole", "", name, map[string]any{"rules": []any{
-			rule(
-				"apiextensions.k8s.io",
-				[]any{"get", "list", "watch"},
-				"customresourcedefinitions",
-			),
-		}})
-		binding := rbacObject("ClusterRoleBinding", "", name, map[string]any{
-			"roleRef": map[string]any{
-				"apiGroup": "rbac.authorization.k8s.io", "kind": "ClusterRole", "name": name,
-			},
-			"subjects": []any{map[string]any{
-				"kind": "ServiceAccount", "name": proofPoolAccount, "namespace": ns,
-			}},
-		})
-		applyAll(t, admin, []*unstructured.Unstructured{role, binding})
-		t.Cleanup(func() {
-			for _, o := range []*unstructured.Unstructured{binding, role} {
-				if err := admin.Delete(
-					context.Background(),
-					o.GroupVersionKind(),
-					"",
-					o.GetName(),
-				); err != nil {
-					t.Errorf("cleanup: deleting %s %s: %v", o.GetKind(), name, err)
-				}
-			}
-		})
-	}
+	applyAll(t, admin, []*unstructured.Unstructured{crdRole, crdBinding})
 
 	// 3. With the final rules a whole pool lifecycle runs through the token.
 	DefaultClientCache.Invalidate(&Cluster{Name: "capi-proof", RESTConfig: cfg})
@@ -273,9 +294,48 @@ func TestProof_ScopedTokenRunsAPool(t *testing.T) {
 			t.Errorf("the ServiceAccount lists its token Secret: %v", refs)
 		}
 	}
-	if slices.Contains(denied, "list CRDs (the kind catalog)") {
-		t.Log("final rules: the namespaced Role plus the CRD-read ClusterRole")
-	} else {
-		t.Log("final rules: the namespaced Role alone")
+}
+
+// roleGrants reports whether role grants verb on group/resource.
+func roleGrants(role *unstructured.Unstructured, group, resource, verb string) bool {
+	rules, _, _ := unstructured.NestedSlice(role.Object, "rules")
+	for _, r := range rules {
+		rule, _ := r.(map[string]any)
+		groups, _, _ := unstructured.NestedStringSlice(rule, "apiGroups")
+		resources, _, _ := unstructured.NestedStringSlice(rule, "resources")
+		verbs, _, _ := unstructured.NestedStringSlice(rule, "verbs")
+		if slices.Contains(groups, group) && slices.Contains(resources, resource) &&
+			slices.Contains(verbs, verb) {
+			return true
+		}
+	}
+	return false
+}
+
+// The pool Role covers the API groups the inventory renders machines in:
+// Tinkerbell Hardware and rufio Machines (inventory.go), not Cluster API's
+// infrastructure group.
+func TestPoolRole_CoversTheInventoryKinds(t *testing.T) {
+	role := poolRole("ns")
+	hardware := schema.FromAPIVersionAndKind(tinkHardwareAPIVersion, tinkHardwareKind).Group
+	for _, want := range []struct{ group, resource string }{
+		{hardware, "hardware"},
+		{rufioAPIGroup, "machines"},
+	} {
+		for _, verb := range []string{"get", "create", "patch", "delete"} {
+			if !roleGrants(role, want.group, want.resource, verb) {
+				t.Errorf(
+					"the pool Role does not grant %s on %s/%s",
+					verb,
+					want.group,
+					want.resource,
+				)
+			}
+		}
+	}
+	if roleGrants(role, "infrastructure.cluster.x-k8s.io", "hardware", "get") {
+		t.Error(
+			"the pool Role grants hardware in infrastructure.cluster.x-k8s.io, where no Hardware lives",
+		)
 	}
 }

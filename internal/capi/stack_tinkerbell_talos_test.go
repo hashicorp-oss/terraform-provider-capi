@@ -6,6 +6,7 @@ package capi
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -223,7 +224,9 @@ func talosPools() []TinkerbellTalosPool {
 	return pools
 }
 
-func TestTinkerbellTalosStack_WorkerPatchesWithoutPools(t *testing.T) {
+// The stack's worker patches select every worker class, so a pool never
+// touches the class's patches.
+func TestTinkerbellTalosStack_WorkerPatchesSelectEveryClass(t *testing.T) {
 	opts, err := talosStack().Options(
 		StackCluster{Name: "talos", Namespace: "tinkerbell", KubernetesVersion: "v1.37.0"},
 		talosLiveCatalog(t),
@@ -255,8 +258,103 @@ func TestTinkerbellTalosStack_WorkerPatchesWithoutPools(t *testing.T) {
 	if !reflect.DeepEqual(workers, want) {
 		t.Errorf("patches with a worker definition = %v, want %v", workers, want)
 	}
-	if len(opts.Class.Workers) != 0 {
-		t.Errorf("the stack rendered worker classes %v: they are the pools'", opts.Class.Workers)
+}
+
+// unmatchedWorkerSelectors is the ClusterClass webhook's selector rule
+// (validateSelectors, cluster-api v1.14.0
+// core/webhooks/admission/patch_validation.go) for worker classes: every
+// machineDeploymentClass name, "*" included, must match a worker class whose
+// bootstrap or infrastructure templateRef has the selector's apiVersion and
+// kind. It returns "<patch>: <name>" for each name that matches none.
+func unmatchedWorkerSelectors(cc *unstructured.Unstructured) []string {
+	workers, _, _ := unstructured.NestedSlice(cc.Object, "spec", "workers", "machineDeployments")
+	patches, _, _ := unstructured.NestedSlice(cc.Object, "spec", "patches")
+	var unmatched []string
+	for _, p := range patches {
+		patch, _ := p.(map[string]any)
+		defs, _ := patch["definitions"].([]any)
+		for _, d := range defs {
+			def, _ := d.(map[string]any)
+			apiVersion, _, _ := unstructured.NestedString(def, "selector", "apiVersion")
+			kind, _, _ := unstructured.NestedString(def, "selector", "kind")
+			names, _, _ := unstructured.NestedStringSlice(
+				def, "selector", "matchResources", "machineDeploymentClass", "names",
+			)
+			for _, name := range names {
+				if !workerSelectorMatches(workers, name, apiVersion, kind) {
+					unmatched = append(unmatched, fmt.Sprintf("%v: %s", patch["name"], name))
+				}
+			}
+		}
+	}
+	return unmatched
+}
+
+func workerSelectorMatches(workers []any, name, apiVersion, kind string) bool {
+	for _, w := range workers {
+		md, _ := w.(map[string]any)
+		class, _ := md["class"].(string)
+		named := class == name || name == "*" ||
+			(strings.HasPrefix(name, "*") && strings.HasSuffix(class, strings.TrimPrefix(name, "*"))) ||
+			(strings.HasSuffix(name, "*") && strings.HasPrefix(class, strings.TrimSuffix(name, "*")))
+		if !named {
+			continue
+		}
+		for _, role := range []string{"bootstrap", "infrastructure"} {
+			v, _, _ := unstructured.NestedString(md, role, "templateRef", "apiVersion")
+			k, _, _ := unstructured.NestedString(md, role, "templateRef", "kind")
+			if v == apiVersion && k == kind {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// renderedClass renders opts and returns its ClusterClass.
+func renderedClass(t *testing.T, opts GenerateOptions) *unstructured.Unstructured {
+	t.Helper()
+	out, err := NewManifestGenerator(staticKindResolver{talosLiveCatalog(t)}).
+		Render(context.Background(), &Cluster{Name: "mgmt"}, opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	objs, err := DecodeDocuments(out.Manifest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, o := range objs {
+		if o.GetKind() == "ClusterClass" {
+			return o
+		}
+	}
+	t.Fatal("no ClusterClass rendered")
+	return nil
+}
+
+// Proofs §2 (S2 step a): the webhook refuses the stack's "*" worker patches
+// while the class has no worker class, and accepts them once one exists. The
+// build adds the placeholder worker class (design §5.2), which flips the
+// first half.
+func TestTinkerbellTalosStack_WorkerSelectorsNeedAWorkerClass(t *testing.T) {
+	stack := talosStack()
+	c := StackCluster{Name: "talos", Namespace: "tinkerbell", KubernetesVersion: "v1.37.0"}
+	opts, err := stack.Options(c, talosLiveCatalog(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"talosVersion: *", "imageFactory: *", "workerStrategicPatches: *", "ipPool: *"}
+	if got := unmatchedWorkerSelectors(renderedClass(t, opts)); !slices.Equal(got, want) {
+		t.Errorf("with no worker class, selectors the webhook refuses = %v, want %v", got, want)
+	}
+	pool := talosPools()[0]
+	opts.Class.Workers = map[string]WorkerClassSpec{pool.Class: stack.WorkerClass(c, pool)}
+	if got := unmatchedWorkerSelectors(renderedClass(t, opts)); len(got) != 0 {
+		t.Errorf(
+			"with worker class %s, selectors the webhook refuses = %v, want none",
+			pool.Class,
+			got,
+		)
 	}
 }
 

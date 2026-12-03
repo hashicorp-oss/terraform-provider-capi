@@ -81,7 +81,10 @@ const (
 )
 
 // Options renders the stack's cluster-owned objects as GenerateOptions with
-// no worker class; WorkerClass renders each pool's.
+// no worker class; WorkerClass renders each pool's. The ClusterClass webhook
+// refuses the "*" worker patches until the class has a worker class
+// (validateSelectors; proofs report §2), so Options alone is not applicable:
+// the build adds the placeholder worker class of design §5.2.
 func (s TinkerbellTalosStack) Options(c StackCluster, kinds *KindCatalog) (GenerateOptions, error) {
 	selectors, err := talosSelectors(kinds)
 	if err != nil {

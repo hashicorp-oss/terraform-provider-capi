@@ -71,8 +71,9 @@ class?
 | d | Removing `md-b`'s worker class while its topology entry exists is refused: `MachineDeploymentClass "md-b" cannot be deleted because it is used by Cluster "proof"`. |
 | e | The order in §5.3 (topology entry, wait for the MachineDeployment to go, class entry, templates) removes md-b and leaves md-a alone. |
 | f | Hand-over (§10): the cluster owns md-c's entry, the pool applies the same entry without force, and the cluster lets go. md-c's entry is then owned by `proof/pool/md-c` alone. |
+| f2 | The cluster adds a placeholder worker class while md-a runs, and the ClusterClass is reconciled. After 90 s, md-a's infrastructure and bootstrap templates and the control plane's machine template are unchanged, and md-a has no new MachineSet. The placeholder is then removed again. |
 | g | Once md-a's topology entry and MachineDeployment are gone, removing md-a's class entry (the last worker class) is **refused** while the `"*"` patch remains. |
-| h | With a placeholder worker class rendered by the cluster, md-a's entry goes, and the class keeps the placeholder alone. |
+| h | With a placeholder worker class rendered by the cluster, md-a's entry goes, the class keeps the placeholder alone, and the Cluster reaches `TopologyReconciled`. |
 
 The refusal in (a) and (g):
 
@@ -93,9 +94,9 @@ bring the patch with it.
 templates are the stack's worker templates, and no topology entry uses it, so it has no
 machines. The `"*"` patches then always have a match. A cluster can be created before its
 first pool, and its last pool can be removed. `capi_node_pool` refuses the placeholder's
-name. Importing the live talos cluster adds the placeholder on the first update. That
-changes the ClusterClass but no template a MachineDeployment uses, so by S1's CAPD result it
-should roll nothing. The talos migration plan shows this before any apply (§10).
+name. Importing the live talos cluster therefore plans one change: the placeholder entry and
+its two templates. Step (f2) shows on CAPD that adding it rolls no running pool. The talos
+migration plan shows that change before any apply (design §10).
 
 ## 3. S3: a write-only password inside `machines`
 
@@ -124,7 +125,9 @@ operation, and does the token survive `LegacyServiceAccountTokenCleanUp`?
 
 **Result: pass, with one addition** (`TestProof_ScopedTokenRunsAPool`, commit `369c8bc`).
 
-With the Role alone, one operation in six was denied:
+With the Role alone, one operation in six was denied, and the test asserts exactly that
+denial. It deletes any CRD-read binding a failed run left behind before it starts, since
+such a binding would otherwise hide the denial on a re-run:
 
 ```
 customresourcedefinitions.apiextensions.k8s.io is forbidden: User
@@ -137,19 +140,31 @@ templates, its worker class entry, its topology entry, the MachineDeployment lis
 `<cluster>-kubeconfig` Secret all went through the Role. With the ClusterRole below added,
 the token ran a whole pool lifecycle (remove, add, remove).
 
-The rules that work:
+The rules, split by what CAPD exercised. Verbs are `get, list, watch, create, patch, update,
+delete` unless noted.
 
-- **Role `capi-pool`, in the cluster's namespace.** Verbs are `get, list, watch, create,
-  patch, update, delete` unless noted.
-  - `cluster.x-k8s.io`: `clusters` and `clusterclasses`; `machinedeployments`,
-    `machinesets`, `machines` and `machinehealthchecks` with `get, list, watch`.
-  - `infrastructure.cluster.x-k8s.io`: `dockermachinetemplates`,
-    `tinkerbellmachinetemplates`, `hardware`.
-  - `bootstrap.cluster.x-k8s.io`: `kubeadmconfigtemplates`, `talosconfigtemplates`.
-  - Core: `secrets`.
-  - `ipam.cluster.x-k8s.io`: `ipaddressclaims` and `ipaddresses` with `get, list, watch`.
-- **ClusterRole `capi-pool-crd-read`.** `apiextensions.k8s.io` `customresourcedefinitions`
-  with `get, list, watch`, bound to the same ServiceAccount.
+- **Exercised by the token on CAPD** (Role `capi-pool`, in the cluster's namespace):
+  - `cluster.x-k8s.io`: `clusters` and `clusterclasses`; `machinedeployments` with
+    `get, list, watch`;
+  - `infrastructure.cluster.x-k8s.io`: `dockermachinetemplates`;
+  - `bootstrap.cluster.x-k8s.io`: `kubeadmconfigtemplates`;
+  - core: `secrets`.
+- **Exercised, cluster scoped** (ClusterRole `capi-pool-crd-read-<namespace>`, bound to
+  the same ServiceAccount): `apiextensions.k8s.io` `customresourcedefinitions` with `get,
+  list, watch`. The name carries the namespace so that two clusters on one management
+  cluster do not share it.
+- **In the Role but not exercised on CAPD**, so unproven until the build's talos tests:
+  - `cluster.x-k8s.io` `machinesets`, `machines` and `machinehealthchecks` with `get, list,
+    watch`;
+  - `infrastructure.cluster.x-k8s.io` `tinkerbellmachinetemplates`;
+  - `bootstrap.cluster.x-k8s.io` `talosconfigtemplates`;
+  - `tinkerbell.org` `hardware`;
+  - `bmc.tinkerbell.org` `machines` (rufio);
+  - `ipam.cluster.x-k8s.io` `ipaddressclaims` and `ipaddresses` with `get, list, watch`.
+
+  `TestPoolRole_CoversTheInventoryKinds` pins the Tinkerbell groups against the kinds the
+  inventory renders (`internal/capi/inventory.go`). An earlier version of the Role put
+  `hardware` in `infrastructure.cluster.x-k8s.io`, where no Hardware lives.
 
 **The token survives the cleaner.** The token Secret is created by hand
 (`kubernetes.io/service-account-token`, annotated with the ServiceAccount's name), so the

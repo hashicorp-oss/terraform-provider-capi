@@ -223,8 +223,8 @@ const noMatchingWorkerClass = "matches neither the bootstrap ref nor the infrast
 // §11 and §5.3): pools own their entries of a shared ClusterClass and of the
 // Cluster's topology, each under its own field manager, and capi_cluster's
 // applies leave them in place. A worker patch selecting "*" needs at least
-// one worker class: (a) and (g) record where the webhook refuses it, (h) a
-// placeholder worker class that answers it.
+// one worker class: (a) and (g) record where the webhook refuses it; (f2) and
+// (h) show a placeholder worker class answers it without rolling a pool.
 func TestProof_PoolsShareTheClusterClass(t *testing.T) {
 	cluster := proofClient(t, proofAdminConfig(t), "proof/cluster")
 	pool := func(class string) *ObjectClient { return cluster.WithFieldManager("proof/pool/" + class) }
@@ -306,6 +306,54 @@ func TestProof_PoolsShareTheClusterClass(t *testing.T) {
 		t.Fatalf("md-c's entry is owned by %v, want [proof/pool/md-c]", got)
 	}
 
+	// (f2) The placeholder (design §5.2) added while md-a runs changes the
+	// ClusterClass but no template md-a uses: md-a gets no new template and
+	// no new MachineSet. The placeholder then goes again, for (g).
+	var before rollState
+	waitUntil(t, 10*time.Minute, "md-a settled on the patched template", func() (bool, error) {
+		s, err := readRollState(t, cluster, ns, "md-a")
+		if err != nil {
+			return false, err
+		}
+		if !slices.Equal(s.PreCommands, []string{"echo proof"}) || len(s.MachineSets) == 0 ||
+			!mdObserved(t, cluster, ns, "md-a") {
+			return false, fmt.Errorf("md-a not settled: %+v", s)
+		}
+		before = s
+		return true, nil
+	})
+	applyAll(t, cluster, proofRender(t, proofDockerClass(ns, []string{"*"}, "placeholder")))
+	waitUntil(
+		t,
+		3*time.Minute,
+		"the ClusterClass with the placeholder to be reconciled",
+		func() (bool, error) {
+			cc, err := cluster.Get(context.Background(), classGVK, ns, "proof")
+			if err != nil {
+				return false, err
+			}
+			observed, _, _ := unstructured.NestedInt64(cc.Object, "status", "observedGeneration")
+			return observed == cc.GetGeneration(), nil
+		},
+	)
+	time.Sleep(90 * time.Second) // the topology controller's resync
+	after, err := readRollState(t, cluster, ns, "md-a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	newSets := slices.DeleteFunc(slices.Clone(after.MachineSets), func(ms string) bool {
+		return slices.Contains(before.MachineSets, ms)
+	})
+	if after.Infrastructure != before.Infrastructure || after.Bootstrap != before.Bootstrap ||
+		after.ControlPlaneMachine != before.ControlPlaneMachine || len(newSets) > 0 {
+		t.Fatalf("(f2) the placeholder rolled something:\nbefore %+v\nafter  %+v", before, after)
+	}
+	t.Logf("(f2) md-a unchanged with the placeholder: %+v", after)
+	applyAll(t, cluster, proofRender(t, opts))
+	if got := workerClasses(t, cluster, ns); !slices.Equal(got, []string{"md-a", "md-c"}) {
+		t.Fatalf("after the placeholder went, worker classes = %v, want [md-a md-c]", got)
+	}
+
 	// (g) The last pool: md-c (no topology entry) lets its class entry go;
 	// md-a's topology entry goes, but its worker class entry is refused
 	// while the "*" worker patch remains.
@@ -336,4 +384,12 @@ func TestProof_PoolsShareTheClusterClass(t *testing.T) {
 	if got := workerClasses(t, cluster, ns); !slices.Equal(got, []string{"placeholder"}) {
 		t.Fatalf("after (h), worker classes = %v, want [placeholder]", got)
 	}
+	waitUntil(
+		t,
+		3*time.Minute,
+		"TopologyReconciled with the placeholder alone",
+		func() (bool, error) {
+			return clusterConditionTrue(t, cluster, ns, "proof", "TopologyReconciled")
+		},
+	)
 }

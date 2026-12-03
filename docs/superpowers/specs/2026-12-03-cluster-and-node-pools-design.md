@@ -361,7 +361,8 @@ example: BGP is the example's Talos configuration, not a stack input.
   Outside that namespace the token can only read CustomResourceDefinitions, through a
   ClusterRole, because the kind catalog discovers kinds from them. The ServiceAccount does
   not list the Secret, so `LegacyServiceAccountTokenCleanUp` never touches it. Proofs §4
-  gives the exact rules.
+  lists the rules and which of them CAPD exercised; the Tinkerbell, IPAM and health-check
+  rules are proven only by the build's talos tests.
 - **Revoking** means deleting the Secret. Rotation is a planned change of `ref`, which
   dependents record without contacting anything (`timeouts_only.go`).
 - **Root material** (`<name>-talos` bundle or `<name>-ca`) stays in `capi_cluster`'s
@@ -439,8 +440,9 @@ question 3.)
   the step that drops a superseded `terraform-provider-capi[/...]` entry is explicit.
 - **`capi_cluster` v6 → v7.** No mechanical upgrader: a generic `class` cannot be mapped onto
   a typed stack. The v7 upgrader refuses v6 state and names the path, as v6 does for a v5
-  class reference: `terraform state rm`, then the import block. Import plans no change when
-  the typed configuration renders the live class (§11 S1).
+  class reference: `terraform state rm`, then the import block. When the typed configuration
+  renders the live class (§11 S1), import plans one change: it adds the placeholder worker
+  class and its two templates (§5.2). That rolls no running pool on CAPD (proofs §2, step f2).
 - **The live talos cluster.**
   - Every write against it is planned and shown first and needs the owner's approval.
   - Switching the worker patch selectors from three names to `"*"` changes the ClusterClass
