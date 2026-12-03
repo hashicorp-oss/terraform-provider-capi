@@ -1,0 +1,4 @@
+apiVersion: v2
+name: proof
+description: One ConfigMap, for proof S5.
+version: 0.1.0
