@@ -1,0 +1,1007 @@
+# The live talos Cluster, its ClusterClass and every template the class
+# references, read with kubectl get on 2026-12-03 (Cluster API v1.14).
+# Server-set metadata and status removed; every topology variable value and
+# override value replaced by "redacted". Proof S1 of
+# docs/superpowers/specs/2026-12-03-cluster-and-node-pools-design.md.
+{
+  "apiVersion": "cluster.x-k8s.io/v1beta2",
+  "kind": "Cluster",
+  "metadata": {
+    "labels": {
+      "cluster.x-k8s.io/cluster-name": "talos",
+      "topology.cluster.x-k8s.io/owned": ""
+    },
+    "name": "talos",
+    "namespace": "tinkerbell"
+  },
+  "spec": {
+    "clusterNetwork": {
+      "pods": {
+        "cidrBlocks": [
+          "10.42.0.0/16"
+        ]
+      },
+      "services": {
+        "cidrBlocks": [
+          "10.43.0.0/16"
+        ]
+      }
+    },
+    "controlPlaneEndpoint": {
+      "host": "10.1.40.100",
+      "port": 6443
+    },
+    "controlPlaneRef": {
+      "apiGroup": "controlplane.cluster.x-k8s.io",
+      "kind": "TalosControlPlane",
+      "name": "talos-tmmq7"
+    },
+    "infrastructureRef": {
+      "apiGroup": "infrastructure.cluster.x-k8s.io",
+      "kind": "TinkerbellCluster",
+      "name": "talos-5lcwb"
+    },
+    "paused": false,
+    "topology": {
+      "classRef": {
+        "name": "talos"
+      },
+      "controlPlane": {
+        "replicas": 3
+      },
+      "variables": [
+        {
+          "name": "imageFactory",
+          "value": "redacted"
+        },
+        {
+          "name": "ipPool",
+          "value": "redacted"
+        },
+        {
+          "name": "strategicPatches",
+          "value": "redacted"
+        },
+        {
+          "name": "talosVersion",
+          "value": "redacted"
+        },
+        {
+          "name": "workerStrategicPatches",
+          "value": "redacted"
+        }
+      ],
+      "version": "v1.37.0",
+      "workers": {
+        "machineDeployments": [
+          {
+            "class": "amd64",
+            "metadata": {
+              "annotations": {
+                "cluster.x-k8s.io/cluster-api-autoscaler-node-group-max-size": "1",
+                "cluster.x-k8s.io/cluster-api-autoscaler-node-group-min-size": "1"
+              }
+            },
+            "name": "amd64",
+            "rollout": {
+              "strategy": {
+                "rollingUpdate": {
+                  "maxSurge": 0,
+                  "maxUnavailable": 1
+                },
+                "type": "RollingUpdate"
+              }
+            },
+            "variables": {
+              "overrides": [
+                {
+                  "name": "imageFactory",
+                  "value": "redacted"
+                },
+                {
+                  "name": "workerStrategicPatches",
+                  "value": "redacted"
+                }
+              ]
+            }
+          },
+          {
+            "class": "amd64_amd",
+            "metadata": {
+              "annotations": {
+                "cluster.x-k8s.io/cluster-api-autoscaler-node-group-max-size": "1",
+                "cluster.x-k8s.io/cluster-api-autoscaler-node-group-min-size": "1"
+              }
+            },
+            "name": "amd64-amd",
+            "rollout": {
+              "strategy": {
+                "rollingUpdate": {
+                  "maxSurge": 0,
+                  "maxUnavailable": 1
+                },
+                "type": "RollingUpdate"
+              }
+            },
+            "variables": {
+              "overrides": [
+                {
+                  "name": "imageFactory",
+                  "value": "redacted"
+                },
+                {
+                  "name": "workerStrategicPatches",
+                  "value": "redacted"
+                }
+              ]
+            }
+          },
+          {
+            "class": "amd64_intel",
+            "metadata": {
+              "annotations": {
+                "cluster.x-k8s.io/cluster-api-autoscaler-node-group-max-size": "1",
+                "cluster.x-k8s.io/cluster-api-autoscaler-node-group-min-size": "1"
+              }
+            },
+            "name": "amd64-intel",
+            "rollout": {
+              "strategy": {
+                "rollingUpdate": {
+                  "maxSurge": 0,
+                  "maxUnavailable": 1
+                },
+                "type": "RollingUpdate"
+              }
+            },
+            "variables": {
+              "overrides": [
+                {
+                  "name": "imageFactory",
+                  "value": "redacted"
+                },
+                {
+                  "name": "workerStrategicPatches",
+                  "value": "redacted"
+                }
+              ]
+            }
+          }
+        ]
+      }
+    }
+  }
+}
+---
+{
+  "apiVersion": "cluster.x-k8s.io/v1beta2",
+  "kind": "ClusterClass",
+  "metadata": {
+    "labels": {
+      "cluster.x-k8s.io/cluster-name": "talos"
+    },
+    "name": "talos",
+    "namespace": "tinkerbell"
+  },
+  "spec": {
+    "controlPlane": {
+      "deletion": {
+        "nodeDrainTimeoutSeconds": 600,
+        "nodeVolumeDetachTimeoutSeconds": 300
+      },
+      "healthCheck": {
+        "checks": {
+          "nodeStartupTimeoutSeconds": 1800,
+          "unhealthyNodeConditions": [
+            {
+              "status": "Unknown",
+              "timeoutSeconds": 1800,
+              "type": "Ready"
+            },
+            {
+              "status": "False",
+              "timeoutSeconds": 1800,
+              "type": "Ready"
+            }
+          ]
+        },
+        "remediation": {
+          "triggerIf": {
+            "unhealthyLessThanOrEqualTo": 0
+          }
+        }
+      },
+      "machineInfrastructure": {
+        "templateRef": {
+          "apiVersion": "infrastructure.cluster.x-k8s.io/v1beta2",
+          "kind": "TinkerbellMachineTemplate",
+          "name": "talos-control-plane-6ec32ec0"
+        }
+      },
+      "templateRef": {
+        "apiVersion": "controlplane.cluster.x-k8s.io/v1beta1",
+        "kind": "TalosControlPlaneTemplate",
+        "name": "talos-control-plane-8884ddc1"
+      }
+    },
+    "infrastructure": {
+      "templateRef": {
+        "apiVersion": "infrastructure.cluster.x-k8s.io/v1beta2",
+        "kind": "TinkerbellClusterTemplate",
+        "name": "talos"
+      }
+    },
+    "patches": [
+      {
+        "definitions": [
+          {
+            "jsonPatches": [
+              {
+                "op": "add",
+                "path": "/spec/template/spec/controlPlaneConfig/controlplane/talosVersion",
+                "valueFrom": {
+                  "variable": "talosVersion"
+                }
+              }
+            ],
+            "selector": {
+              "apiVersion": "controlplane.cluster.x-k8s.io/v1beta1",
+              "kind": "TalosControlPlaneTemplate",
+              "matchResources": {
+                "controlPlane": true
+              }
+            }
+          },
+          {
+            "jsonPatches": [
+              {
+                "op": "add",
+                "path": "/spec/template/spec/talosVersion",
+                "valueFrom": {
+                  "variable": "talosVersion"
+                }
+              }
+            ],
+            "selector": {
+              "apiVersion": "bootstrap.cluster.x-k8s.io/v1beta1",
+              "kind": "TalosConfigTemplate",
+              "matchResources": {
+                "machineDeploymentClass": {
+                  "names": [
+                    "amd64",
+                    "amd64_amd",
+                    "amd64_intel"
+                  ]
+                }
+              }
+            }
+          }
+        ],
+        "name": "talosVersion"
+      },
+      {
+        "definitions": [
+          {
+            "jsonPatches": [
+              {
+                "op": "add",
+                "path": "/spec/template/spec/controlPlaneConfig/controlplane/imageFactory",
+                "valueFrom": {
+                  "variable": "imageFactory"
+                }
+              }
+            ],
+            "selector": {
+              "apiVersion": "controlplane.cluster.x-k8s.io/v1beta1",
+              "kind": "TalosControlPlaneTemplate",
+              "matchResources": {
+                "controlPlane": true
+              }
+            }
+          },
+          {
+            "jsonPatches": [
+              {
+                "op": "add",
+                "path": "/spec/template/spec/imageFactory",
+                "valueFrom": {
+                  "variable": "imageFactory"
+                }
+              }
+            ],
+            "selector": {
+              "apiVersion": "bootstrap.cluster.x-k8s.io/v1beta1",
+              "kind": "TalosConfigTemplate",
+              "matchResources": {
+                "machineDeploymentClass": {
+                  "names": [
+                    "amd64",
+                    "amd64_amd",
+                    "amd64_intel"
+                  ]
+                }
+              }
+            }
+          }
+        ],
+        "name": "imageFactory"
+      },
+      {
+        "definitions": [
+          {
+            "jsonPatches": [
+              {
+                "op": "add",
+                "path": "/spec/template/spec/controlPlaneConfig/controlplane/strategicPatches",
+                "valueFrom": {
+                  "variable": "strategicPatches"
+                }
+              }
+            ],
+            "selector": {
+              "apiVersion": "controlplane.cluster.x-k8s.io/v1beta1",
+              "kind": "TalosControlPlaneTemplate",
+              "matchResources": {
+                "controlPlane": true
+              }
+            }
+          }
+        ],
+        "name": "strategicPatches"
+      },
+      {
+        "definitions": [
+          {
+            "jsonPatches": [
+              {
+                "op": "add",
+                "path": "/spec/template/spec/strategicPatches",
+                "valueFrom": {
+                  "variable": "workerStrategicPatches"
+                }
+              }
+            ],
+            "selector": {
+              "apiVersion": "bootstrap.cluster.x-k8s.io/v1beta1",
+              "kind": "TalosConfigTemplate",
+              "matchResources": {
+                "machineDeploymentClass": {
+                  "names": [
+                    "amd64",
+                    "amd64_amd",
+                    "amd64_intel"
+                  ]
+                }
+              }
+            }
+          }
+        ],
+        "name": "workerStrategicPatches"
+      },
+      {
+        "definitions": [
+          {
+            "jsonPatches": [
+              {
+                "op": "add",
+                "path": "/spec/template/spec/addressFromPool/name",
+                "valueFrom": {
+                  "variable": "ipPool"
+                }
+              }
+            ],
+            "selector": {
+              "apiVersion": "infrastructure.cluster.x-k8s.io/v1beta2",
+              "kind": "TinkerbellMachineTemplate",
+              "matchResources": {
+                "controlPlane": true
+              }
+            }
+          },
+          {
+            "jsonPatches": [
+              {
+                "op": "add",
+                "path": "/spec/template/spec/addressFromPool/name",
+                "valueFrom": {
+                  "variable": "ipPool"
+                }
+              }
+            ],
+            "selector": {
+              "apiVersion": "infrastructure.cluster.x-k8s.io/v1beta2",
+              "kind": "TinkerbellMachineTemplate",
+              "matchResources": {
+                "machineDeploymentClass": {
+                  "names": [
+                    "amd64",
+                    "amd64_amd",
+                    "amd64_intel"
+                  ]
+                }
+              }
+            }
+          }
+        ],
+        "name": "ipPool"
+      }
+    ],
+    "variables": [
+      {
+        "name": "talosVersion",
+        "required": true,
+        "schema": {
+          "openAPIV3Schema": {
+            "pattern": "^v[0-9]+\\.[0-9]+(\\.[0-9]+)?$",
+            "type": "string"
+          }
+        }
+      },
+      {
+        "name": "imageFactory",
+        "required": true,
+        "schema": {
+          "openAPIV3Schema": {
+            "properties": {
+              "bootloader": {
+                "enum": [
+                  "auto",
+                  "dual-boot",
+                  "grub",
+                  "sd-boot"
+                ],
+                "type": "string"
+              },
+              "extensions": {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "extraKernelArgs": {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "overlay": {
+                "properties": {
+                  "image": {
+                    "type": "string"
+                  },
+                  "name": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "name",
+                  "image"
+                ],
+                "type": "object"
+              }
+            },
+            "type": "object"
+          }
+        }
+      },
+      {
+        "name": "strategicPatches",
+        "required": true,
+        "schema": {
+          "openAPIV3Schema": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        }
+      },
+      {
+        "name": "workerStrategicPatches",
+        "required": true,
+        "schema": {
+          "openAPIV3Schema": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        }
+      },
+      {
+        "name": "ipPool",
+        "required": true,
+        "schema": {
+          "openAPIV3Schema": {
+            "minLength": 1,
+            "type": "string"
+          }
+        }
+      }
+    ],
+    "workers": {
+      "machineDeployments": [
+        {
+          "bootstrap": {
+            "templateRef": {
+              "apiVersion": "bootstrap.cluster.x-k8s.io/v1beta1",
+              "kind": "TalosConfigTemplate",
+              "name": "talos-workers-amd64-881530ab"
+            }
+          },
+          "class": "amd64",
+          "deletion": {
+            "nodeDrainTimeoutSeconds": 600,
+            "nodeVolumeDetachTimeoutSeconds": 300
+          },
+          "healthCheck": {
+            "checks": {
+              "nodeStartupTimeoutSeconds": 1800,
+              "unhealthyNodeConditions": [
+                {
+                  "status": "Unknown",
+                  "timeoutSeconds": 1800,
+                  "type": "Ready"
+                },
+                {
+                  "status": "False",
+                  "timeoutSeconds": 1800,
+                  "type": "Ready"
+                }
+              ]
+            },
+            "remediation": {
+              "maxInFlight": 1,
+              "triggerIf": {
+                "unhealthyLessThanOrEqualTo": 1
+              }
+            }
+          },
+          "infrastructure": {
+            "templateRef": {
+              "apiVersion": "infrastructure.cluster.x-k8s.io/v1beta2",
+              "kind": "TinkerbellMachineTemplate",
+              "name": "talos-workers-amd64-aa8364a9"
+            }
+          }
+        },
+        {
+          "bootstrap": {
+            "templateRef": {
+              "apiVersion": "bootstrap.cluster.x-k8s.io/v1beta1",
+              "kind": "TalosConfigTemplate",
+              "name": "talos-workers-amd64-amd-881530ab"
+            }
+          },
+          "class": "amd64_amd",
+          "deletion": {
+            "nodeDrainTimeoutSeconds": 600,
+            "nodeVolumeDetachTimeoutSeconds": 300
+          },
+          "healthCheck": {
+            "checks": {
+              "nodeStartupTimeoutSeconds": 1800,
+              "unhealthyNodeConditions": [
+                {
+                  "status": "Unknown",
+                  "timeoutSeconds": 1800,
+                  "type": "Ready"
+                },
+                {
+                  "status": "False",
+                  "timeoutSeconds": 1800,
+                  "type": "Ready"
+                }
+              ]
+            },
+            "remediation": {
+              "maxInFlight": 1,
+              "triggerIf": {
+                "unhealthyLessThanOrEqualTo": 1
+              }
+            }
+          },
+          "infrastructure": {
+            "templateRef": {
+              "apiVersion": "infrastructure.cluster.x-k8s.io/v1beta2",
+              "kind": "TinkerbellMachineTemplate",
+              "name": "talos-workers-amd64-amd-c453d3d4"
+            }
+          }
+        },
+        {
+          "bootstrap": {
+            "templateRef": {
+              "apiVersion": "bootstrap.cluster.x-k8s.io/v1beta1",
+              "kind": "TalosConfigTemplate",
+              "name": "talos-workers-amd64-intel-881530ab"
+            }
+          },
+          "class": "amd64_intel",
+          "deletion": {
+            "nodeDrainTimeoutSeconds": 600,
+            "nodeVolumeDetachTimeoutSeconds": 300
+          },
+          "healthCheck": {
+            "checks": {
+              "nodeStartupTimeoutSeconds": 1800,
+              "unhealthyNodeConditions": [
+                {
+                  "status": "Unknown",
+                  "timeoutSeconds": 1800,
+                  "type": "Ready"
+                },
+                {
+                  "status": "False",
+                  "timeoutSeconds": 1800,
+                  "type": "Ready"
+                }
+              ]
+            },
+            "remediation": {
+              "maxInFlight": 1,
+              "triggerIf": {
+                "unhealthyLessThanOrEqualTo": 1
+              }
+            }
+          },
+          "infrastructure": {
+            "templateRef": {
+              "apiVersion": "infrastructure.cluster.x-k8s.io/v1beta2",
+              "kind": "TinkerbellMachineTemplate",
+              "name": "talos-workers-amd64-intel-62694e17"
+            }
+          }
+        }
+      ]
+    }
+  }
+}
+---
+{
+  "apiVersion": "infrastructure.cluster.x-k8s.io/v1beta2",
+  "kind": "TinkerbellClusterTemplate",
+  "metadata": {
+    "labels": {
+      "cluster.x-k8s.io/cluster-name": "talos"
+    },
+    "name": "talos",
+    "namespace": "tinkerbell"
+  },
+  "spec": {
+    "template": {
+      "spec": {}
+    }
+  }
+}
+---
+{
+  "apiVersion": "controlplane.cluster.x-k8s.io/v1beta1",
+  "kind": "TalosControlPlaneTemplate",
+  "metadata": {
+    "labels": {
+      "cluster.x-k8s.io/cluster-name": "talos"
+    },
+    "name": "talos-control-plane-8884ddc1",
+    "namespace": "tinkerbell"
+  },
+  "spec": {
+    "template": {
+      "spec": {
+        "controlPlaneConfig": {
+          "controlplane": {
+            "generateType": "controlplane"
+          }
+        },
+        "remediation": {
+          "maxRetry": 3,
+          "minHealthyPeriodSeconds": 3600,
+          "retryPeriodSeconds": 300
+        },
+        "rolloutStrategy": {
+          "rollingUpdate": {
+            "maxSurge": 0
+          },
+          "type": "RollingUpdate"
+        }
+      }
+    }
+  }
+}
+---
+{
+  "apiVersion": "infrastructure.cluster.x-k8s.io/v1beta2",
+  "kind": "TinkerbellMachineTemplate",
+  "metadata": {
+    "labels": {
+      "cluster.x-k8s.io/cluster-name": "talos"
+    },
+    "name": "talos-control-plane-6ec32ec0",
+    "namespace": "tinkerbell"
+  },
+  "spec": {
+    "template": {
+      "spec": {
+        "addressFromPool": {
+          "apiGroup": "unifi.ipam.cluster.x-k8s.io",
+          "kind": "IPPool",
+          "name": "talos-nodes"
+        },
+        "bootOptions": {
+          "bootMode": "netboot"
+        },
+        "hardwareAffinity": {
+          "required": [
+            {
+              "labelSelector": {
+                "matchLabels": {
+                  "tinkerbell.org/role": "controlplane"
+                }
+              }
+            }
+          ]
+        },
+        "tasks": [
+          {
+            "name": "install",
+            "taskRef": {
+              "name": "talos-install",
+              "namespace": "tinkerbell"
+            }
+          }
+        ]
+      }
+    }
+  }
+}
+---
+{
+  "apiVersion": "bootstrap.cluster.x-k8s.io/v1beta1",
+  "kind": "TalosConfigTemplate",
+  "metadata": {
+    "labels": {
+      "cluster.x-k8s.io/cluster-name": "talos"
+    },
+    "name": "talos-workers-amd64-881530ab",
+    "namespace": "tinkerbell"
+  },
+  "spec": {
+    "template": {
+      "spec": {
+        "generateType": "worker"
+      }
+    }
+  }
+}
+---
+{
+  "apiVersion": "infrastructure.cluster.x-k8s.io/v1beta2",
+  "kind": "TinkerbellMachineTemplate",
+  "metadata": {
+    "labels": {
+      "cluster.x-k8s.io/cluster-name": "talos"
+    },
+    "name": "talos-workers-amd64-aa8364a9",
+    "namespace": "tinkerbell"
+  },
+  "spec": {
+    "template": {
+      "spec": {
+        "addressFromPool": {
+          "apiGroup": "unifi.ipam.cluster.x-k8s.io",
+          "kind": "IPPool",
+          "name": "talos-nodes"
+        },
+        "bootOptions": {
+          "bootMode": "netboot"
+        },
+        "hardwareAffinity": {
+          "preferred": [
+            {
+              "hardwareAffinityTerm": {
+                "labelSelector": {
+                  "matchLabels": {
+                    "tinkerbell.org/role": "worker"
+                  }
+                }
+              },
+              "weight": 100
+            }
+          ],
+          "required": [
+            {
+              "labelSelector": {
+                "matchLabels": {
+                  "tinkerbell.org/role": "worker",
+                  "tinkerbell.org/variant": "amd64"
+                }
+              }
+            },
+            {
+              "labelSelector": {
+                "matchExpressions": [
+                  {
+                    "key": "tinkerbell.org/auto-discovered",
+                    "operator": "In",
+                    "values": [
+                      "true"
+                    ]
+                  },
+                  {
+                    "key": "tinkerbell.org/role",
+                    "operator": "DoesNotExist"
+                  }
+                ]
+              }
+            }
+          ]
+        },
+        "tasks": [
+          {
+            "name": "install",
+            "taskRef": {
+              "name": "talos-install",
+              "namespace": "tinkerbell"
+            }
+          }
+        ]
+      }
+    }
+  }
+}
+---
+{
+  "apiVersion": "bootstrap.cluster.x-k8s.io/v1beta1",
+  "kind": "TalosConfigTemplate",
+  "metadata": {
+    "labels": {
+      "cluster.x-k8s.io/cluster-name": "talos"
+    },
+    "name": "talos-workers-amd64-amd-881530ab",
+    "namespace": "tinkerbell"
+  },
+  "spec": {
+    "template": {
+      "spec": {
+        "generateType": "worker"
+      }
+    }
+  }
+}
+---
+{
+  "apiVersion": "infrastructure.cluster.x-k8s.io/v1beta2",
+  "kind": "TinkerbellMachineTemplate",
+  "metadata": {
+    "labels": {
+      "cluster.x-k8s.io/cluster-name": "talos"
+    },
+    "name": "talos-workers-amd64-amd-c453d3d4",
+    "namespace": "tinkerbell"
+  },
+  "spec": {
+    "template": {
+      "spec": {
+        "addressFromPool": {
+          "apiGroup": "unifi.ipam.cluster.x-k8s.io",
+          "kind": "IPPool",
+          "name": "talos-nodes"
+        },
+        "bootOptions": {
+          "bootMode": "netboot"
+        },
+        "hardwareAffinity": {
+          "preferred": [
+            {
+              "hardwareAffinityTerm": {
+                "labelSelector": {
+                  "matchLabels": {
+                    "tinkerbell.org/role": "worker"
+                  }
+                }
+              },
+              "weight": 100
+            }
+          ],
+          "required": [
+            {
+              "labelSelector": {
+                "matchLabels": {
+                  "tinkerbell.org/role": "worker",
+                  "tinkerbell.org/variant": "amd64_amd"
+                }
+              }
+            }
+          ]
+        },
+        "tasks": [
+          {
+            "name": "install",
+            "taskRef": {
+              "name": "talos-install",
+              "namespace": "tinkerbell"
+            }
+          }
+        ]
+      }
+    }
+  }
+}
+---
+{
+  "apiVersion": "bootstrap.cluster.x-k8s.io/v1beta1",
+  "kind": "TalosConfigTemplate",
+  "metadata": {
+    "labels": {
+      "cluster.x-k8s.io/cluster-name": "talos"
+    },
+    "name": "talos-workers-amd64-intel-881530ab",
+    "namespace": "tinkerbell"
+  },
+  "spec": {
+    "template": {
+      "spec": {
+        "generateType": "worker"
+      }
+    }
+  }
+}
+---
+{
+  "apiVersion": "infrastructure.cluster.x-k8s.io/v1beta2",
+  "kind": "TinkerbellMachineTemplate",
+  "metadata": {
+    "labels": {
+      "cluster.x-k8s.io/cluster-name": "talos"
+    },
+    "name": "talos-workers-amd64-intel-62694e17",
+    "namespace": "tinkerbell"
+  },
+  "spec": {
+    "template": {
+      "spec": {
+        "addressFromPool": {
+          "apiGroup": "unifi.ipam.cluster.x-k8s.io",
+          "kind": "IPPool",
+          "name": "talos-nodes"
+        },
+        "bootOptions": {
+          "bootMode": "netboot"
+        },
+        "hardwareAffinity": {
+          "preferred": [
+            {
+              "hardwareAffinityTerm": {
+                "labelSelector": {
+                  "matchLabels": {
+                    "tinkerbell.org/role": "worker"
+                  }
+                }
+              },
+              "weight": 100
+            }
+          ],
+          "required": [
+            {
+              "labelSelector": {
+                "matchLabels": {
+                  "tinkerbell.org/role": "worker",
+                  "tinkerbell.org/variant": "amd64_intel"
+                }
+              }
+            }
+          ]
+        },
+        "tasks": [
+          {
+            "name": "install",
+            "taskRef": {
+              "name": "talos-install",
+              "namespace": "tinkerbell"
+            }
+          }
+        ]
+      }
+    }
+  }
+}
