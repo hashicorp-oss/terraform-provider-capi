@@ -52,11 +52,14 @@ resource "capi_cluster" "this" {
   # the CNI's HelmChartProxy (cilium.tf). Owned for the cluster's life: an
   # edited object is re-applied, a removed one deleted.
   # In pivot mode also the seed control plane's Hardware and the cluster's
-  # own Tinkerbell, and as sensitive manifests the UniFi and seed BMC
-  # credentials, which no other resource can write before the pivot.
+  # own Tinkerbell.
+  # The credentials are sensitive manifests, applied first and kept out of
+  # plans: the UniFi API key the IPAM instance reads, and every node's BMC
+  # credentials (hardware.tf). A pivot carries them to the bootstrap node and
+  # on to the cluster.
   manifests = {
     management = [for o in concat([local.unifi_instance, local.ip_pool, local.install_task, local.cilium_proxy], local.pivot_manifests) : yamlencode(o) if o != null]
-    secrets    = local.pivot ? [for o in local.pivot_secrets : yamlencode(o)] : null
+    secrets    = [for o in concat([local.unifi_credentials], local.bmc_secrets) : yamlencode(o)]
   }
 
   # Pivot mode: the bootstrap machine's BMC boots the live ISO.
@@ -74,10 +77,6 @@ resource "capi_cluster" "this" {
   # removed block with destroy = false stops managing it without deleting
   # anything.
   deletion_protection = true
-
-  # On the existing management cluster the IPAM instance reads this Secret
-  # (ipam.tf); in pivot mode it is a sensitive manifest above.
-  depends_on = [kubernetes_secret_v1.unifi_credentials]
 
   lifecycle {
     precondition {

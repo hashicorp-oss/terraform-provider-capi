@@ -8,21 +8,27 @@ output "worker_deployments" {
   value       = local.worker_deployments
 }
 
+# The outputs name what the configuration decides and what stays put once the
+# cluster exists. The observations (the Cluster's conditions, each group's
+# replica counts) are left out on purpose: an output that carries them
+# changes whenever a machine reboots or is remediated, and every such plan
+# then reports "Changes to Outputs" for a cluster nothing was changed on.
+# Read them where they live: capi_cluster.this.status and
+# capi_machine_deployment.worker[*].status in the state, or the capi_cluster
+# data source.
 output "cluster" {
-  description = "The Cluster: id (namespace/name), endpoint and conditions."
+  description = "The Cluster: id (namespace/name) and API endpoint."
   value = {
-    id         = capi_cluster.this.id
-    endpoint   = capi_cluster.this.status.endpoint
-    conditions = capi_cluster.this.status.conditions
+    id       = capi_cluster.this.id
+    endpoint = capi_cluster.this.status.endpoint
   }
 }
 
 output "machine_deployments" {
-  description = "Realised MachineDeployment per worker group, with its replica counts."
+  description = "Realised MachineDeployment per worker group."
   value = {
     for name, md in capi_machine_deployment.worker : name => {
       object_name = md.object_name
-      status      = md.status
     }
   }
 }

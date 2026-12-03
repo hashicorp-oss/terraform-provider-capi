@@ -1,6 +1,9 @@
 # One Tinkerbell v1alpha2 Hardware per node, with its BMC connection embedded
 # and the credentials in a <node>-auth Secret, as cluster-bootstrap's
-# modules/node renders them.
+# modules/node renders them. The Secrets are sensitive manifests of
+# capi_cluster.this (cluster.tf): nothing but this configuration writes them,
+# so the cluster applies them with its other management objects and they are
+# there before any Hardware names one.
 #
 # The Hardware is a capi_object: capi_hardware renders the older v1alpha1
 # Hardware with a separate rufio Machine. Only the fields set in `spec`,
@@ -9,7 +12,8 @@
 #
 # The network interfaces are a `seed`: applied once when the Hardware is
 # created, under their own field manager, and never compared or re-applied,
-# as cluster-bootstrap's network_seed was. After create they are other
+# as cluster-bootstrap's network_seed was. It is write-only, so no plan or
+# state shows it and it plans nothing for a Hardware that already exists. After create they are other
 # controllers': CAPT writes the claimed address into the IPAM block and
 # Tinkerbell flips netboot.disabled around each Workflow. Imported Hardware
 # never receives the seed, so what talos's boards carry (routes to the old
@@ -117,21 +121,22 @@ locals {
   # The nodes this file creates Hardware for: every one, less the seed
   # control plane a pivot hands to capi_cluster.this.
   hardware_nodes = { for name, node in local.nodes : name => node if name != local.seed_node }
-}
 
-resource "kubernetes_secret_v1" "bmc_auth" {
-  for_each = { for name, node in local.hardware_nodes : name => node.bmc.auth if node.bmc != null && node.bmc.auth != null }
-
-  metadata {
-    name      = "${each.key}-auth"
-    namespace = var.namespace
-  }
-
-  data = {
-    username = each.value.username
-    password = each.value.password
-  }
-  type = "kubernetes.io/basic-auth"
+  # Every node's BMC credentials, the seed control plane's included, in node
+  # name order. `data` rather than `stringData`: a server-side apply owns the
+  # keys it sets, and stringData is never stored.
+  bmc_secrets = [
+    for name, node in local.nodes : {
+      apiVersion = "v1"
+      kind       = "Secret"
+      metadata   = { name = "${name}-auth", namespace = var.namespace }
+      type       = "kubernetes.io/basic-auth"
+      data = {
+        username = base64encode(node.bmc.auth.username)
+        password = base64encode(node.bmc.auth.password)
+      }
+    } if node.bmc != null && try(node.bmc.auth, null) != null
+  ]
 }
 
 resource "capi_object" "hardware" {
@@ -147,6 +152,4 @@ resource "capi_object" "hardware" {
   annotations = local.hardware[each.key].annotations
   spec        = local.hardware[each.key].spec
   seed        = { spec = { networkInterfaces = local.hardware_network[each.key] } }
-
-  depends_on = [kubernetes_secret_v1.bmc_auth]
 }

@@ -6,30 +6,21 @@
 # client on the UniFi network containing the pool. All three objects live in
 # the machines' namespace: the claim's poolRef carries no namespace, and the
 # provider reads the credentials Secret from the pool's.
-
-resource "kubernetes_secret_v1" "unifi_credentials" {
-  # On the existing management cluster only: in pivot mode the Secret is a
-  # sensitive manifest of capi_cluster.this (bootstrap.tf).
-  count = local.pivot ? 0 : 1
-
-  # Before the cluster: its IPAM Instance reads this Secret (providers.tf).
-  provider = kubernetes.management
-
-  metadata {
-    name      = "unifi-credentials"
-    namespace = var.namespace
+#
+# The UniFi Instance, its credentials and the IPPool are management objects
+# the cluster needs before its first machine claims an address: they are
+# manifests of capi_cluster.this (cluster.tf), applied ahead of the cluster
+# objects and owned with it, the credentials as a sensitive one.
+locals {
+  # The provider rejects a Secret without "apiKey".
+  unifi_credentials = {
+    apiVersion = "v1"
+    kind       = "Secret"
+    metadata   = { name = "unifi-credentials", namespace = var.namespace }
+    type       = "Opaque"
+    data       = { apiKey = base64encode(var.unifi_api_key) }
   }
 
-  # The provider rejects a Secret without "apiKey".
-  data = { apiKey = var.unifi_api_key }
-  type = "Opaque"
-}
-
-# The UniFi Instance and the IPPool are management objects the cluster needs
-# before its first machine claims an address: they are manifests of
-# capi_cluster.this (cluster.tf), applied ahead of the cluster objects and
-# owned with it.
-locals {
   unifi_instance = {
     apiVersion = "unifi.ipam.cluster.x-k8s.io/v1beta2"
     kind       = "Instance"
@@ -66,9 +57,4 @@ locals {
       preAllocations = { for name, node in local.pinned_nodes : "${name}-${local.ip_pool_name}" => node.interfaces[0].ip }
     }
   }
-}
-
-moved {
-  from = kubernetes_secret_v1.unifi_credentials
-  to   = kubernetes_secret_v1.unifi_credentials[0]
 }

@@ -310,10 +310,9 @@ locals {
   } : null
 }
 
-# The seed control plane on the node, and the credentials the node needs:
-# management manifests of capi_cluster.this, so they exist before the cluster
-# objects and move to the cluster with it. The Secrets are sensitive
-# manifests, kept out of plans.
+# The seed control plane on the node: a management manifest of
+# capi_cluster.this, so it exists before the cluster objects and moves to the
+# cluster with it, as the credentials do (ipam.tf, hardware.tf).
 locals {
   seed_hardware = local.pivot ? {
     apiVersion = "tinkerbell.org/v1alpha2"
@@ -333,23 +332,6 @@ locals {
 
   # Both null without a pivot; cluster.tf drops nulls.
   pivot_manifests = [local.seed_hardware, local.tinkerbell_cluster_proxy]
-
-  pivot_secrets = [for secret in concat(
-    [{
-      apiVersion = "v1"
-      kind       = "Secret"
-      metadata   = { name = "unifi-credentials", namespace = var.namespace }
-      type       = "Opaque"
-      stringData = { apiKey = var.unifi_api_key }
-    }],
-    [for auth in [try(local.nodes[local.seed_node].bmc.auth, null)] : {
-      apiVersion = "v1"
-      kind       = "Secret"
-      metadata   = { name = "${local.seed_node}-auth", namespace = var.namespace }
-      type       = "kubernetes.io/basic-auth"
-      stringData = { username = auth.username, password = auth.password }
-    } if auth != null],
-  ) : secret if local.pivot]
 }
 
 # What the bootstrap node runs besides k3s, as an Ignition config the provider

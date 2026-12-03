@@ -27,10 +27,6 @@ with its providers installed by `modules/core` (CAPI Operator), so
 ```hcl
 provider "capi" {}
 
-provider "kubernetes" {
-  config_path = "~/.kube/talos"
-}
-
 module "talos" {
   source = "./modules/talos" # a copy of this directory without import.tf
 
@@ -204,10 +200,10 @@ Cilium peers with the router directly, cluster-bootstrap's
 | `ClusterClass` with 5 variables and 5 patches, deletion and health checks | rendered by `capi_cluster.this` from `class` (class.tf) |
 | `Cluster` with `spec.topology` and inline `workers.machineDeployments` | `capi_cluster.this` (`variables`) and `capi_machine_deployment.worker[*]` |
 | install `Task` (`templates/task-talos-install.yaml`) | `capi_cluster.this` `manifests.management` (`local.install_task`) |
-| UniFi `Secret` | `kubernetes_secret_v1.unifi_credentials` |
+| UniFi `Secret` | `capi_cluster.this` `manifests.secrets` (`local.unifi_credentials`) |
 | UniFi `Instance`, `IPPool` | `capi_cluster.this` `manifests.management` (`local.unifi_instance`, `local.ip_pool`) |
 | `module.node`: v1alpha2 `Hardware` with its BMC connection | `capi_object.hardware[*]` |
-| `module.node`: BMC `<node>-auth` `Secret` | `kubernetes_secret_v1.bmc_auth[*]` |
+| `module.node`: BMC `<node>-auth` `Secret` | `capi_cluster.this` `manifests.secrets` (`local.bmc_secrets`) |
 | `module.node`: the network seed (`networkInterfaces`, written once at create) | `capi_object.hardware[*]` `seed` (hardware.tf), also once, under its own field manager |
 | `module.node`: the `talos-schematic` and `talos-version` annotations | not rendered: the Task takes both from the installer CABPT renders |
 | `module.data_lookup`: config-patches (v1alpha1 patch and 1.14 documents, both roles) | `local.control_plane_patches` and `local.worker_patches` (talos.tf) |
@@ -281,9 +277,6 @@ Cilium peers with the router directly, cluster-bootstrap's
 These are not covered yet:
 
 - **BMC readiness.** Nothing waits for the Hardware's `Contactable` condition.
-- **Secrets.** The UniFi and BMC credentials Secrets stay with the
-  `kubernetes` provider: `manifests.management` and `capi_object` are not
-  sensitive.
 - **`topology_objects` output.** `capi_cluster` does not export the class's
   rendered manifests, so the multi-document YAML used as input to
   `clusterctl alpha topology plan` is not produced.
@@ -353,7 +346,8 @@ The sequence:
      smee netboots only a MAC some Hardware lists (`netboot.disabled` is left
      out, so re-applying it never takes the flag back from Tinkerbell);
    - the cluster's own Tinkerbell, a CAAPH `HelmChartProxy`;
-   - the UniFi and seed BMC credentials, as sensitive `manifests.secrets`.
+   - the UniFi credentials and every node's BMC credentials, as sensitive
+     `manifests.secrets`.
 
    Then the cluster objects. The node's Tinkerbell knows only that one
    Hardware, so it installs only the first control plane. The other control
@@ -384,9 +378,11 @@ customize` writes, so the stock image is customized in place. Kairos v4.4 has
 no such mode: its live CD runs neither user stages nor its k3s provider, and
 its in-RAM mode needs partitions on a local disk. Talos needs a disk too.
 
-**Applying.** The `kubernetes` provider is configured from the cluster's
-kubeconfig, which exists only once the pivot has finished. Apply the cluster
-first, then everything else:
+**Applying.** Every other resource builds from `capi_cluster.this.ref`, which
+is known once the pivot has finished, and no provider needs the cluster's
+kubeconfig, so one `terraform apply` plans all of it. Applying the cluster on
+its own first keeps the other resources out of a run that stops short and is
+resumed:
 
 ```sh
 terraform apply -target=capi_cluster.this
@@ -420,17 +416,6 @@ import {
   to       = module.talos.capi_object.hardware[each.key]
   id       = "Hardware.tinkerbell.org:tinkerbell/${each.key}${local.ctx}"
 }
-
-import {
-  for_each = { for n in local.nodes : n.name => n if try(n.bmc.auth, null) != null }
-  to       = module.talos.kubernetes_secret_v1.bmc_auth[each.key]
-  id       = "tinkerbell/${each.key}-auth"
-}
-
-import {
-  to = module.talos.kubernetes_secret_v1.unifi_credentials
-  id = "tinkerbell/unifi-credentials"
-}
 ```
 
 Plan with `KUBE_CONFIG_PATH` pointing at the kubeconfig file. The capi imports
@@ -444,13 +429,32 @@ record it as an absolute path, which is why `cluster.tf` passes
   the import fails and names the template and the keys: adopting it would roll
   machines.
 - **Hardware.** `Hardware.tinkerbell.org` names the kind by group, since no
-  CAPI provider serves it. The import binds the object without copying its
-  spec into state: the user data holds the node's Talos secrets.
-- **What the first plan shows.** On talos (2026-11-09): 21 to import, 21 to
-  change, and none of the changes alters a live value. Import cannot know the
-  configuration-only attributes (`manifests`, `timeouts`, the Hardware's
-  `spec`, `labels`, `annotations` and `seed`, the Secrets'
-  `wait_for_service_account_token`). The `strategicPatches` variable gains its
+  CAPI provider serves it. The import records what this provider applied to
+  the object before (its field manager's share of the `spec`, labels and
+  annotations), so `hardware.tf` plans no change and nothing else on the
+  object (the network interfaces, CAPT's owner labels, the user data) is in
+  a state or a plan. A Hardware this provider never applied records its
+  whole live `spec`, labels and annotations instead: the first plan is the
+  update that takes the configured fields over, it shows the rest as removed
+  and names it in a warning, and the apply leaves it on the object. Until
+  that apply the state and the plan hold `instance.userdata`, the node's
+  machine configuration with its Talos secrets: keep that plan out of logs.
+- **Secrets.** The UniFi and BMC credentials Secrets are not imported:
+  they are `manifests.secrets` of `capi_cluster.this`, which its first apply
+  writes over the live ones by server-side apply, with the same values. A
+  state from an earlier revision of this module holds them as
+  `kubernetes_secret_v1` resources; drop those from the state before
+  planning, or the plan destroys the Secrets the cluster then owns:
+
+  ```sh
+  terraform state rm 'module.talos.kubernetes_secret_v1.bmc_auth' 'module.talos.kubernetes_secret_v1.unifi_credentials'
+  ```
+- **What the first plan shows.** On talos (2026-11-09, when the Secrets were
+  still `kubernetes_secret_v1` resources and imported too): 21 to import, 21
+  to change, and none of the changes alters a live value. Import cannot know
+  the configuration-only attributes (`manifests`, `timeouts`, the Hardware's
+  `seed`; its `spec`, `labels` and `annotations` were not imported then
+  either). The `strategicPatches` variable gains its
   sensitive mark, and `status` is recomputed. Each manifest and Hardware was
   compared field by field with the live object, and the generated machine
   configuration string by string with the class variables (2026-11-09: the
@@ -478,8 +482,8 @@ and `module.data_lookup`, `module.secrets` and `module.bootstrap` go with it
 and are fed from here. Copy this directory to `modules/talos` without
 `import.tf` (import blocks only work in a root module; the ones below are the
 root's), and call it `talos`, so the old `module.cluster` can be forgotten
-whole. `providers.tf` stays in the copy: the module configures its own
-`kubernetes` providers, so it cannot take `count`, `for_each` or `depends_on`.
+whole. The module configures no provider of its own, so the call can take
+`count`, `for_each` and `depends_on`.
 
 ```hcl
 module "talos" {

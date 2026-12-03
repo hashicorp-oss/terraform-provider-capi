@@ -1,6 +1,7 @@
 # Adopt the live objects instead of creating them: the Cluster, its worker
-# groups, the Hardware and the Secrets. Once they are in state these blocks
-# are no-ops.
+# groups and the Hardware. Once they are in state these blocks are no-ops.
+# The credentials Secrets need none: capi_cluster.this applies them over the
+# live ones (manifests.secrets, cluster.tf).
 #
 # The capi IDs end in @<context>: the kubeconfig context the import connects
 # through. The file comes from KUBE_CONFIG_PATH (default ~/.kube/config), so
@@ -45,23 +46,15 @@ import {
 }
 
 # Hardware is named by its group (no CAPI provider serves the kind). The
-# import binds the object without copying its spec into state: the user data
-# holds the node's Talos secrets.
+# import records what this provider applied to each object before (its field
+# manager's share of the spec, labels and annotations), so hardware.tf plans
+# no change, and the network interfaces, CAPT's owner labels and the user
+# data are in no state or plan. A Hardware this provider never applied
+# records its whole live spec instead, user data (the machine configuration,
+# Talos secrets included) with it, until the first apply: keep that plan out
+# of logs.
 import {
   for_each = { for k, v in local.hardware_nodes : k => v if local.import }
   to       = capi_object.hardware[each.key]
   id       = "Hardware.tinkerbell.org:${var.namespace}/${each.key}${local.import_context}"
-}
-
-# The kubernetes provider's Secrets: namespace/name.
-import {
-  for_each = { for name, node in local.hardware_nodes : name => node if local.import && node.bmc != null && node.bmc.auth != null }
-  to       = kubernetes_secret_v1.bmc_auth[each.key]
-  id       = "${var.namespace}/${each.key}-auth"
-}
-
-import {
-  for_each = local.import ? toset(["unifi-credentials"]) : toset([])
-  to       = kubernetes_secret_v1.unifi_credentials[0]
-  id       = "${var.namespace}/${each.key}"
 }
