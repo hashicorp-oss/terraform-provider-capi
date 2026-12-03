@@ -662,7 +662,13 @@ Structure and style follow terraform-provider-unifi.
   with an SSA reactor in `internal/capi/objects_test.go` (`newFakeObjectClient`,
   register kinds in `testKinds`); framework-level tests through
   `providerserver.NewProtocol6WithError(New("test")())` (identity, private
-  state); `fakePrivate` stands in for the framework's private state.
+  state); `fakePrivate` stands in for the framework's private state. The
+  v7 proof tests (`internal/capi/*_proof_test.go`, `TestProof_*`) run against
+  a kind + CAPD cluster only when `CAPI_PROOF_KUBECONFIG` names a kubeconfig
+  whose current context is `kind-capi-proof` (`checkProofContext` refuses any
+  other), each in its own namespace deleted with background propagation;
+  `internal/capi/testdata/live/talos/` is the live talos class, captured
+  read-only on 2026-12-03 with values redacted.
 - **Lint**: `if ! rtk proxy golangci-lint run ./... ; then` (RTK masks exit
   codes); three pre-existing findings are ignored (`customize_test.go`
   forcetypeassert, `customize.go` nilerr, `bootstrap.go` unparam). CI gates on

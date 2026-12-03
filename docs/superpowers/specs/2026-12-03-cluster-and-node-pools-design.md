@@ -118,7 +118,7 @@ resource "capi_cluster" "talos" {
 
   control_plane = {
     machines     = local.control_plane_machines # name => { mac, ip, disk, arch, bmc }
-    rollout      = { strategy = "OnDelete" }
+    rollout      = { strategy = "RollingUpdate" } # the live class (proofs §1)
     health_check = { remediation = { enabled = false } }
   }
 
@@ -139,14 +139,15 @@ resource "capi_node_pool" "workers" {
 
   cluster  = capi_cluster.talos.ref
   name     = each.key
-  machines = each.value.machines # Hardware and a BMC Secret each, labelled for this pool
+  machines = each.value.machines # Hardware and a BMC Secret each; the pool selects them by role
+                                 # and variant, with allow_discovered (proofs §1)
   talos    = { image = each.value.image, config_patches = each.value.patches }
   replicas = each.value.replicas # or autoscaling = { min, max }
   rollout  = { strategy = "RollingUpdate", max_surge = 0, max_unavailable = 1 }
 }
 
-# Everything that is not Cluster API goes to the kubernetes and helm providers, in a
-# second stage (§9).
+# Everything that is not Cluster API goes to the helm and kubernetes providers. helm_release
+# can sit in this configuration (proofs §5); kubernetes_manifest needs a second stage (§9).
 ephemeral "capi_kubeconfig" "admin" {
   cluster = capi_cluster.talos.ref
 }
@@ -247,8 +248,9 @@ Every resource follows these. They replace the case-by-case fixes in §1.1.
 
 `bmc` is `{host, port, protocol, insecure_tls, boot_mode, username, password_wo,
 credentials_version}`: the password is write-only and re-sent when `credentials_version`
-changes, which is Terraform 1.11's pattern for secrets. §11 S3 checks the framework accepts
-a write-only attribute inside a map nested attribute.
+changes, which is Terraform 1.11's pattern for secrets. Proof S3 passed: the framework
+accepts a write-only attribute inside a map nested attribute as long as that attribute is
+not Computed, so `machines` is Required or Optional, never Optional+Computed (proofs §3).
 
 ### 5.2 What `tinkerbell_talos` renders
 
@@ -256,6 +258,8 @@ a write-only attribute inside a map nested attribute.
   `imageFactory`, `strategicPatches`, `workerStrategicPatches`, `ipPool`), their schemas,
   and one patch per variable. Worker selectors use `machineDeploymentClass.names = ["*"]`,
   so the class's patches never name a pool (§5.3).
+- One placeholder worker class on the stack's worker templates, which no topology entry
+  uses. It keeps the `"*"` selectors valid with no pool (§5.3, proofs §2).
 - The `TinkerbellClusterTemplate`, the `TalosControlPlaneTemplate` (the example's
   `control_plane_spec`: rollout, CACPPT remediation defaults) and the control plane's
   `TinkerbellMachineTemplate` (install Task by reference, netboot, hardware affinity on the
@@ -280,7 +284,7 @@ Checked against the live CRDs on talos (Cluster API v1.14.4) and the v1.14.0 sou
 
 | Field | List type | Who owns it |
 | --- | --- | --- |
-| ClusterClass `spec.workers.machineDeployments` | map keyed by `class` | each pool its own entry |
+| ClusterClass `spec.workers.machineDeployments` | map keyed by `class` | each pool its own entry; `capi_cluster` the placeholder |
 | ClusterClass `spec.variables`, `spec.patches` | atomic | `capi_cluster` only |
 | Cluster `spec.topology.workers.machineDeployments` | map keyed by `name` | each pool its own entry |
 | Cluster `spec.topology.variables` | map keyed by `name` | `capi_cluster` |
@@ -291,6 +295,11 @@ Checked against the live CRDs on talos (Cluster API v1.14.4) and the v1.14.0 sou
   `prefix*` and `*suffix`. The stack's worker patches select `"*"`, and a pool's values reach
   its templates through its topology entry's variable overrides, as the example's
   `imageFactory` and `workerStrategicPatches` overrides do today.
+- The same webhook (`validateSelectors`) refuses a selector name, `"*"` included, that
+  matches no worker class. A class with no worker class therefore cannot carry the worker
+  patches, and the last pool could not remove its entry while they remain. `capi_cluster`
+  renders one placeholder worker class that no topology entry uses, and `capi_node_pool`
+  refuses its name (proofs §2).
 - The ClusterClass webhook (`validateRemovedMachineDeploymentClassesAreNotUsed`) refuses to
   remove a worker class a Cluster still uses. A pool deletes its topology entry, waits for
   the MachineDeployment to go, then removes its class entry and its templates. It creates in
@@ -349,7 +358,10 @@ example: BGP is the example's Talos configuration, not a stack input.
 - **`token`** is a long-lived ServiceAccount token Secret (`kubernetes.io/service-account-token`)
   that `capi_cluster` creates on that cluster after the pivot. It is bound to a Role in the
   cluster's namespace over the kinds the stack renders, plus Secrets and IP address claims.
-  Pools need nothing outside that namespace.
+  Outside that namespace the token can only read CustomResourceDefinitions, through a
+  ClusterRole, because the kind catalog discovers kinds from them. The ServiceAccount does
+  not list the Secret, so `LegacyServiceAccountTokenCleanUp` never touches it. Proofs §4
+  gives the exact rules.
 - **Revoking** means deleting the Secret. Rotation is a planned change of `ref`, which
   dependents record without contacting anything (`timeouts_only.go`).
 - **Root material** (`<name>-talos` bundle or `<name>-ca`) stays in `capi_cluster`'s
@@ -396,6 +408,8 @@ Considered and set aside:
   provider's documentation says not to create the cluster in the same configuration.
   Day-0 objects have to stay in `capi_cluster` either way, and other Kubernetes objects need
   a second stage. This design accepts that for non-Cluster-API objects, as EKS users do.
+  `helm_release` does not need it: configured from `capi_kubeconfig`, it plans against an
+  unknown cluster and installs in the same apply on Terraform 1.11 and 1.15 (proofs §5).
 - A pool is one entry in the Cluster's topology list plus one entry in the ClusterClass.
   `kubernetes_manifest` owns whole objects and deletes the object when it is destroyed. A
   cluster-only provider would therefore need pools and machines inline in `capi_cluster`:
@@ -439,17 +453,19 @@ question 3.)
 
 Each spike either passes or changes this design before any user-visible change.
 
-| | Question | Pass |
-| --- | --- | --- |
-| S1 | Can `tinkerbell_talos` render the live talos class? | From a typed configuration, the renderer produces the live ClusterClass's variables and patches (selectors aside) and every template the import compares, byte for byte. On CAPD, changing worker selectors from names to `"*"` rolls no MachineDeployment. |
-| S2 | Can pools share one ClusterClass? | On the acceptance kind + CAPD cluster, two field managers each add and remove a worker class while the class is in use. Ordering per §5.3 passes the webhook, and an apply by `capi_cluster` leaves both entries in place. |
-| S3 | Write-only credentials in a map nested attribute | `password_wo` inside `machines` passes provider start (`.test`: `go install` + `terraform validate`) and reaches Create and Update through `req.Config`. Otherwise `bmc.password` stays sensitive in state. |
-| S4 | Is the scoped token enough? | Every pool operation succeeds with the Role of §7. The token Secret survives `LegacyServiceAccountTokenCleanUp` (it is created by hand, not generated). |
-| S5 | What can a single configuration plan? | `capi_cluster` + ephemeral `capi_kubeconfig` + `helm_release` in one configuration: record what the first apply plans on Terraform 1.11, and document the second stage. |
+| | Question | Pass | Result (proofs report) |
+| --- | --- | --- | --- |
+| S1 | Can `tinkerbell_talos` render the live talos class? | From a typed configuration, the renderer produces the live ClusterClass's variables and patches (selectors aside) and every template the import compares, byte for byte. On CAPD, changing worker selectors from names to `"*"` rolls no MachineDeployment. | Pass (§1). Pools keep variant-based affinity. |
+| S2 | Can pools share one ClusterClass? | On the acceptance kind + CAPD cluster, two field managers each add and remove a worker class while the class is in use. Ordering per §5.3 passes the webhook, and an apply by `capi_cluster` leaves both entries in place. | Pass (§2), with a finding: the `"*"` patches need a worker class, hence the placeholder (§5.2, §5.3). |
+| S3 | Write-only credentials in a map nested attribute | `password_wo` inside `machines` passes provider start (`.test`: `go install` + `terraform validate`) and reaches Create and Update through `req.Config`. Otherwise `bmc.password` stays sensitive in state. | Pass (§3). `machines` is never Computed. |
+| S4 | Is the scoped token enough? | Every pool operation succeeds with the Role of §7. The token Secret survives `LegacyServiceAccountTokenCleanUp` (it is created by hand, not generated). | Pass (§4) with a CRD-read ClusterRole beside the Role (§7). |
+| S5 | What can a single configuration plan? | `capi_cluster` + ephemeral `capi_kubeconfig` + `helm_release` in one configuration: record what the first apply plans on Terraform 1.11, and document the second stage. | Pass (§5): one apply on 1.11 and 1.15; the second stage is for `kubernetes_manifest` (§9). |
 
 ## 12. Build order
 
-1. S1–S5.
+1. S1–S5 (done: `2026-12-03-cluster-and-node-pools-proofs.md`). First fix the two provider
+   bugs they found (proofs §6): delete a Cluster with background propagation, and never
+   render an empty `kubeadmConfigSpec`.
 2. Engine: the stack renderer for `tinkerbell_talos` and `docker_kubeadm`, producing the
    existing `Generated` objects; typed health check, deletion and rollout.
 3. `capi_node_pool`: worker class and topology entry under its manager, machines, health
