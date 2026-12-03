@@ -223,9 +223,36 @@ func proofNamespace(t *testing.T, c *ObjectClient) string {
 	return ns
 }
 
+// preCommandsPatch is the class's one worker patch, selecting the worker
+// classes selector names; none without a selector (the ClusterClass webhook
+// refuses a selector that matches no worker class).
+func preCommandsPatch(selector []string) []any {
+	if len(selector) == 0 {
+		return nil
+	}
+	return []any{map[string]any{
+		"name": "preCommands",
+		"definitions": []any{map[string]any{
+			"selector": map[string]any{
+				"apiVersion": "bootstrap.cluster.x-k8s.io/v1beta2",
+				"kind":       "KubeadmConfigTemplate",
+				"matchResources": map[string]any{
+					"machineDeploymentClass": map[string]any{"names": stringsToAny(selector)},
+				},
+			},
+			"jsonPatches": []any{map[string]any{
+				"op":        "add",
+				"path":      "/spec/template/spec/preKubeadmCommands",
+				"valueFrom": map[string]any{"variable": "preCommands"},
+			}},
+		}},
+	}}
+}
+
 // proofDockerClass is a docker/kubeadm class-mode cluster "proof" in ns: one
 // variable, preCommands, patched into the KubeadmConfigTemplate of the
-// worker classes selector names, and a worker class per name in workers.
+// worker classes selector names (no patch for a nil selector), and a worker
+// class per name in workers.
 func proofDockerClass(ns string, selector []string, workers ...string) GenerateOptions {
 	providers := ProviderSet{}
 	providers.Add(ProviderConfig{Name: "docker", Type: ProviderTypeInfrastructure})
@@ -265,25 +292,7 @@ func proofDockerClass(ns string, selector []string, workers ...string) GenerateO
 					"type": "array", "items": map[string]any{"type": "string"},
 				}},
 			}},
-			Patches: []any{map[string]any{
-				"name": "preCommands",
-				"definitions": []any{map[string]any{
-					"selector": map[string]any{
-						"apiVersion": "bootstrap.cluster.x-k8s.io/v1beta2",
-						"kind":       "KubeadmConfigTemplate",
-						"matchResources": map[string]any{
-							"machineDeploymentClass": map[string]any{
-								"names": stringsToAny(selector),
-							},
-						},
-					},
-					"jsonPatches": []any{map[string]any{
-						"op":        "add",
-						"path":      "/spec/template/spec/preKubeadmCommands",
-						"valueFrom": map[string]any{"variable": "preCommands"},
-					}},
-				}},
-			}},
+			Patches: preCommandsPatch(selector),
 			Workers: classes,
 		},
 		Variables: map[string]any{"preCommands": []any{"echo proof"}},
