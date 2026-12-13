@@ -402,7 +402,9 @@ func (c *ObjectClient) Delete(
 	if err != nil {
 		return err
 	}
-	policy := meta_v1.DeletePropagationForeground
+	// Background: the owning controller orders what follows (see
+	// DynamicApplier.Delete).
+	policy := meta_v1.DeletePropagationBackground
 	err = res.Delete(ctx, name, meta_v1.DeleteOptions{PropagationPolicy: &policy})
 	if err != nil && !apierrors.IsNotFound(err) {
 		return fmt.Errorf("deleting %s %s/%s: %w", gvk.Kind, namespace, name, err)

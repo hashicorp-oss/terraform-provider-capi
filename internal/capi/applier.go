@@ -93,8 +93,11 @@ func (a *DynamicApplier) WithClients(
 }
 
 // Delete deletes a CAPI cluster by name and namespace from the management
-// cluster, at the core API version the cluster stores. Uses foreground
-// cascading delete to ensure all owned resources are cleaned up. A cluster
+// cluster, at the core API version the cluster stores. Uses background
+// propagation: Cluster API orders its own deletion (machines, then the
+// infrastructure cluster), and foreground propagation let the garbage
+// collector delete the infrastructure cluster beside the machines, which
+// strands CAPD DockerMachines with their finalizers. A cluster
 // that does not exist returns ErrClusterNotFound; callers wait for the
 // object to disappear with Waiter.WaitForClusterDeleted.
 func (a *DynamicApplier) Delete(
@@ -113,7 +116,7 @@ func (a *DynamicApplier) Delete(
 	}
 
 	// Delete the CAPI Cluster resource - CAPI controllers will cascade delete all owned resources.
-	propagationPolicy := meta_v1.DeletePropagationForeground
+	propagationPolicy := meta_v1.DeletePropagationBackground
 	err = clusters.Delete(
 		ctx,
 		clusterName,
