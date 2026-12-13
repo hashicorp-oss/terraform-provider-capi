@@ -32,7 +32,10 @@ type nodePoolInputs struct {
 	Templates capi.PoolTemplateOverrides
 	// Machines are sorted by name; a BMC password is set only when it is
 	// sent this apply.
-	Machines       []capi.StackMachine
+	Machines []capi.StackMachine
+	// Dropped are the machines the prior state has and the plan does not:
+	// an update releases or deletes them.
+	Dropped        []string
 	Replicas       *int64
 	AutoscalingMin *int64
 	AutoscalingMax *int64

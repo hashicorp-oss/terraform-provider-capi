@@ -213,3 +213,101 @@ func TestReleaseEntry_OtherVersionIsNoCoOwner(t *testing.T) {
 		t.Errorf("ReleaseEntry() = %v, %v; want false, nil", released, err)
 	}
 }
+
+var gvkTestHardware = schema.GroupVersionKind{
+	Group:   "tinkerbell.org",
+	Version: "v1alpha1",
+	Kind:    "Hardware",
+}
+
+func sharedHardware(
+	t *testing.T,
+	entries ...meta_v1.ManagedFieldsEntry,
+) *unstructured.Unstructured {
+	t.Helper()
+	obj := testObject(gvkTestHardware, "talos-x", map[string]any{"agentID": "aa"})
+	obj.SetResourceVersion("4")
+	obj.SetManagedFields(entries)
+	return obj
+}
+
+// A machine another pool also applies is released, not deleted: pool a's
+// entry goes, pool b's stays.
+func TestReleaseIfShared_AnotherPoolOwnsIt(t *testing.T) {
+	a, b := "terraform-provider-capi/node-pool/a", "terraform-provider-capi/node-pool/b"
+	fields := `{"f:spec":{"f:agentID":{}}}`
+	client, _ := newFakeObjectClient(t, sharedHardware(t,
+		fieldsEntry(t, a, meta_v1.ManagedFieldsOperationApply, "tinkerbell.org/v1alpha1", fields),
+		fieldsEntry(t, b, meta_v1.ManagedFieldsOperationApply, "tinkerbell.org/v1alpha1", fields),
+	))
+	shared, err := client.ReleaseIfShared(
+		context.Background(),
+		gvkTestHardware,
+		"capi",
+		"talos-x",
+		a,
+	)
+	if err != nil || !shared {
+		t.Fatalf("ReleaseIfShared() = %v, %v; want true", shared, err)
+	}
+	live, err := client.Get(context.Background(), gvkTestHardware, "capi", "talos-x")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var managers []string
+	for _, e := range live.GetManagedFields() {
+		managers = append(managers, e.Manager)
+	}
+	if !reflect.DeepEqual(managers, []string{b}) {
+		t.Errorf("managers = %v, want [%s]", managers, b)
+	}
+}
+
+// Controllers' and other tools' managers do not keep a machine: only this
+// provider's own.
+func TestReleaseIfShared_ControllersDoNotCount(t *testing.T) {
+	a := "terraform-provider-capi/node-pool/a"
+	fields := `{"f:spec":{"f:agentID":{}}}`
+	client, _ := newFakeObjectClient(t, sharedHardware(
+		t,
+		fieldsEntry(t, a, meta_v1.ManagedFieldsOperationApply, "tinkerbell.org/v1alpha1", fields),
+		fieldsEntry(
+			t,
+			"capt-controller",
+			meta_v1.ManagedFieldsOperationUpdate,
+			"tinkerbell.org/v1alpha1",
+			fields,
+		),
+		fieldsEntry(
+			t,
+			"terraform",
+			meta_v1.ManagedFieldsOperationApply,
+			"tinkerbell.org/v1alpha1",
+			fields,
+		),
+	))
+	shared, err := client.ReleaseIfShared(
+		context.Background(),
+		gvkTestHardware,
+		"capi",
+		"talos-x",
+		a,
+	)
+	if err != nil || shared {
+		t.Errorf("ReleaseIfShared() = %v, %v; want false", shared, err)
+	}
+}
+
+func TestReleaseIfShared_Gone(t *testing.T) {
+	client, _ := newFakeObjectClient(t)
+	shared, err := client.ReleaseIfShared(
+		context.Background(),
+		gvkTestHardware,
+		"capi",
+		"nope",
+		"m",
+	)
+	if err != nil || shared {
+		t.Errorf("ReleaseIfShared() = %v, %v; want false, nil", shared, err)
+	}
+}

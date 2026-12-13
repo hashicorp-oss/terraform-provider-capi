@@ -546,3 +546,62 @@ func listItem(key string) bool {
 	return strings.HasPrefix(key, "k:") || strings.HasPrefix(key, "v:") ||
 		strings.HasPrefix(key, "i:")
 }
+
+// ReleaseIfShared removes manager's applied entries from a live object when
+// another of this provider's managers (another pool, the cluster) applies it
+// too, and reports whether it did: the caller deletes an object it alone
+// applied. Controllers and other tools do not count: CAPT's writes to a
+// Hardware do not keep it. A missing object is not shared.
+func (c *ObjectClient) ReleaseIfShared(
+	ctx context.Context,
+	gvk schema.GroupVersionKind,
+	namespace, name, manager string,
+) (bool, error) {
+	res, err := c.resource(gvk, namespace)
+	if err != nil {
+		return false, err
+	}
+	live, err := res.Get(ctx, name, meta_v1.GetOptions{})
+	if apierrors.IsNotFound(err) {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("reading %s %s/%s: %w", gvk.Kind, namespace, name, err)
+	}
+	_, changed, err := c.rewriteManagedFields(
+		ctx,
+		res,
+		live,
+		func() string {
+			return fmt.Sprintf("releasing %s %s/%s from %s", gvk.Kind, namespace, name, manager)
+		},
+		func(entries []meta_v1.ManagedFieldsEntry) ([]meta_v1.ManagedFieldsEntry, bool, error) {
+			shared := slices.ContainsFunc(entries, func(e meta_v1.ManagedFieldsEntry) bool {
+				return e.Manager != manager && ownManager(e.Manager) &&
+					e.Operation == meta_v1.ManagedFieldsOperationApply && e.Subresource == ""
+			})
+			if !shared {
+				return entries, false, nil
+			}
+			out := slices.DeleteFunc(
+				slices.Clone(entries),
+				func(e meta_v1.ManagedFieldsEntry) bool {
+					return e.Manager == manager &&
+						e.Operation == meta_v1.ManagedFieldsOperationApply
+				},
+			)
+			return out, len(out) != len(entries), nil
+		},
+	)
+	if err != nil {
+		return false, err
+	}
+	if changed {
+		return true, nil
+	}
+	// Shared but holding nothing of manager's: still not this pool's to delete.
+	return slices.ContainsFunc(live.GetManagedFields(), func(e meta_v1.ManagedFieldsEntry) bool {
+		return e.Manager != manager && ownManager(e.Manager) &&
+			e.Operation == meta_v1.ManagedFieldsOperationApply && e.Subresource == ""
+	}), nil
+}

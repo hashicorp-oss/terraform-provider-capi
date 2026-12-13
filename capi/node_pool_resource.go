@@ -231,17 +231,6 @@ func (r *nodePoolResource) Configure(
 	r.pd = pd
 }
 
-// errPoolNotBuilt is the apply path until it is built (build plan Task 10).
-const errPoolNotBuilt = "capi_node_pool cannot apply yet: this build has its schema only."
-
-func (r *nodePoolResource) Delete(
-	_ context.Context,
-	_ resource.DeleteRequest,
-	resp *resource.DeleteResponse,
-) {
-	resp.Diagnostics.AddError("Not implemented", errPoolNotBuilt)
-}
-
 // classDefaultsToName plans class as the configured name when the
 // configuration sets none.
 func classDefaultsToName() planmodifier.String { return classDefaultModifier{} }

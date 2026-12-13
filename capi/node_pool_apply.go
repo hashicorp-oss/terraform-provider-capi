@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/hashicorp/terraform-plugin-framework-timeouts/resource/timeouts"
@@ -68,7 +69,7 @@ func (r *nodePoolResource) Create(
 	}
 	runCreate(ctx, req, resp, nodePoolLifecycle,
 		func(ctx context.Context, data *nodePoolResourceModel, diags *diag.Diagnostics) {
-			r.applyModel(ctx, data, passwords, resp.Private, nil, diags)
+			r.applyModel(ctx, data, passwords, nil, resp.Private, nil, diags)
 		})
 }
 
@@ -95,8 +96,29 @@ func (r *nodePoolResource) Update(
 			takeOver *capi.TakeOverReport,
 			diags *diag.Diagnostics,
 		) {
-			r.applyModel(ctx, data, passwords, resp.Private, takeOver, diags)
+			r.applyModel(
+				ctx,
+				data,
+				passwords,
+				droppedMachines(state, *data),
+				resp.Private,
+				takeOver,
+				diags,
+			)
 		})
+}
+
+// droppedMachines are the machines the prior state has and the plan does
+// not.
+func droppedMachines(state, plan nodePoolResourceModel) []string {
+	var out []string
+	for name := range state.Machines.Elements() {
+		if _, ok := plan.Machines.Elements()[name]; !ok {
+			out = append(out, name)
+		}
+	}
+	slices.Sort(out)
+	return out
 }
 
 // applyModel opens the cluster, applies the pool and fills id and
@@ -105,6 +127,7 @@ func (r *nodePoolResource) applyModel(
 	ctx context.Context,
 	data *nodePoolResourceModel,
 	passwords map[string]string,
+	dropped []string,
 	private privateReadWriter,
 	takeOver *capi.TakeOverReport,
 	diags *diag.Diagnostics,
@@ -114,6 +137,7 @@ func (r *nodePoolResource) applyModel(
 	if diags.HasError() {
 		return
 	}
+	in.Dropped = dropped
 	client, cleanup, d := openObjectClient(ctx, data.Cluster)
 	defer cleanup()
 	diags.Append(d...)
@@ -297,6 +321,11 @@ func (r *nodePoolResource) apply(
 
 	// The machines.
 	if err := applyPoolMachines(ctx, client, pool, in, live.cluster); err != nil {
+		return "", err
+	}
+	if err := releaseOrDeleteMachines(
+		ctx, client, in.Namespace, nodePoolFieldManager(in.Name), in.Dropped,
+	); err != nil {
 		return "", err
 	}
 
