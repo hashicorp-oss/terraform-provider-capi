@@ -17,8 +17,6 @@ import (
 // shape cluster-bootstrap's modules/node rendered and talos carries.
 const (
 	stackHardwareAPIVersion = "tinkerbell.org/v1alpha2"
-	hardwareRoleLabel       = "tinkerbell.org/role"
-	hardwareVariantLabel    = "tinkerbell.org/variant"
 	hardwareArchAnnotation  = "tinkerbell.org/talos-arch"
 	clusterNameAnnotation   = "cluster.x-k8s.io/cluster-name"
 )
@@ -117,10 +115,10 @@ func MachineObjects(
 	hw.SetNamespace(namespace)
 	labels := map[string]string{}
 	if m.Role != "" {
-		labels[hardwareRoleLabel] = m.Role
+		labels[tinkerbellRoleLabel] = m.Role
 	}
 	if m.Variant != "" {
-		labels[hardwareVariantLabel] = m.Variant
+		labels[tinkerbellVariantLabel] = m.Variant
 	}
 	hw.SetLabels(labels)
 	annotations := map[string]string{clusterNameAnnotation: cluster}

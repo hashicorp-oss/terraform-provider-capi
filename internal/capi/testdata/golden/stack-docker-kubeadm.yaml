@@ -1,0 +1,160 @@
+---
+apiVersion: infrastructure.cluster.x-k8s.io/v1beta2
+kind: DockerClusterTemplate
+metadata:
+  labels:
+    cluster.x-k8s.io/cluster-name: dev
+  name: dev-9e458ff9
+  namespace: default
+spec:
+  template:
+    spec: {}
+---
+apiVersion: controlplane.cluster.x-k8s.io/v1beta2
+kind: KubeadmControlPlaneTemplate
+metadata:
+  labels:
+    cluster.x-k8s.io/cluster-name: dev
+  name: dev-control-plane-f7f18e2a
+  namespace: default
+spec:
+  template:
+    spec:
+      kubeadmConfigSpec:
+        clusterConfiguration:
+          apiServer:
+            certSANs:
+            - localhost
+            - 127.0.0.1
+            - 0.0.0.0
+            - host.docker.internal
+      rollout:
+        strategy:
+          type: RollingUpdate
+---
+apiVersion: infrastructure.cluster.x-k8s.io/v1beta2
+kind: DockerMachineTemplate
+metadata:
+  labels:
+    cluster.x-k8s.io/cluster-name: dev
+  name: dev-control-plane-9e458ff9
+  namespace: default
+spec:
+  template:
+    spec: {}
+---
+apiVersion: infrastructure.cluster.x-k8s.io/v1beta2
+kind: DockerMachineTemplate
+metadata:
+  labels:
+    cluster.x-k8s.io/cluster-name: dev
+  name: dev-capi-placeholder-9e458ff9
+  namespace: default
+spec:
+  template:
+    spec: {}
+---
+apiVersion: bootstrap.cluster.x-k8s.io/v1beta2
+kind: KubeadmConfigTemplate
+metadata:
+  labels:
+    cluster.x-k8s.io/cluster-name: dev
+  name: dev-capi-placeholder-476167db
+  namespace: default
+spec:
+  template:
+    spec:
+      format: cloud-config
+---
+apiVersion: cluster.x-k8s.io/v1beta2
+kind: ClusterClass
+metadata:
+  labels:
+    cluster.x-k8s.io/cluster-name: dev
+  name: dev
+  namespace: default
+spec:
+  controlPlane:
+    deletion:
+      nodeDrainTimeoutSeconds: 600
+      nodeVolumeDetachTimeoutSeconds: 300
+    healthCheck:
+      checks:
+        nodeStartupTimeoutSeconds: 1800
+        unhealthyNodeConditions:
+        - status: Unknown
+          timeoutSeconds: 1800
+          type: Ready
+        - status: "False"
+          timeoutSeconds: 1800
+          type: Ready
+      remediation:
+        triggerIf:
+          unhealthyLessThanOrEqualTo: 0
+    machineInfrastructure:
+      templateRef:
+        apiVersion: infrastructure.cluster.x-k8s.io/v1beta2
+        kind: DockerMachineTemplate
+        name: dev-control-plane-9e458ff9
+    templateRef:
+      apiVersion: controlplane.cluster.x-k8s.io/v1beta2
+      kind: KubeadmControlPlaneTemplate
+      name: dev-control-plane-f7f18e2a
+  infrastructure:
+    templateRef:
+      apiVersion: infrastructure.cluster.x-k8s.io/v1beta2
+      kind: DockerClusterTemplate
+      name: dev-9e458ff9
+  workers:
+    machineDeployments:
+    - bootstrap:
+        templateRef:
+          apiVersion: bootstrap.cluster.x-k8s.io/v1beta2
+          kind: KubeadmConfigTemplate
+          name: dev-capi-placeholder-476167db
+      class: capi-placeholder
+      deletion:
+        nodeDrainTimeoutSeconds: 600
+        nodeVolumeDetachTimeoutSeconds: 300
+      healthCheck:
+        checks:
+          nodeStartupTimeoutSeconds: 1800
+          unhealthyNodeConditions:
+          - status: Unknown
+            timeoutSeconds: 1800
+            type: Ready
+          - status: "False"
+            timeoutSeconds: 1800
+            type: Ready
+        remediation:
+          maxInFlight: 1
+          triggerIf:
+            unhealthyLessThanOrEqualTo: 1
+      infrastructure:
+        templateRef:
+          apiVersion: infrastructure.cluster.x-k8s.io/v1beta2
+          kind: DockerMachineTemplate
+          name: dev-capi-placeholder-9e458ff9
+---
+apiVersion: cluster.x-k8s.io/v1beta2
+kind: Cluster
+metadata:
+  labels:
+    cluster.x-k8s.io/cluster-name: dev
+  name: dev
+  namespace: default
+spec:
+  clusterNetwork:
+    pods:
+      cidrBlocks:
+      - 192.168.0.0/16
+    serviceDomain: cluster.local
+    services:
+      cidrBlocks:
+      - 10.128.0.0/12
+  topology:
+    classRef:
+      name: dev
+    controlPlane:
+      replicas: 1
+    version: v1.37.0
