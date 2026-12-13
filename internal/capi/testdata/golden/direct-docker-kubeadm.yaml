@@ -33,7 +33,14 @@ metadata:
   name: dev-control-plane
   namespace: default
 spec:
-  kubeadmConfigSpec: {}
+  kubeadmConfigSpec:
+    clusterConfiguration:
+      apiServer:
+        certSANs:
+        - localhost
+        - 127.0.0.1
+        - 0.0.0.0
+        - host.docker.internal
   machineTemplate:
     spec:
       infrastructureRef:

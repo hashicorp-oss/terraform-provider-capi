@@ -599,7 +599,15 @@ func providerDefaults(key ProviderKey) map[string]any {
 	case ProviderKey{ProviderTypeBootstrap, "talos"}:
 		return map[string]any{"generateType": "worker"}
 	case ProviderKey{ProviderTypeControlPlane, "kubeadm"}:
-		return map[string]any{"kubeadmConfigSpec": map[string]any{}}
+		// Cluster API v1.14's KubeadmControlPlane refuses an empty
+		// kubeadmConfigSpec; the API server SANs are CAPD quick-start's.
+		return map[string]any{"kubeadmConfigSpec": map[string]any{
+			"clusterConfiguration": map[string]any{
+				"apiServer": map[string]any{"certSANs": []any{
+					"localhost", "127.0.0.1", "0.0.0.0", "host.docker.internal",
+				}},
+			},
+		}}
 	}
 	return nil
 }

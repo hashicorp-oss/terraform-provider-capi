@@ -84,8 +84,16 @@ func TestProviderDefaults(t *testing.T) {
 		},
 		{ProviderKey{ProviderTypeBootstrap, "talos"}, map[string]any{"generateType": "worker"}},
 		{
+			// Cluster API v1.14 refuses an empty kubeadmConfigSpec ("should
+			// have at least 1 properties"); these are CAPD quick-start's.
 			ProviderKey{ProviderTypeControlPlane, "kubeadm"},
-			map[string]any{"kubeadmConfigSpec": map[string]any{}},
+			map[string]any{"kubeadmConfigSpec": map[string]any{
+				"clusterConfiguration": map[string]any{
+					"apiServer": map[string]any{"certSANs": []any{
+						"localhost", "127.0.0.1", "0.0.0.0", "host.docker.internal",
+					}},
+				},
+			}},
 		},
 		{ProviderKey{ProviderTypeBootstrap, "kubeadm"}, nil},
 		{ProviderKey{ProviderTypeInfrastructure, "tinkerbell"}, nil},
