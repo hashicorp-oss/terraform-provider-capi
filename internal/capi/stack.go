@@ -122,3 +122,50 @@ func (d Deletion) Render() map[string]any {
 		"nodeVolumeDetachTimeoutSeconds": int64(d.VolumeDetachTimeout / time.Second),
 	}
 }
+
+// PlaceholderWorkerClass is the worker class every stack renders for the
+// cluster itself. The ClusterClass webhook refuses a worker patch selector
+// that matches no worker class, "*" included (proofs report §2), so the
+// placeholder keeps the stack's "*" patches matched while the cluster has no
+// pool. No topology entry uses it, so it never has a machine, and
+// capi_node_pool refuses its name.
+const PlaceholderWorkerClass = "capi-placeholder"
+
+// PoolSpec is a pool's worker class: the boards it selects (a stack that
+// selects boards uses Variant and AllowDiscovered) and its health check and
+// machine deletion bounds.
+type PoolSpec struct {
+	Class           string
+	Variant         string
+	AllowDiscovered bool
+	HealthCheck     HealthCheck
+	Deletion        Deletion
+}
+
+// PoolOverrides are a pool's values for the class variables it may override
+// on its topology entry; a nil or empty field is left to the class.
+type PoolOverrides struct {
+	TalosImage    *TalosImage
+	ConfigPatches []string
+}
+
+// Stack is a supported combination of providers with typed inputs
+// (design §5.2). Options renders the cluster-owned objects, the placeholder
+// worker class included; WorkerClass renders one pool's worker class; and
+// PoolVariables renders a pool's topology entry variable overrides.
+type Stack interface {
+	Options(c StackCluster, kinds *KindCatalog) (GenerateOptions, error)
+	WorkerClass(c StackCluster, p PoolSpec) (WorkerClassSpec, error)
+	PoolVariables(p PoolOverrides) ([]any, error)
+}
+
+// placeholderPool is the placeholder worker class's pool: boards of role
+// worker and variant capi-placeholder, which no machine carries.
+func placeholderPool() PoolSpec {
+	return PoolSpec{
+		Class:       PlaceholderWorkerClass,
+		Variant:     PlaceholderWorkerClass,
+		HealthCheck: DefaultPoolHealthCheck(),
+		Deletion:    DefaultDeletion(),
+	}
+}

@@ -59,16 +59,6 @@ type TinkerbellTalosControlPlane struct {
 	Deletion        Deletion
 }
 
-// TinkerbellTalosPool is a worker class: the boards of one variant, plus
-// auto-discovered boards without a role when AllowDiscovered is set.
-type TinkerbellTalosPool struct {
-	Class           string
-	Variant         string
-	AllowDiscovered bool
-	HealthCheck     HealthCheck
-	Deletion        Deletion
-}
-
 const (
 	talosVariableVersion       = "talosVersion"
 	talosVariableImage         = "imageFactory"
@@ -80,13 +70,17 @@ const (
 	tinkerbellVariantLabel = "tinkerbell.org/variant"
 )
 
-// Options renders the stack's cluster-owned objects as GenerateOptions with
-// no worker class; WorkerClass renders each pool's. The ClusterClass webhook
-// refuses the "*" worker patches until the class has a worker class
-// (validateSelectors; proofs report §2), so Options alone is not applicable:
-// the build adds the placeholder worker class of design §5.2.
+var _ Stack = TinkerbellTalosStack{}
+
+// Options renders the stack's cluster-owned objects as GenerateOptions, with
+// the placeholder worker class as the only worker class; WorkerClass renders
+// each pool's.
 func (s TinkerbellTalosStack) Options(c StackCluster, kinds *KindCatalog) (GenerateOptions, error) {
 	selectors, err := talosSelectors(kinds)
+	if err != nil {
+		return GenerateOptions{}, err
+	}
+	placeholder, err := s.WorkerClass(c, placeholderPool())
 	if err != nil {
 		return GenerateOptions{}, err
 	}
@@ -125,7 +119,7 @@ func (s TinkerbellTalosStack) Options(c StackCluster, kinds *KindCatalog) (Gener
 		Class: &ClassSpec{
 			Variables:               talosVariables(),
 			Patches:                 talosPatches(selectors),
-			Workers:                 map[string]WorkerClassSpec{},
+			Workers:                 map[string]WorkerClassSpec{PlaceholderWorkerClass: placeholder},
 			ControlPlaneDeletion:    s.ControlPlane.Deletion.Render(),
 			ControlPlaneHealthCheck: s.ControlPlane.HealthCheck.Render(),
 		},
@@ -141,7 +135,7 @@ func (s TinkerbellTalosStack) Options(c StackCluster, kinds *KindCatalog) (Gener
 
 // WorkerClass is a pool's worker class: its TinkerbellMachineTemplate selects
 // the pool's boards, and preferably workers.
-func (s TinkerbellTalosStack) WorkerClass(c StackCluster, p TinkerbellTalosPool) WorkerClassSpec {
+func (s TinkerbellTalosStack) WorkerClass(c StackCluster, p PoolSpec) (WorkerClassSpec, error) {
 	required := []any{map[string]any{"labelSelector": map[string]any{"matchLabels": map[string]any{
 		tinkerbellRoleLabel:    "worker",
 		tinkerbellVariantLabel: p.Variant,
@@ -172,7 +166,24 @@ func (s TinkerbellTalosStack) WorkerClass(c StackCluster, p TinkerbellTalosPool)
 		BootstrapSpec: map[string]any{"generateType": "worker"},
 		Deletion:      p.Deletion.Render(),
 		HealthCheck:   p.HealthCheck.Render(),
+	}, nil
+}
+
+// PoolVariables are a pool's overrides of the imageFactory and
+// workerStrategicPatches class variables, which the stack's "*" worker
+// patches carry into the pool's templates.
+func (s TinkerbellTalosStack) PoolVariables(p PoolOverrides) ([]any, error) {
+	var out []any
+	if p.TalosImage != nil {
+		out = append(out, map[string]any{"name": talosVariableImage, "value": p.TalosImage.render()})
 	}
+	if len(p.ConfigPatches) > 0 {
+		out = append(out, map[string]any{
+			"name":  talosVariableWorkerPatches,
+			"value": stringsToAny(p.ConfigPatches),
+		})
+	}
+	return out, nil
 }
 
 // machineSpec is a TinkerbellMachineTemplate spec: the install Task,

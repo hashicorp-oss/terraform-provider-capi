@@ -4,6 +4,7 @@
 package capi
 
 import (
+	"maps"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -211,8 +212,8 @@ func talosStack() TinkerbellTalosStack {
 }
 
 // talosPools are the live worker classes, as their templates select boards.
-func talosPools() []TinkerbellTalosPool {
-	pools := []TinkerbellTalosPool{
+func talosPools() []PoolSpec {
+	pools := []PoolSpec{
 		{Class: "amd64", Variant: "amd64", AllowDiscovered: true},
 		{Class: "amd64_amd", Variant: "amd64_amd"},
 		{Class: "amd64_intel", Variant: "amd64_intel"},
@@ -333,9 +334,9 @@ func renderedClass(t *testing.T, opts GenerateOptions) *unstructured.Unstructure
 }
 
 // Proofs §2 (S2 step a): the webhook refuses the stack's "*" worker patches
-// while the class has no worker class, and accepts them once one exists. The
-// build adds the placeholder worker class (design §5.2), which flips the
-// first half.
+// while the class has no worker class. The placeholder worker class (design
+// §5.2) keeps them matched, so Options alone renders a class the webhook
+// accepts, and without it the patches are refused.
 func TestTinkerbellTalosStack_WorkerSelectorsNeedAWorkerClass(t *testing.T) {
 	stack := talosStack()
 	c := StackCluster{Name: "talos", Namespace: "tinkerbell", KubernetesVersion: "v1.37.0"}
@@ -343,18 +344,64 @@ func TestTinkerbellTalosStack_WorkerSelectorsNeedAWorkerClass(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if got := unmatchedWorkerSelectors(renderedClass(t, opts)); len(got) != 0 {
+		t.Errorf("with the placeholder, selectors the webhook refuses = %v, want none", got)
+	}
+	opts.Class.Workers = map[string]WorkerClassSpec{}
 	want := []string{"talosVersion: *", "imageFactory: *", "workerStrategicPatches: *", "ipPool: *"}
 	if got := unmatchedWorkerSelectors(renderedClass(t, opts)); !slices.Equal(got, want) {
 		t.Errorf("with no worker class, selectors the webhook refuses = %v, want %v", got, want)
 	}
-	pool := talosPools()[0]
-	opts.Class.Workers = map[string]WorkerClassSpec{pool.Class: stack.WorkerClass(c, pool)}
-	if got := unmatchedWorkerSelectors(renderedClass(t, opts)); len(got) != 0 {
-		t.Errorf(
-			"with worker class %s, selectors the webhook refuses = %v, want none",
-			pool.Class,
-			got,
-		)
+}
+
+// Options renders the placeholder worker class and nothing else: a pool's
+// worker class is the pool's. The placeholder selects boards no machine
+// carries (role worker, variant capi-placeholder), and no topology entry uses
+// it, so it never has a machine.
+func TestTinkerbellTalosStack_RendersThePlaceholder(t *testing.T) {
+	c := StackCluster{Name: "talos", Namespace: "tinkerbell", KubernetesVersion: "v1.37.0"}
+	opts, err := talosStack().Options(c, talosLiveCatalog(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(opts.Class.Workers) != 1 {
+		t.Fatalf("worker classes = %v, want only %s", slices.Collect(maps.Keys(opts.Class.Workers)), PlaceholderWorkerClass)
+	}
+	w, ok := opts.Class.Workers[PlaceholderWorkerClass]
+	if !ok {
+		t.Fatalf("no %s worker class", PlaceholderWorkerClass)
+	}
+	labels, _, _ := unstructured.NestedSlice(w.MachineSpec, "hardwareAffinity", "required")
+	match, _, _ := unstructured.NestedStringMap(
+		labels[0].(map[string]any), "labelSelector", "matchLabels",
+	)
+	want := map[string]string{tinkerbellRoleLabel: "worker", tinkerbellVariantLabel: PlaceholderWorkerClass}
+	if !reflect.DeepEqual(match, want) {
+		t.Errorf("placeholder selects %v, want %v", match, want)
+	}
+	if len(labels) != 1 {
+		t.Errorf("placeholder accepts discovered boards: %v", labels)
+	}
+}
+
+// A pool's talos image and patches reach its templates as overrides of the
+// class variables on its topology entry; unset fields are left to the class.
+func TestTinkerbellTalosStack_PoolVariables(t *testing.T) {
+	img := TalosImage{Extensions: []string{"siderolabs/amd-ucode"}}
+	got, err := talosStack().PoolVariables(PoolOverrides{TalosImage: &img, ConfigPatches: []string{"a"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []any{
+		map[string]any{"name": talosVariableImage, "value": img.render()},
+		map[string]any{"name": talosVariableWorkerPatches, "value": []any{"a"}},
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("PoolVariables = %#v, want %#v", got, want)
+	}
+	none, err := talosStack().PoolVariables(PoolOverrides{})
+	if err != nil || len(none) != 0 {
+		t.Errorf("empty overrides = %v, %v; want none", none, err)
 	}
 }
 
@@ -376,7 +423,9 @@ func TestTinkerbellTalosStack_RendersLiveClass(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, p := range talosPools() {
-		opts.Class.Workers[p.Class] = stack.WorkerClass(c, p)
+		if opts.Class.Workers[p.Class], err = stack.WorkerClass(c, p); err != nil {
+			t.Fatal(err)
+		}
 	}
 	opts.Recorded = in.Recorded
 	gen := NewManifestGenerator(staticKindResolver{talosLiveCatalog(t)})
@@ -406,6 +455,9 @@ func TestTinkerbellTalosStack_RendersLiveClass(t *testing.T) {
 			t.Errorf("%s: not rendered under its live name (a rename rolls its machines)", key)
 			continue
 		}
+		if got.GetKind() == "ClusterClass" {
+			got = withoutWorkerClass(t, got, PlaceholderWorkerClass)
+		}
 		compared[key] = true
 		liveSpec, _, _ := unstructured.NestedMap(liveObj.Object, "spec")
 		gotSpec, _, _ := unstructured.NestedMap(got.Object, "spec")
@@ -419,11 +471,45 @@ func TestTinkerbellTalosStack_RendersLiveClass(t *testing.T) {
 			)
 		}
 	}
+	// Beyond the live objects, only the placeholder's two templates: the one
+	// change importing talos plans (design §10).
+	var extra []string
 	for key, o := range byName {
 		if o.GetKind() != "Cluster" && !compared[key] {
-			t.Errorf("%s: rendered, but the live cluster has no such object", key)
+			extra = append(extra, key)
 		}
 	}
+	slices.Sort(extra)
+	placeholder := []string{
+		"TalosConfigTemplate/talos-" + PlaceholderWorkerClass + "-",
+		"TinkerbellMachineTemplate/talos-" + PlaceholderWorkerClass + "-",
+	}
+	if len(extra) != 2 || !strings.HasPrefix(extra[0], placeholder[0]) ||
+		!strings.HasPrefix(extra[1], placeholder[1]) {
+		t.Errorf("rendered beyond the live objects: %v, want only the placeholder's templates %v", extra, placeholder)
+	}
+}
+
+// withoutWorkerClass is class with the named worker class entry removed; it
+// fails the test when there is none.
+func withoutWorkerClass(t *testing.T, class *unstructured.Unstructured, name string) *unstructured.Unstructured {
+	t.Helper()
+	out := class.DeepCopy()
+	mds, _, _ := unstructured.NestedSlice(out.Object, "spec", "workers", "machineDeployments")
+	kept := mds[:0]
+	found := false
+	for _, md := range mds {
+		if entry, _ := md.(map[string]any); entry["class"] == name {
+			found = true
+			continue
+		}
+		kept = append(kept, md)
+	}
+	if !found {
+		t.Fatalf("ClusterClass %s has no worker class %s", class.GetName(), name)
+	}
+	_ = unstructured.SetNestedSlice(out.Object, kept, "spec", "workers", "machineDeployments")
+	return out
 }
 
 // canonicalJSON is v as encoding/json writes it (map keys sorted), through
