@@ -21,7 +21,9 @@ type TinkerbellTalosStack struct {
 	Talos TalosSettings
 	// InstallTask is the Tinkerbell Task that installs Talos; "" is
 	// "<cluster>-install".
-	InstallTask  string
+	InstallTask string
+	// Actions are the Talos Tinkerbell actions the install Task runs.
+	Actions      TinkerbellActions
 	Addresses    AddressPool
 	ControlPlane TinkerbellTalosControlPlane
 }

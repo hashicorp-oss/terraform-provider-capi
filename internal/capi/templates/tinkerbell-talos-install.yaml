@@ -1,7 +1,8 @@
 # The tinkerbell_talos stack's install Task, moved here from
 # examples/talos-tinkerbell-cluster/templates/task-talos-install.yaml: under
-# capi_cluster v7 the stack renders it (design §5.2), and build step 2 embeds
-# this file. Until then nothing reads it. The talos example's v7 plan
+# capi_cluster v7 the stack renders it (design §5.2): it is embedded, and
+# TinkerbellTalosStack.InstallTaskObject fills the ${...} values (only those
+# five; another is an error). The talos example's v7 plan
 # (docs/superpowers/specs/2026-12-03-talos-example-v7-plan.md) records how
 # the live Task differs from it.
 #
@@ -12,7 +13,7 @@
 # CAPI to roll out. A Workflow copies the Task when it starts, so an edit
 # reaches the next provisioning only.
 #
-# Rendered twice: terraform's templatefile fills the dollar-brace values, then
+# Rendered twice: InstallTaskObject fills the dollar-brace values, then
 # Tinkerbell renders each string field on its own as a Go template (Sprig's
 # hermetic functions) with v1alpha2 data: .hardware, .workflow, .task,
 # .metadata_url. A field is rendered after YAML parsing, so a directive must
