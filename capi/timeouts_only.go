@@ -27,9 +27,10 @@ import (
 // it that does not replace the resource (the connection; on capi_object the
 // name and namespace too) is recorded the same way: an import that connected
 // through a kubeconfig context where the configuration passes
-// capi_cluster.<name>.ref, a sensitivity mark, a moved kubeconfig. A
-// connection not known until apply is the exception: its cluster is being
-// created or replaced, and the object has to be applied to it. A recorded
+// capi_cluster.<name>.ref, a sensitivity mark, a moved kubeconfig, a
+// rotated token. A reference whose name or namespace is not known until
+// apply is the exception: its cluster is being created or replaced, and the
+// object has to be applied to it (sameClusterPlanned). A recorded
 // connection that reaches another management cluster shows on the next
 // refresh, where the object is not found and the plan creates it.
 
@@ -107,10 +108,8 @@ func timeoutsOnlyPlan(plan, state, config tftypes.Value) (tftypes.Value, bool, e
 	if plan.IsNull() || state.IsNull() || plan.Equal(state) {
 		return plan, false, nil
 	}
-	if c, _, err := tftypes.WalkAttributePath(plan, recordOnlyCluster); err == nil {
-		if cv, ok := c.(tftypes.Value); ok && !cv.IsFullyKnown() {
-			return plan, false, nil
-		}
+	if !sameClusterPlanned(plan, state) {
+		return plan, false, nil
 	}
 	kept, err := carryComputedOver(plan, state, config)
 	if err != nil {
@@ -121,6 +120,39 @@ func timeoutsOnlyPlan(plan, state, config tftypes.Value) (tftypes.Value, bool, e
 		return plan, false, err
 	}
 	return kept, true, nil
+}
+
+// sameClusterPlanned reports whether the planned cluster reference is the
+// state's cluster: fully known, or with its name and namespace known and
+// equal to the state's (B4: capi_cluster plans its ref with only the token
+// unknown on an update). A name or namespace not known until apply, or a
+// reference unknown as a whole, is a cluster being created or replaced.
+func sameClusterPlanned(plan, state tftypes.Value) bool {
+	c, _, err := tftypes.WalkAttributePath(plan, recordOnlyCluster)
+	if err != nil {
+		return true // no cluster attribute
+	}
+	cv, ok := c.(tftypes.Value)
+	if !ok || cv.IsFullyKnown() {
+		return true
+	}
+	for _, field := range []string{"name", "namespace"} {
+		p := recordOnlyCluster.WithAttributeName(field)
+		planned, _, err := tftypes.WalkAttributePath(plan, p)
+		if err != nil {
+			return false
+		}
+		prior, _, err := tftypes.WalkAttributePath(state, p)
+		if err != nil {
+			return false
+		}
+		pv, okP := planned.(tftypes.Value)
+		sv, okS := prior.(tftypes.Value)
+		if !okP || !okS || !pv.IsKnown() || pv.IsNull() || !pv.Equal(sv) {
+			return false
+		}
+	}
+	return true
 }
 
 // planTimeoutsOnly is the ModifyPlan of the object resources: an update that

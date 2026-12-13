@@ -278,19 +278,27 @@ func TestClusterOnly_PlansAndAppliesNothingElse(t *testing.T) {
 				t.Errorf("state = %v, want exactly the plan", resp.State.Raw)
 			}
 
-			// A connection not known until apply belongs to a cluster being
+			unknownAt := func(steps ...string) tftypes.Value {
+				return withClusterAt(
+					t,
+					configOf(t, s, priorRaw),
+					func(typ tftypes.Type) tftypes.Value {
+						return tftypes.NewValue(typ, tftypes.UnknownValue)
+					},
+					steps...,
+				)
+			}
+			// B4: a connection not known until apply, under the same name
+			// and namespace, is the same cluster (a rotated token).
+			planned = planChange(t, c.typeName, s, priorRaw, unknownAt("connection"))
+			if attrAt(t, planned, path.Root("last_operation")).IsUnknown() {
+				t.Error("an unknown connection to the same cluster must be record-only")
+			}
+			// A reference unknown as a whole belongs to a cluster being
 			// created or replaced: the object has to be applied to it.
-			unknown := withClusterAt(
-				t,
-				configOf(t, s, priorRaw),
-				func(typ tftypes.Type) tftypes.Value {
-					return tftypes.NewValue(typ, tftypes.UnknownValue)
-				},
-				"connection",
-			)
-			planned = planChange(t, c.typeName, s, priorRaw, unknown)
+			planned = planChange(t, c.typeName, s, priorRaw, unknownAt())
 			if !attrAt(t, planned, path.Root("last_operation")).IsUnknown() {
-				t.Error("an unknown connection must plan an ordinary update")
+				t.Error("an unknown reference must plan an ordinary update")
 			}
 		})
 	}
@@ -310,5 +318,120 @@ func TestClusterOnly_ObjectIgnoresTheClusterName(t *testing.T) {
 		if attrName != "cluster" && !got.Equal(want) {
 			t.Errorf("%s planned %v, want the state's %v", attrName, got, want)
 		}
+	}
+}
+
+// refPlan builds values of a resource with a v7-shaped cluster reference.
+func refPlan() (func(name, namespace, token any, timeouts, status any) tftypes.Value, tftypes.Object) {
+	ref := tftypes.Object{AttributeTypes: map[string]tftypes.Type{
+		"name":           tftypes.String,
+		"namespace":      tftypes.String,
+		"endpoint":       tftypes.String,
+		"ca_certificate": tftypes.String,
+		"token":          tftypes.String,
+	}}
+	typ := tftypes.Object{AttributeTypes: map[string]tftypes.Type{
+		"cluster":  ref,
+		"timeouts": tftypes.String,
+		"status":   tftypes.String,
+	}}
+	return func(name, namespace, token any, timeouts, status any) tftypes.Value {
+		return tftypes.NewValue(typ, map[string]tftypes.Value{
+			"cluster": tftypes.NewValue(ref, map[string]tftypes.Value{
+				"name":           tftypes.NewValue(tftypes.String, name),
+				"namespace":      tftypes.NewValue(tftypes.String, namespace),
+				"endpoint":       tftypes.NewValue(tftypes.String, "https://10.1.40.10:6443"),
+				"ca_certificate": tftypes.NewValue(tftypes.String, "ca"),
+				"token":          tftypes.NewValue(tftypes.String, token),
+			}),
+			"timeouts": tftypes.NewValue(tftypes.String, timeouts),
+			"status":   tftypes.NewValue(tftypes.String, status),
+		})
+	}, ref
+}
+
+// B4: capi_cluster plans its ref with only the token unknown on an update;
+// a pool whose ref changes in that alone is the same cluster, recorded.
+func TestTimeoutsOnlyPlan_TokenRotationIsRecordOnly(t *testing.T) {
+	val, _ := refPlan()
+	unknown := tftypes.UnknownValue
+	state := val("talos", "tinkerbell", "a", nil, "Ready")
+	config := val("talos", "tinkerbell", unknown, nil, nil)
+	kept, only, err := timeoutsOnlyPlan(
+		val("talos", "tinkerbell", unknown, nil, unknown), state, config)
+	if err != nil || !only {
+		t.Fatalf("a rotated token: only = %v, err = %v", only, err)
+	}
+	if want := val("talos", "tinkerbell", unknown, nil, "Ready"); !kept.Equal(want) {
+		t.Errorf("plan = %v, want the state's status and the unknown token", kept)
+	}
+}
+
+func TestTimeoutsOnlyPlan_UnknownNameStillApplies(t *testing.T) {
+	val, ref := refPlan()
+	unknown := tftypes.UnknownValue
+	state := val("talos", "tinkerbell", "a", nil, "Ready")
+	if _, only, _ := timeoutsOnlyPlan(
+		val(unknown, "tinkerbell", unknown, nil, unknown), state,
+		val(unknown, "tinkerbell", unknown, nil, nil)); only {
+		t.Error("an unknown name is a cluster being created: an ordinary update")
+	}
+	if _, only, _ := timeoutsOnlyPlan(
+		val("talos", unknown, unknown, nil, unknown), state,
+		val("talos", unknown, unknown, nil, nil)); only {
+		t.Error("an unknown namespace is a cluster being created: an ordinary update")
+	}
+	// A replaced capi_cluster plans its whole ref unknown.
+	whole := func(status any) tftypes.Value {
+		typ := state.Type().(tftypes.Object)
+		return tftypes.NewValue(typ, map[string]tftypes.Value{
+			"cluster":  tftypes.NewValue(ref, unknown),
+			"timeouts": tftypes.NewValue(tftypes.String, nil),
+			"status":   tftypes.NewValue(tftypes.String, status),
+		})
+	}
+	if _, only, _ := timeoutsOnlyPlan(whole(unknown), state, whole(nil)); only {
+		t.Error("a wholly unknown ref is a cluster being replaced: an ordinary update")
+	}
+}
+
+// B4 on the pool itself: an update whose cluster reference changes in its
+// connection alone records the plan without reaching the cluster.
+func TestNodePool_ConnectionChangeRecordsWithoutConnecting(t *testing.T) {
+	ctx := context.Background()
+	s := schemaOf(t, NewNodePoolResource())
+	prior := nullNodePoolModel()
+	prior.ID = types.StringValue("tinkerbell/talos/amd64")
+	prior.Name = types.StringValue("amd64")
+	prior.Class = types.StringValue("amd64")
+	prior.ObjectName = types.StringValue("talos-amd64-abcde")
+	prior.Cluster = clusterRefValue(t, "talos", "tinkerbell", connectionModel{
+		Kubeconfig:     types.StringValue("old"),
+		Kubernetes:     types.ObjectNull(kubernetesConfigAttrTypes()),
+		Endpoint:       types.StringNull(),
+		Secrets:        types.MapNull(types.StringType),
+		SecretsCluster: types.StringNull(),
+	})
+	planned := prior
+	planned.Cluster = clusterRefValue(t, "talos", "tinkerbell", connectionModel{
+		Kubeconfig:     types.StringValue("rotated"),
+		Kubernetes:     types.ObjectNull(kubernetesConfigAttrTypes()),
+		Endpoint:       types.StringNull(),
+		Secrets:        types.MapNull(types.StringType),
+		SecretsCluster: types.StringNull(),
+	})
+	priorRaw, plannedRaw := modelRaw(t, s, &prior), modelRaw(t, s, &planned)
+	failingObjectClient(t)
+	resp := &resource.UpdateResponse{State: tfsdk.State{Schema: s, Raw: priorRaw}}
+	(&nodePoolResource{}).Update(ctx, resource.UpdateRequest{
+		Config: tfsdk.Config{Schema: s, Raw: plannedRaw},
+		Plan:   tfsdk.Plan{Schema: s, Raw: plannedRaw},
+		State:  tfsdk.State{Schema: s, Raw: priorRaw},
+	}, resp)
+	if resp.Diagnostics.HasError() {
+		t.Fatalf("a connection-only update must not connect: %v", resp.Diagnostics)
+	}
+	if !resp.State.Raw.Equal(plannedRaw) {
+		t.Errorf("state = %v, want exactly the plan", resp.State.Raw)
 	}
 }
