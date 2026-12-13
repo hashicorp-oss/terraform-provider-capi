@@ -3,32 +3,28 @@ output "node_variants" {
   value       = local.node_variants
 }
 
-output "worker_deployments" {
-  description = "Derived worker groups: variant, replicas or autoscaling bounds, schematic and patches."
-  value       = local.worker_deployments
+output "node_pools" {
+  description = "Derived node pools: variant, machines, replicas or autoscaling bounds, schematic and patches."
+  value       = { for name, p in local.pools : name => merge(p, { machines = keys(p.machines) }) }
 }
 
 # The outputs name what the configuration decides and what stays put once the
-# cluster exists. The observations (the Cluster's conditions, each group's
-# replica counts) are left out on purpose: an output that carries them
-# changes whenever a machine reboots or is remediated, and every such plan
-# then reports "Changes to Outputs" for a cluster nothing was changed on.
-# Read them where they live: capi_cluster.this.status and
-# capi_machine_deployment.worker[*].status in the state, or the capi_cluster
-# data source.
+# cluster exists. Observations (the Cluster's conditions, machine phases,
+# each pool's replica counts) are in no resource's state under v7: read them
+# from the capi_cluster data source.
 output "cluster" {
   description = "The Cluster: id (namespace/name) and API endpoint."
   value = {
     id       = capi_cluster.this.id
-    endpoint = capi_cluster.this.status.endpoint
+    endpoint = capi_cluster.this.endpoint
   }
 }
 
 output "machine_deployments" {
-  description = "Realised MachineDeployment per worker group."
+  description = "Realised MachineDeployment per node pool."
   value = {
-    for name, md in capi_machine_deployment.worker : name => {
-      object_name = md.object_name
+    for name, pool in capi_node_pool.worker : name => {
+      object_name = pool.object_name
     }
   }
 }
@@ -49,7 +45,7 @@ output "bgp" {
 }
 
 output "ref" {
-  description = "capi_cluster.this.ref: for resources and modules that build from the cluster outside this one, such as modules/cluster-credentials (the kubeconfig and Talos secrets, ephemeral)."
+  description = "capi_cluster.this.ref (name, namespace, endpoint, CA certificate and the scoped token): for resources and modules that build from the cluster outside this one, such as modules/cluster-credentials (the kubeconfig and Talos secrets, ephemeral)."
   value       = capi_cluster.this.ref
   sensitive   = true
 }
@@ -71,7 +67,7 @@ output "versions" {
 }
 
 output "talos_patches" {
-  description = "The Talos configuration patches as the class variables carry them: the control planes' (BGP documents included) and the workers' before each group's extra_patches. For `talosctl validate` or a diff against a node's config."
+  description = "The Talos configuration patches as the stack's class variables carry them: the control planes' (BGP documents included) and the workers' before each group's extra_patches. For `talosctl validate` or a diff against a node's config."
   value = {
     control_plane = concat(local.control_plane_patches, local.bgp_patches)
     worker        = local.worker_patches

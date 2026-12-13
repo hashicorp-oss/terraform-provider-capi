@@ -1,8 +1,14 @@
+# The tinkerbell_talos stack's install Task, moved here from
+# examples/talos-tinkerbell-cluster/templates/task-talos-install.yaml: under
+# capi_cluster v7 the stack renders it (design §5.2), and build step 2 embeds
+# this file. Until then nothing reads it. The talos example's v7 plan
+# (docs/superpowers/specs/2026-12-03-talos-example-v7-plan.md) records how
+# the live Task differs from it.
+#
 # The install, as a Tinkerbell v1alpha2 Task: the staged flow of
 # template-data.yaml (image2disk, taloscmdline, talosmeta, reboot), for every
 # machine class. The control plane and every MachineDeployment name it in
-# tasks[].taskRef (locals.tf), so editing it never changes a
-# TinkerbellMachineTemplate. That means no template rotation and nothing for
+# tasks[].taskRef, so editing it never changes a TinkerbellMachineTemplate. That means no template rotation and nothing for
 # CAPI to roll out. A Workflow copies the Task when it starts, so an edit
 # reaches the next provisioning only.
 #
@@ -117,13 +123,18 @@ spec:
     # entrypoint, which would replace waitdaemon and reboot before the action
     # reports success. args become the container's cmd, which is what
     # waitdaemon passes on to IMAGE: the v1alpha1 command list behaved the same.
+    #
+    # IMAGE is waitdaemon's own image, so the action pulls one image, and the
+    # retries and timeout are what talos runs (adopted from its live Task,
+    # 2026-12-13).
     - name: reboot
       image: ghcr.io/jacobweinstock/waitdaemon:0.4.3
-      timeoutSeconds: 90
+      timeoutSeconds: 300
+      retries: 3
       namespaces:
         pid: host
       env:
-        IMAGE: alpine:3.22
+        IMAGE: ghcr.io/jacobweinstock/waitdaemon:0.4.3
         WAIT_SECONDS: "10"
         CONTAINER_RUNTIME: nerdctl
       volumes:

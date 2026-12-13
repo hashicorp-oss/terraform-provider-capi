@@ -1,6 +1,6 @@
 # Pivot mode: stand the cluster up through a disposable Fedora CoreOS node
-# instead of managing it on an existing management cluster (var.bootstrap,
-# null by default). capi_cluster.this becomes self-managed and runs the pivot:
+# instead of importing the running one (var.bootstrap, null by default).
+# capi_cluster.this is created self-hosted and runs the pivot:
 #
 #   1. The provider takes the stock Fedora CoreOS live ISO and writes into the
 #      areas it reserves for them, in pure Go, an Ignition config and kernel
@@ -15,12 +15,13 @@
 #   2. The provider reaches k3s over its API with the credentials it generated
 #      (no SSH), runs clusterctl init with the providers below, and waits for
 #      the node's Tinkerbell.
-#   3. The management manifests go on: the IPAM instance and pool, the install
-#      Task, Cilium, the seed control plane's Hardware with its BMC Secret, and
-#      the cluster's own Tinkerbell. Then the cluster objects.
-#   4. The node's Tinkerbell installs the one machine it knows, the first
-#      control plane, which matches the control-plane hardwareAffinity. The
-#      other control planes wait for Hardware the node never sees.
+#   3. The management manifests go on: the IPAM instance and pool and the
+#      cluster's own Tinkerbell; then what the stack renders: the install Task,
+#      Cilium, the seed control plane's Hardware with its BMC Secret, and the
+#      cluster objects.
+#   4. The node's Tinkerbell installs the seed control plane, which matches
+#      the control-plane hardwareAffinity. The other control planes' Hardware
+#      follows on the cluster after the move.
 #   5. Once that control plane is initialized the Cluster is paused, in-flight
 #      workflows finish, and the node's Tinkerbell is scaled to zero
 #      (coreos.workloads): nothing on the node answers DHCP any more. CAAPH
@@ -32,17 +33,15 @@
 #      manifests again on the cluster, then the node's media is ejected and the
 #      node powered off.
 #
-# After the create, every other Hardware (the bootstrap machine among them)
-# and the worker groups build from capi_cluster.this.ref on the cluster
-# itself, whose Tinkerbell provisions the remaining control planes and the
-# workers.
+# After the create the node pools build from capi_cluster.this.ref on the
+# cluster itself, whose Tinkerbell provisions the remaining control planes and
+# the workers, the bootstrap machine among them.
 
 variable "bootstrap" {
   description = <<-EOT
     Stand the cluster up through a disposable Fedora CoreOS node and pivot
-    into it, instead of managing it on the existing management cluster
-    var.management names. Null (the default) keeps that management cluster,
-    and import.tf adopts the live objects.
+    into it. Null (the default) imports the running cluster instead
+    (import.tf).
 
     `machine` is the node (from control_plane_nodes or worker_nodes) whose BMC
     boots the live ISO; it must not be the first control plane, which the node
@@ -58,7 +57,7 @@ variable "bootstrap" {
     manual. `ssh_authorized_key` (or
     `ssh_authorized_key_file`; a .tfvars file cannot call file()) lets you log
     in to the node as `core` while debugging: the provider never uses SSH.
-    `boot` is passed to management.bootstrap.boot.
+    `boot` is passed to capi_cluster's bootstrap.coreos.boot.
   EOT
   type = object({
     machine = string
@@ -91,12 +90,10 @@ variable "bootstrap" {
 locals {
   pivot = var.bootstrap != null
 
-  # The one machine the node's Tinkerbell installs: the first control plane.
-  # Its Hardware is a management manifest of the cluster, so it exists on the
-  # node before the cluster objects and moves to the cluster after.
-  seed_node = local.pivot ? var.control_plane_nodes[0].name : null
-
-  bootstrap_node_spec = local.pivot ? try(local.nodes[var.bootstrap.machine], null) : null
+  # The machine whose BMC boots the ISO, as a machine of the cluster or of a
+  # pool: the provider takes its MAC and BMC from here, so the bootstrap does
+  # not depend on the pool that later owns its Hardware.
+  bootstrap_machine = local.pivot ? try(merge(local.machines[var.bootstrap.machine], { name = var.bootstrap.machine }), null) : null
 
   # A debugging login for `core`, given as content or read from a file;
   # null when neither is set.
@@ -108,9 +105,10 @@ locals {
 
 # The CAPI providers, installed on the node and again on the cluster before
 # the move: the releases and fetch URLs talos runs (cluster-bootstrap's
-# cluster-api-operator module).
+# cluster-api-operator module). Null for an imported cluster, whose providers
+# capi_cluster never touches: talos's stay with Cluster API Operator.
 locals {
-  capi_providers = {
+  capi_providers = !local.pivot ? null : {
     core = {
       "cluster-api" = {
         version = "v1.14.4"
@@ -164,18 +162,17 @@ locals {
   }
 
   coreos_bootstrap = local.pivot ? {
-    type = "coreos"
-    # Its BMC boots the ISO; the inventory entry below supplies it.
-    machine = var.bootstrap.machine
-    # A failed run keeps what exists and the next apply continues from
-    # status.phase.
+    # A failed run keeps what exists and the next apply continues from the
+    # cluster's phase.
     on_failure = "resume"
-    boot       = var.bootstrap.boot
     coreos = {
-      iso      = var.bootstrap.iso
+      # Its BMC boots the ISO.
+      machine  = local.bootstrap_machine
       address  = var.bootstrap.address
+      iso      = var.bootstrap.iso
       serve    = var.bootstrap.serve
       upload   = var.bootstrap.upload ? true : null
+      boot     = var.bootstrap.boot
       ignition = local.bootstrap_ignition
       # What bootstrap_ignition starts: waited for before the cluster
       # objects, scaled to zero in the handover.
@@ -183,27 +180,6 @@ locals {
         { namespace = "tinkerbell", selector = "app.kubernetes.io/instance=tinkerbell" },
       ]
     }
-  } : null
-
-  # The bootstrap machine's BMC, for the provider to boot the ISO. manage = false:
-  # its Hardware is a capi_object like every other node's, created once the
-  # cluster manages itself.
-  bootstrap_inventory = local.pivot ? {
-    manage = false
-    machine = [{
-      hostname = var.bootstrap.machine
-      network = {
-        ip_address  = var.bootstrap.address
-        netmask     = var.netmask
-        gateway     = var.gateway_ip
-        mac_address = try(local.bootstrap_node_spec.interfaces[0].mac, "")
-      }
-      bmc = try(local.bootstrap_node_spec.bmc.auth, null) == null ? null : {
-        address  = local.bootstrap_node_spec.bmc.port == null ? local.bootstrap_node_spec.bmc.host : "${local.bootstrap_node_spec.bmc.host}:${local.bootstrap_node_spec.bmc.port}"
-        username = local.bootstrap_node_spec.bmc.auth.username
-        password = local.bootstrap_node_spec.bmc.auth.password
-      }
-    }]
   } : null
 }
 
@@ -251,7 +227,7 @@ locals {
       # {{ .metadata_url }} in the install Task's talos.config URL: tootles on
       # tinkerbell_ip. Without it the binary takes the pod's address.
       tinkController = { metadataURL = "http://${var.tinkerbell_ip}:7080" }
-      # Serves /nocloud/<lookupID>/, the path that URL names (locals.tf).
+      # Serves /nocloud/<lookupID>/, the path that URL names (the stack's install Task).
       tootles = { instanceEndpoint = true }
       globals = { enableCRDMigrations = true }
     }
@@ -310,28 +286,9 @@ locals {
   } : null
 }
 
-# The seed control plane on the node: a management manifest of
-# capi_cluster.this, so it exists before the cluster objects and moves to the
-# cluster with it, as the credentials do (ipam.tf, hardware.tf).
 locals {
-  seed_hardware = local.pivot ? {
-    apiVersion = "tinkerbell.org/v1alpha2"
-    kind       = "Hardware"
-    metadata = {
-      name        = local.seed_node
-      namespace   = var.namespace
-      labels      = local.hardware[local.seed_node].labels
-      annotations = local.hardware[local.seed_node].annotations
-    }
-    # The network interfaces too: smee netboots only a MAC some Hardware
-    # lists. In the form that is safe to re-apply (hardware.tf).
-    spec = merge(local.hardware[local.seed_node].spec, {
-      networkInterfaces = local.hardware_network[local.seed_node]
-    })
-  } : null
-
-  # Both null without a pivot; cluster.tf drops nulls.
-  pivot_manifests = [local.seed_hardware, local.tinkerbell_cluster_proxy]
+  # Null without a pivot; cluster.tf drops nulls.
+  pivot_manifests = [local.tinkerbell_cluster_proxy]
 }
 
 # What the bootstrap node runs besides k3s, as an Ignition config the provider

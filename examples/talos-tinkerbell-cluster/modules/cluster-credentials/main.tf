@@ -1,5 +1,5 @@
-# A Talos cluster's credentials, read through its ref for the length of a run
-# and never written to state: the kubeconfig the root module configures its
+# A Talos cluster's credentials, read through its ref's scoped token for the
+# length of a run and never written to state: the kubeconfig the root module configures its
 # providers with, and the Cluster API root secrets in the shapes
 # cluster-bootstrap's core module takes them (its base chart keeps the
 # <cluster>-talos, -talosconfig, -ca and -kubeconfig Secrets).
@@ -7,9 +7,10 @@
 # What cluster-bootstrap's secrets and bootstrap modules produced: there, the
 # machine secrets were generated once and kept in 1Password, and the
 # kubeconfig came from the Talos provider. Here they are what the cluster
-# itself holds: CACPPT generates them for a cluster it creates (the Kairos
-# pivot moves them with the cluster), and on talos they are the ones
-# cluster-bootstrap seeded. Handing core the values the cluster already has
+# itself holds: CACPPT generates them for a cluster it creates (the pivot
+# moves them with the cluster), and on talos they are the ones
+# cluster-bootstrap seeded. The token's Role must grant these Secrets: a Role
+# narrowed to the kinds the stack renders would refuse every read here. Handing core the values the cluster already has
 # keeps its base chart's re-render, on a secrets_revision bump, a no-op.
 #
 # A child module because ephemeral outputs are not allowed in a root one:
@@ -33,8 +34,8 @@ variable "cluster" {
   nullable    = false
 }
 
-# The provider's connection for the run: the <cluster>-kubeconfig Secret when
-# there is one, else a short-lived certificate derived from the root secrets.
+# The provider's connection for the run: the <cluster>-kubeconfig Secret
+# Cluster API writes, as clusterctl get kubeconfig reads it.
 ephemeral "capi_kubeconfig" "this" {
   cluster = var.cluster
 }

@@ -1,0 +1,7 @@
+# Renders the Kubernetes objects it is given in `objects`, one document each:
+# how this module hands helm the objects it computes (bgp.tf).
+apiVersion: v2
+name: manifests
+description: The objects in .Values.objects, as they are given.
+type: application
+version: 0.1.0

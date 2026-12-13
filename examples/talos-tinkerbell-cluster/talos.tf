@@ -1,7 +1,7 @@
 # The Talos machine configuration every control plane and worker group is
 # given: cluster-bootstrap's modules/data-lookup/modules/config-patches, with
-# the values talos runs as defaults, so the class variables render to the
-# strings the live Cluster carries.
+# the values talos runs as defaults, so the stack's class variables render to
+# the strings the live Cluster carries.
 #
 # The rest of data-lookup has no counterpart. CABPT registers each
 # TalosConfig's imageFactory (var.image_factory, worker_deployments[*]) with
@@ -325,7 +325,7 @@ locals {
 # The patches as each role receives them: the v1alpha1 patch, then one patch
 # per document (a single blob would be read as one v1alpha1 config), keys
 # unquoted. The control planes add extra_patches and the BGP documents
-# (bgp.tf, appended in class.tf); a worker group adds its own extra_patches.
+# (bgp.tf, appended in cluster.tf); a worker group adds its own extra_patches.
 locals {
   # yamlencode quotes every key; the Talos config bundle wants bare ones.
   control_plane_patches = [

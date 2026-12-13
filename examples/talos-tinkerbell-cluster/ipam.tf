@@ -1,16 +1,19 @@
 # Cluster API IPAM for node addresses, backed by the UniFi controller.
 #
-# CAPT claims each machine's address from the IPPool named in the machine
-# templates' addressFromPool and writes it into the Hardware's DHCP
-# reservation; the IPAM provider reserves the same address as a fixed-IP
-# client on the UniFi network containing the pool. All three objects live in
-# the machines' namespace: the claim's poolRef carries no namespace, and the
-# provider reads the credentials Secret from the pool's.
+# CAPT claims each machine's address from the IPPool capi_cluster.this names
+# in addresses.pool (the stack writes it into every machine template's
+# addressFromPool) and writes it into the Hardware's DHCP reservation; the
+# IPAM provider reserves the same address as a fixed-IP client on the UniFi
+# network containing the pool. All three objects live in the machines'
+# namespace: the claim's poolRef carries no namespace, and the provider reads
+# the credentials Secret from the pool's.
 #
-# The UniFi Instance, its credentials and the IPPool are management objects
+# The UniFi Instance, its credentials and the IPPool are environment objects
 # the cluster needs before its first machine claims an address: they are
 # manifests of capi_cluster.this (cluster.tf), applied ahead of the cluster
-# objects and owned with it, the credentials as a sensitive one.
+# objects and owned with it, the credentials as a sensitive one. The provider
+# does not read the pool, so the checks against node_ip_range stay in this
+# module (cluster.tf).
 locals {
   # The provider rejects a Secret without "apiKey".
   unifi_credentials = {

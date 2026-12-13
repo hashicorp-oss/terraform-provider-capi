@@ -21,10 +21,12 @@ variable "namespace" {
 }
 
 # Same shape as modules/cluster in cluster-bootstrap, so callers pass the same
-# values. interfaces[*] seeds the Hardware's networkInterfaces at create
-# (hardware.tf): `ip` pins the address, `ipxe_binary` the iPXE build smee offers.
+# values. Each node becomes a machine of capi_cluster's control_plane or of a
+# capi_node_pool (locals.tf); the primary interface's `ip` pins its address
+# and `ipxe_binary` picks the iPXE build smee offers, where iPXE's own driver
+# cannot take the NIC from the firmware (the X550: snp-x86_64.efi).
 variable "control_plane_nodes" {
-  description = "Control-plane machines. The first one already runs the cluster (it was stood up outside CAPI) and is adopted rather than imaged."
+  description = "Control-plane machines. In pivot mode the first one is the seed the bootstrap node installs."
   type = list(object({
     name         = string
     machine_type = string
@@ -42,7 +44,8 @@ variable "control_plane_nodes" {
       port         = number
       insecure_tls = optional(bool, false)
       boot_mode    = optional(string, "UEFI")
-      # Merged over the default Redfish-over-gofish options (hardware.tf).
+      # intelAMT selects the Intel AMT protocol (locals.tf); the provider
+      # renders the rest.
       provider_options = optional(object({
         preferredOrder = optional(list(string))
         intelAMT = optional(object({
@@ -83,7 +86,8 @@ variable "worker_nodes" {
       port         = number
       insecure_tls = optional(bool, false)
       boot_mode    = optional(string, "UEFI")
-      # Merged over the default Redfish-over-gofish options (hardware.tf).
+      # intelAMT selects the Intel AMT protocol (locals.tf); the provider
+      # renders the rest.
       provider_options = optional(object({
         preferredOrder = optional(list(string))
         intelAMT = optional(object({
@@ -171,8 +175,8 @@ variable "bgp" {
     `cilium_peering` also delivers Cilium's side (CiliumBGPClusterConfig,
     CiliumBGPPeerConfig, CiliumBGPAdvertisement, and with
     `load_balancer_cidrs` the CiliumLoadBalancerIPPool `ip-pool`) to the
-    cluster as a ClusterResourceSet. Leave it off where something else owns
-    those objects; cluster-bootstrap's base chart renders them on talos.
+    cluster as a helm release (bgp.tf). Leave it off where something else
+    owns those objects; cluster-bootstrap's base chart renders them on talos.
 
     `load_balancer_cidrs` are the blocks Cilium hands to LoadBalancer
     Services. Each must lie inside one of `service_lb_cidrs`, or the fabric
@@ -237,19 +241,19 @@ variable "bgp" {
 
 variable "cilium" {
   description = <<-EOT
-    Installs Cilium on the cluster through CAAPH (a HelmChartProxy) when set.
-    Leave it null where something else installs Cilium; cluster-bootstrap's
-    core module does on talos.
+    Installs Cilium as the stack's CNI (capi_cluster's cni) when set. A pivot
+    needs it. Leave it null where something else installs Cilium;
+    cluster-bootstrap's core module does on talos.
 
-    The release carries what Talos needs: no kube-proxy, the API through
-    KubePrism (localhost:7445), cgroups already mounted, and the agent's
-    capabilities. It also carries a cluster-pool IPAM over pod_cidr, the prefix
-    the fabric re-originates, and the BGP control plane when bgp.enabled. The
+    The stack adds what Talos needs: no kube-proxy, the API through KubePrism
+    (localhost:7445), cgroups already mounted, and the agent's capabilities.
+    This module adds a cluster-pool IPAM over pod_cidr, the prefix the fabric
+    re-originates, and the BGP control plane when bgp.enabled (cilium.tf). The
     Talos side is in the machine configuration (talos.tf): kube-proxy off and
     the generated Flannel removed.
 
-    `values` is merged over those defaults by top-level key: a key given here
-    replaces the module's whole value for it (set `ipam`, and the pod pool
+    `values` is merged over this module's values by top-level key: a key given
+    here replaces the module's whole value for it (set `ipam`, and the pod pool
     with it is yours to restate). `version` must be a published chart tag;
     quay keeps only recent patch releases. talos runs 1.20.2.
   EOT
@@ -274,7 +278,7 @@ variable "service_cidr" {
 }
 
 variable "tinkerbell_ip" {
-  description = "IP of the Tinkerbell stack; the install Task points talos.config at tootles on it."
+  description = "IP of the Tinkerbell stack, which the bootstrap node holds in pivot mode and the cluster's own Tinkerbell takes after it."
   type        = string
   nullable    = false
 }
@@ -317,16 +321,18 @@ variable "image_factory" {
 
 variable "worker_deployments" {
   description = <<-EOT
-    Worker node groups, keyed by name. Each entry is a worker class of the
-    ClusterClass and one capi_machine_deployment. `variant` (default: the key)
-    is the tinkerbell.org/variant Hardware label its machines claim;
-    `allow_discovered` also admits auto-discovered boards without a role.
+    Worker node groups, keyed by name. Each entry is one capi_node_pool: a
+    worker class of the ClusterClass, a topology entry, and the worker nodes
+    of its variant as its machines. `variant` (default: the key) is the
+    tinkerbell.org/variant Hardware label its machines claim; every worker
+    node's variant needs an entry. `allow_discovered` also admits
+    auto-discovered boards without a role.
     `image_factory` is the group's Image Factory customization (CABPT's
     imageFactory). The group's machines get the worker configuration
     (talos.tf) followed by `extra_patches`, its own YAML documents (a
     variant's kernel modules or links, say). `replicas` defaults to the worker nodes
     of the variant; with `autoscaling.enabled` the cluster autoscaler owns the
-    count. Every group installs with the same Task (templates/task-talos-install.yaml).
+    count. Every group installs with the stack's install Task.
   EOT
   type = map(object({
     variant          = optional(string)
@@ -386,7 +392,7 @@ variable "unifi_api_key" {
 }
 
 variable "management" {
-  description = "The management cluster holding the Cluster: a kubeconfig file and context (`management.kubernetes` of capi_cluster). talos manages itself, so this is its own admin context. Every other resource reaches it through capi_cluster.this.ref."
+  description = "The kubeconfig file and context the imports connect through (import.tf): talos's own admin context. Only the import uses it; afterwards capi_cluster reaches the cluster through the root credential the import captured, and every other resource through capi_cluster.this.ref."
   type = object({
     config_path    = string
     config_context = optional(string)
@@ -404,4 +410,11 @@ variable "rollout_strategy" {
     condition     = contains(["RollingUpdate", "OnDelete"], var.rollout_strategy)
     error_message = "rollout_strategy must be RollingUpdate or OnDelete."
   }
+}
+
+variable "bmc_credentials_version" {
+  description = "Version of the BMC credentials in control_plane_nodes and worker_nodes. The passwords are write-only: in no plan or state, sent when a machine is created and again whenever this changes. Bump it after changing a password."
+  type        = number
+  default     = 1
+  nullable    = false
 }

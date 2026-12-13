@@ -6,69 +6,51 @@ locals {
   nodes = { for node in concat(var.control_plane_nodes, var.worker_nodes) : node.name => node }
 
   # The tinkerbell.org/variant label: the Image Factory variant the node runs,
-  # which the worker classes' hardwareAffinity selects on.
+  # which each pool's worker class selects boards by.
   node_variants = { for name, node in local.nodes : name => coalesce(node.operating_system_lookup_key, node.arch) }
 
   # Nodes with an address on their primary interface; the rest draw one from
   # the pool when claimed.
   pinned_nodes = { for name, node in local.nodes : name => node if node.interfaces[0].ip != null }
 
-  # The first control-plane node already runs the cluster: its Hardware is
-  # adopted (provisioned, off PXE) instead of imaged. Not in pivot mode, where
-  # the bootstrap node's Tinkerbell images it (bootstrap.tf).
-  bootstrap_node = local.pivot ? null : try(var.control_plane_nodes[0].name, null)
+  # Each node as a machine of capi_cluster's control_plane or of a
+  # capi_node_pool: the provider renders its Hardware, its network seed and
+  # its BMC Secret from this. The inputs keep cluster-bootstrap's node shape;
+  # only the primary interface and the first disk are used, as before.
+  #
+  # The BMC password is write-only: it is in no plan or state, and the
+  # provider re-sends it when credentials_version changes. Redfish over
+  # gofish with basic auth is the default protocol (KVM-class BMCs degrade
+  # under bmclib's full provider gauntlet); a node whose provider_options
+  # name intelAMT speaks Intel AMT, on the port its BMC entry gives.
+  machines = {
+    for name, node in local.nodes : name => {
+      mac         = node.interfaces[0].mac
+      ip          = node.interfaces[0].ip
+      ipxe_binary = node.interfaces[0].ipxe_binary
+      disk        = node.disks[0].device
+      arch        = node.arch
+      variant     = local.node_variants[name]
+      bmc = node.bmc == null ? null : {
+        host                = node.bmc.host
+        port                = node.bmc.port
+        protocol            = try(node.bmc.provider_options.intelAMT, null) != null ? "intel_amt" : "redfish"
+        insecure_tls        = node.bmc.insecure_tls
+        boot_mode           = node.bmc.boot_mode
+        username            = try(node.bmc.auth.username, null)
+        password_wo         = try(node.bmc.auth.password, null)
+        credentials_version = try(node.bmc.auth, null) == null ? null : var.bmc_credentials_version
+      }
+    }
+  }
+
+  control_plane_machines = { for node in var.control_plane_nodes : node.name => local.machines[node.name] }
 }
 
-# Versions and Talos configuration
+# Versions
 locals {
   talos_version      = format("v%s", trimprefix(var.talos_version, "v"))
   kubernetes_version = format("v%s", trimprefix(var.kubernetes_version, "v"))
-
-  # imageFactory as CABPT's CRD spells it, unset parts left out so the
-  # template matches the live object field for field.
-  image_factory_specs = {
-    for name, spec in merge({ controlplane = var.image_factory }, { for n, d in var.worker_deployments : n => d.image_factory }) :
-    name => merge(
-      length(spec.extensions) > 0 ? { extensions = spec.extensions } : {},
-      length(spec.extra_kernel_args) > 0 ? { extraKernelArgs = spec.extra_kernel_args } : {},
-      spec.overlay != null ? { overlay = spec.overlay } : {},
-      spec.bootloader != null ? { bootloader = spec.bootloader } : {},
-    )
-  }
-}
-
-# The Tinkerbell v1alpha2 install Task every machine class runs by reference
-# (templates/task-talos-install.yaml). Only the deploy-level values are
-# rendered here; the {{ }} directives inside are Tinkerbell's, rendered per
-# Workflow with the machine's Hardware.
-locals {
-  # Tootles' NoCloud frontend serves the Hardware's user data (the machine
-  # configuration CABPT rendered), keyed by the Hardware's lookupID (its MAC,
-  # hardware.tf), which Tinkerbell renders into the Task per Workflow. Not
-  # tootles' plain /2009-04-04/user-data, which picks the Hardware by the
-  # request's source address: behind a Service with externalTrafficPolicy
-  # Cluster that is the address of the node holding the VIP, and on talos a
-  # re-imaged worker booted with a control plane's configuration (2026-11-09).
-  # Needs tootles' instanceEndpoint; metadata_url is tinkController's
-  # metadataURL (cluster-bootstrap's core module on talos, bootstrap.tf in
-  # pivot mode).
-  talos_config_url = "{{ .metadata_url }}/nocloud/{{ .hardware.spec.instance.lookupID }}/user-data"
-
-  install_task_name = "${var.cluster_name}-install"
-  install_task = yamldecode(templatefile("${path.module}/templates/task-talos-install.yaml", {
-    name               = local.install_task_name
-    namespace          = var.namespace
-    talos_config_url   = local.talos_config_url
-    actions_repository = var.actions.repository
-    actions_tag        = var.actions.tag
-  }))
-
-  # Every machine template runs that one Task by reference, so the Task's
-  # content can change without rotating a TinkerbellMachineTemplate.
-  install_tasks = [{
-    name    = "install"
-    taskRef = { name = local.install_task_name, namespace = var.namespace }
-  }]
 }
 
 # IPAM
@@ -85,31 +67,42 @@ locals {
   }
 }
 
-# Worker groups
+# Node pools
 locals {
-  # One worker class and one capi_machine_deployment per entry. replicas
-  # defaults to the worker nodes of the variant; autoscaling bounds default
-  # the same way and capi_machine_deployment renders the autoscaler
-  # annotations and leaves replicas to the autoscaler.
-  worker_deployments = {
+  # One capi_node_pool per worker_deployments entry: its worker class, its
+  # topology entry and the worker nodes of its variant. replicas defaults to
+  # those nodes; autoscaling bounds default the same way, and the pool then
+  # writes the autoscaler annotations and leaves replicas to the autoscaler.
+  pools = {
     for name, d in var.worker_deployments : name => {
       variant          = coalesce(d.variant, name)
       allow_discovered = d.allow_discovered
-      image_factory    = local.image_factory_specs[name]
+      image            = d.image_factory
+      machines = {
+        for node in var.worker_nodes : node.name => local.machines[node.name]
+        if local.node_variants[node.name] == coalesce(d.variant, name)
+      }
       # The worker configuration (talos.tf), then the group's own documents,
       # keys unquoted the same way.
-      strategic_patches = concat(local.worker_patches, [
+      config_patches = concat(local.worker_patches, [
         for patch in d.extra_patches : replace(replace(patch, "/\"([a-zA-Z0-9_-]+)\":/", "$1:"), "<<~EOT\n", "")
       ])
       replicas = coalesce(d.replicas, length([
-        for node in var.worker_nodes : node if coalesce(node.operating_system_lookup_key, node.arch) == coalesce(d.variant, name)
+        for node in var.worker_nodes : node if local.node_variants[node.name] == coalesce(d.variant, name)
       ]))
       autoscaling = d.autoscaling.enabled ? {
         min = d.autoscaling.min_size
         max = coalesce(d.autoscaling.max_size, length([
-          for node in var.worker_nodes : node if coalesce(node.operating_system_lookup_key, node.arch) == coalesce(d.variant, name)
+          for node in var.worker_nodes : node if local.node_variants[node.name] == coalesce(d.variant, name)
         ]))
       } : null
     }
   }
+
+  # Worker nodes no pool claims: each is a machine of exactly one pool, which
+  # renders its Hardware, so one outside every pool would have none.
+  unpooled_workers = [
+    for node in var.worker_nodes : node.name
+    if !contains([for name, d in var.worker_deployments : coalesce(d.variant, name)], local.node_variants[node.name])
+  ]
 }

@@ -161,9 +161,14 @@ locals {
 
 # Cilium's side of the peering, for a cluster whose Cilium nothing else
 # configures (cluster-bootstrap's base chart renders these objects on talos;
-# leave bgp.cilium_peering off there so they keep one owner). Applied through
-# the cluster's kubeconfig Secret once Cilium's operator has registered its
-# CRDs, which var.cilium installs (cilium.tf).
+# leave bgp.cilium_peering off there so they keep one owner). Installed by
+# helm as a local chart that renders the objects it is given, so it plans
+# with the cluster in the same configuration (proofs §5). The caller
+# configures helm from ephemeral.capi_kubeconfig (README, "Cilium"): a module
+# carries no provider block, and Terraform's mock providers cannot stand in
+# for an ephemeral resource, which the tests need. Cilium's operator must have registered the CRDs:
+# var.cilium installs it (cilium.tf), and a pivot's create returns only once
+# Cilium runs on the cluster.
 locals {
   cilium_bgp_objects = concat([
     {
@@ -234,15 +239,19 @@ locals {
   )
 }
 
-resource "capi_cluster_resource_set" "cilium_bgp" {
-  count = var.bgp.enabled && var.bgp.cilium_peering ? 1 : 0
+locals {
+  cilium_peering = var.bgp.enabled && var.bgp.cilium_peering
+}
+
+# helm upgrades the release when an object changes and uninstalls it, objects
+# and all, on destroy: the ClusterResourceSet's Reconcile strategy and prune,
+# which v7 leaves to helm (design §9).
+resource "helm_release" "cilium_bgp" {
+  count = local.cilium_peering ? 1 : 0
 
   name      = "${var.cluster_name}-cilium-bgp"
-  namespace = var.namespace
-  cluster   = capi_cluster.this.ref
-  strategy  = "Reconcile"
-  manifests = [join("---\n", [for object in local.cilium_bgp_objects : yamlencode(object)])]
-  prune     = true
-  timeouts  = { create = "30m", update = "30m" }
-
+  chart     = "${path.module}/charts/manifests"
+  namespace = "kube-system"
+  values    = [yamlencode({ objects = local.cilium_bgp_objects })]
+  wait      = false
 }

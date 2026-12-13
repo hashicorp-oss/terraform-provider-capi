@@ -1,14 +1,25 @@
 # Talos on Tinkerbell, topology cluster
 
+> **Written for capi_cluster v7, which is not built yet.** This example uses
+> the typed `tinkerbell_talos` stack and `capi_node_pool` of
+> `docs/superpowers/specs/2026-12-03-cluster-and-node-pools-design.md`; the
+> provider on this branch still has the v6 schema. What the import should
+> plan against talos, and what was checked, is in
+> `docs/superpowers/specs/2026-12-03-talos-example-v7-plan.md`. Until the
+> build, `terraform validate` and `terraform test` run against the schema
+> stub described there.
+
 This example module replaces every cluster-bootstrap module except `core` and
 `addons`: `cluster`, `node`, `data-lookup`, `secrets`, `bootstrap` and
-`user-data` (see "Replacing cluster-bootstrap's modules"). It manages a Talos
-ClusterClass on Tinkerbell, the Cluster that instantiates it, one worker group
-per Image Factory variant, UniFi-backed IPAM for node addresses, the install
-Task every machine runs, the Hardware inventory with BMCs and its network
-seed, and the Talos machine configuration every node gets. It renders all of
-it as talos runs it today, so importing the live cluster plans no change to
-any live value (see "Moving a live cluster to this module").
+`user-data` (see "Replacing cluster-bootstrap's modules"). It is one
+`capi_cluster` on the `tinkerbell_talos` stack, one `capi_node_pool` per Image
+Factory variant, UniFi-backed IPAM for node addresses, and the Talos machine
+configuration every node gets. From those inputs the provider renders the
+ClusterClass and its templates, the install Task every machine runs, and each
+machine's Hardware, BMC Secret and network seed; nothing here names a Cluster
+API object. The inputs are what talos runs today, so importing the live
+cluster renames no template and rolls no machine (see "Moving a live cluster
+to this module").
 
 The control planes run Talos native BGP, as cluster-bootstrap's config-patches
 module renders it, so the cluster endpoint answers from the first control
@@ -17,12 +28,14 @@ node instead of with the router. The module can install Cilium and deliver
 its side of the peering, or leave both to whatever already owns them (see
 "Cilium").
 
-`capi_cluster.this` is the root: it names its management cluster
-(`var.management`, a kubeconfig file and context), and every other resource
-builds from it through `cluster = capi_cluster.this.ref`. In cluster-bootstrap
-the management cluster is the cluster itself, stood up by `modules/bootstrap`
-with its providers installed by `modules/core` (CAPI Operator), so
-`management.providers` is left out and the module never touches providers.
+`capi_cluster.this` is the root, and every node pool builds from it through
+`cluster = capi_cluster.this.ref`. talos manages itself, so the cluster is
+self-hosted: it has no management connection. The import connects through
+the kubeconfig context `var.management` names, and from then on the cluster
+is reached through its own root credential, and the pools through the scoped
+token in `ref`. In cluster-bootstrap the cluster was stood up by
+`modules/bootstrap` with its providers installed by `modules/core` (CAPI
+Operator), so `providers` is left out and the module never touches providers.
 
 ```hcl
 provider "capi" {}
@@ -65,8 +78,8 @@ documents out of it: when Talos merges two patches of the same document it
 appends lists, so neighbours, addresses and the watcher's arguments would be
 doubled.
 
-Nothing else of data-lookup carries over. CABPT registers each class's
-`imageFactory` with the Image Factory and records the result in the
+Nothing else of data-lookup carries over. CABPT registers each pool's and
+the control plane's `imageFactory` with the Image Factory and records the result in the
 TalosConfig's `status.imageFactory` (`schematicID`, `installerImage`); the
 install Task writes the disk image of that installer. The Talos and
 Kubernetes versions are pinned inputs, not "latest stable" lookups.
@@ -136,19 +149,17 @@ the router. The instance is bound to a VRF and reached over a veth pair:
 
 The module covers two pieces, each opt-in:
 
-- **`cilium`** installs Cilium through a CAAPH `HelmChartProxy` in
-  `capi_cluster.this`'s `manifests.management`, with
-  Talos' requirements (kube-proxy replacement, KubePrism on
-  `localhost:7445`, Talos-mounted cgroups, the agent's capabilities), a
-  cluster-pool IPAM over `pod_cidr`, and the BGP control plane. `values`
-  replaces those by top-level key. The proxy selects the cluster by name and
-  is applied before the cluster objects: until a CNI runs no node is Ready,
-  so a `capi_helm_chart_proxy` built from the cluster would wait behind the
-  Cluster's `Available` wait and never get the chance to install. The
-  machine configuration (talos.tf) already turns kube-proxy off and removes
-  the generated Flannel.
-- **`bgp.cilium_peering`** delivers Cilium's BGP objects as a
-  `capi_cluster_resource_set`: CiliumBGPClusterConfig, CiliumBGPPeerConfig and
+- **`cilium`** is the stack's CNI (`capi_cluster`'s `cni`). The stack installs
+  it through CAAPH ahead of the Cluster, because until a CNI runs no node is
+  Ready, and merges Talos' requirements under the values: kube-proxy
+  replacement, KubePrism on `localhost:7445`, Talos-mounted cgroups, the
+  agent's capabilities. The module's values add a cluster-pool IPAM over
+  `pod_cidr` and the BGP control plane; `values` replaces those by top-level
+  key. The machine configuration (talos.tf) already turns kube-proxy off and
+  removes the generated Flannel. A pivot needs it.
+- **`bgp.cilium_peering`** delivers Cilium's BGP objects as a `helm_release`
+  of the local chart `charts/manifests`, which renders the objects it is
+  given: CiliumBGPClusterConfig, CiliumBGPPeerConfig and
   CiliumBGPAdvertisement, plus, with `bgp.load_balancer_cidrs`, the
   CiliumLoadBalancerIPPool `ip-pool`. The pool must lie inside
   `bgp.service_lb_cidrs`, and `var.bgp` rejects one that does not, because
@@ -156,6 +167,26 @@ The module covers two pieces, each opt-in:
   talos, the public /29 is re-originated but kept out of the general pool: the
   public Gateway's own /32 pool holds its address. A Service labelled
   `ip-pool=none` opts out of the general pool.
+
+  The module carries no provider block, so the caller configures helm from
+  the cluster's kubeconfig. While the cluster is being created the ephemeral
+  resource is deferred and helm plans the release as a create; the same
+  apply installs it (proofs §5):
+
+  ```hcl
+  ephemeral "capi_kubeconfig" "talos" {
+    cluster = module.talos.ref
+  }
+
+  provider "helm" {
+    kubernetes = {
+      host                   = ephemeral.capi_kubeconfig.talos.host
+      cluster_ca_certificate = ephemeral.capi_kubeconfig.talos.cluster_ca_certificate
+      client_certificate     = ephemeral.capi_kubeconfig.talos.client_certificate
+      client_key             = ephemeral.capi_kubeconfig.talos.client_key
+    }
+  }
+  ```
 
 The Talos documents and the Cilium objects are the ones cluster-bootstrap
 renders: `modules/data-lookup/modules/config-patches/bgp.tf` and the core base
@@ -176,8 +207,8 @@ Cilium peers with the router directly, cluster-bootstrap's
   until the fabric sessions reconnect on their next retry. Pick a quiet
   moment.
 - **The control planes take the documents together.** Here the documents
-  arrive through the `strategicPatches` topology variable, which the topology
-  controller patches into the TalosControlPlane. With in-place updates on,
+  arrive through the stack's `strategicPatches` class variable, which the
+  topology controller patches into the TalosControlPlane. With in-place updates on,
   CACPPT applies them to every control plane within seconds and with no
   canary. talos used `talosctl patch` one node at a time instead. To control
   the order, apply the documents by hand before the apply that lands them, as
@@ -193,29 +224,27 @@ Cilium peers with the router directly, cluster-bootstrap's
 
 | cluster-bootstrap (`kubectl_manifest` unless noted) | Here |
 | --- | --- |
-| `TinkerbellClusterTemplate` | rendered by `capi_cluster.this` from `infrastructure` |
-| `TalosControlPlaneTemplate` | rendered from `control_plane.spec` (`local.control_plane_spec`) |
-| control-plane `TinkerbellMachineTemplate` | rendered from `control_plane.machine_spec` |
-| worker `TinkerbellMachineTemplate` and `TalosConfigTemplate` per deployment | rendered from `class.workers[*]` (`local.worker_classes`) |
-| `ClusterClass` with 5 variables and 5 patches, deletion and health checks | rendered by `capi_cluster.this` from `class` (class.tf) |
-| `Cluster` with `spec.topology` and inline `workers.machineDeployments` | `capi_cluster.this` (`variables`) and `capi_machine_deployment.worker[*]` |
-| install `Task` (`templates/task-talos-install.yaml`) | `capi_cluster.this` `manifests.management` (`local.install_task`) |
+| `ClusterClass` with 5 variables and 5 patches, deletion and health checks | rendered by `capi_cluster.this` from `stack.tinkerbell_talos`; each worker class entry by its `capi_node_pool`, beside one placeholder worker class the cluster keeps (design §5.2) |
+| `TinkerbellClusterTemplate`, `TalosControlPlaneTemplate`, control-plane `TinkerbellMachineTemplate` | rendered by `capi_cluster.this` (`control_plane.rollout`, `addresses`; CACPPT's remediation defaults) |
+| worker `TinkerbellMachineTemplate` and `TalosConfigTemplate` per deployment | rendered by `capi_node_pool.worker[*]` (`variant`, `allow_discovered`) |
+| `Cluster` with `spec.topology` and inline `workers.machineDeployments` | `capi_cluster.this` (the topology variables) and one entry per `capi_node_pool.worker[*]` |
+| install `Task` (`templates/task-talos-install.yaml`) | rendered by the stack (`stack.tinkerbell_talos.tinkerbell.actions`); the template moved into the provider (`internal/capi/templates/`) |
 | UniFi `Secret` | `capi_cluster.this` `manifests.secrets` (`local.unifi_credentials`) |
 | UniFi `Instance`, `IPPool` | `capi_cluster.this` `manifests.management` (`local.unifi_instance`, `local.ip_pool`) |
-| `module.node`: v1alpha2 `Hardware` with its BMC connection | `capi_object.hardware[*]` |
-| `module.node`: BMC `<node>-auth` `Secret` | `capi_cluster.this` `manifests.secrets` (`local.bmc_secrets`) |
-| `module.node`: the network seed (`networkInterfaces`, written once at create) | `capi_object.hardware[*]` `seed` (hardware.tf), also once, under its own field manager |
+| `module.node`: v1alpha2 `Hardware` with its BMC connection | rendered from `machines`: the control planes' by `capi_cluster.this`, the workers' by their pool |
+| `module.node`: BMC `<node>-auth` `Secret` | rendered from each machine's `bmc` (the password write-only, re-sent when `bmc_credentials_version` changes) |
+| `module.node`: the network seed (`networkInterfaces`, written once at create) | rendered from `network.nodes` and each machine's `ip` and `ipxe_binary`, once, when the provider creates the Hardware |
 | `module.node`: the `talos-schematic` and `talos-version` annotations | not rendered: the Task takes both from the installer CABPT renders |
-| `module.data_lookup`: config-patches (v1alpha1 patch and 1.14 documents, both roles) | `local.control_plane_patches` and `local.worker_patches` (talos.tf) |
-| `module.data_lookup`: control-plane BGP documents | `local.bgp_documents`, appended to the `strategicPatches` variable (bgp.tf) |
+| `module.data_lookup`: config-patches (v1alpha1 patch and 1.14 documents, both roles) | `local.control_plane_patches` and `local.worker_patches` (talos.tf), passed as `talos.config_patches` |
+| `module.data_lookup`: control-plane BGP documents | `local.bgp_documents`, appended to the control planes' `config_patches` (bgp.tf) |
 | `module.data_lookup`: Image Factory schematics, `operating_systems`, version lookups | none: CABPT registers `imageFactory` (TalosConfig `status.imageFactory`); versions are pinned |
 | `module.data_lookup`: `bgp`, `local_path_volume` outputs (core, addons) | outputs `bgp` and `local_path_volume` |
 | `module.secrets`: machine secrets, talosconfig (1Password) | the cluster's own `<cluster>-talos` and `-talosconfig` Secrets, read by `modules/cluster-credentials` |
 | `module.bootstrap`: the first node (Redfish media, `talos_machine_configuration_apply`, bootstrap) | `bootstrap` (pivot mode through a Fedora CoreOS live node, bootstrap.tf) for a new cluster; nothing for a running one |
 | `module.bootstrap`: kubeconfig (root providers, core, 1Password) | `modules/cluster-credentials` (`kubernetes`, `kubeconfig`) |
 | `module.user_data` | nothing: no module calls it |
-| Cilium `helm_release` (core module) | a `HelmChartProxy` in `capi_cluster.this` `manifests.management`, opt-in (`cilium`) |
-| Cilium BGP objects and the `ip-pool` CiliumLoadBalancerIPPool (core base chart) | `capi_cluster_resource_set.cilium_bgp`, opt-in (`bgp.cilium_peering`, `bgp.load_balancer_cidrs`) |
+| Cilium `helm_release` (core module) | the stack's CNI, opt-in (`cilium`) |
+| Cilium BGP objects and the `ip-pool` CiliumLoadBalancerIPPool (core base chart) | `helm_release.cilium_bgp`, opt-in (`bgp.cilium_peering`, `bgp.load_balancer_cidrs`) |
 | kube-apiserver LoadBalancer Service on the previous endpoint (core base chart) | not rendered: it serves an existing cluster's old endpoint during a move |
 
 ## What behaves differently
@@ -226,48 +255,41 @@ Cilium peers with the router directly, cluster-bootstrap's
   template and rolls the machines that use it; the replaced one is deleted
   once nothing references it. The Talos version, schematic, strategic patches
   and IP pool are class variables, as in the original, so changing them goes
-  through the topology patches and renames no template.
-- **Node groups are their own resources.** Each topology worker entry is
-  applied under its own field manager, so adding a group never re-applies the
-  Cluster. A group's schematic and patches are overrides of the
-  `imageFactory` and `workerStrategicPatches` variables. `autoscaling` writes
-  the autoscaler min/max annotations and leaves `replicas` out. When a rollout
-  gets stuck, the wait reports each machine's failing conditions.
-- **Waits.** The original applied with 1-minute timeouts and did not wait. Here
-  `capi_cluster` waits up to 90 minutes for the Cluster's `Available` condition,
-  and each group waits up to 60 minutes for `Available` and `MachinesUpToDate`.
+  through the topology patches and renames no template. The class's worker
+  patches select every worker class (`"*"`), so a pool never touches them.
+- **Node pools are their own resources.** Each pool owns its worker class
+  entry, its templates, its topology entry, its machines' Hardware and BMC
+  Secrets and its health check, each under its own field manager, so adding
+  a pool never re-applies the cluster. A pool's schematic and patches are
+  overrides of the `imageFactory` and `workerStrategicPatches` variables.
+  `autoscaling` writes the autoscaler min/max annotations and leaves
+  `replicas` out. Every worker node must belong to a pool: a pool renders its
+  machines' Hardware, and a worker outside every pool would have none.
+- **State holds intent only.** No resource stores the Cluster's conditions,
+  machine phases or replica counts; the `capi_cluster` data source returns
+  them. A failed operation reports what it saw in its error. The create and
+  update budgets are 90 minutes for the cluster (3 hours for a pivot) and 60
+  for each pool.
 - **The cluster is protected.** `deletion_protection = true` makes a plan
-  that would destroy or replace `capi_cluster.this` an error, so a destroy
-  never gets as far as the Hardware. Destroying talos through it would delete
-  its own Cluster object, and with it every Machine, the control planes
-  among them. Left unset, the provider would still refuse it, since the
-  import records that talos manages itself; `true` refuses every cluster.
-  Apply `false` before a deliberate destroy, or stop managing the cluster
-  with a `removed` block (`destroy = false`).
+  that would destroy or replace `capi_cluster.this` an error. Destroying talos
+  through it would delete its own Cluster object, and with it every Machine,
+  the control planes among them. Apply `false` before a deliberate destroy, or
+  stop managing the cluster with a `removed` block (`destroy = false`).
 - **Control planes are never remediated automatically.** Their health check
-  reports an unhealthy machine but `unhealthyLessThanOrEqualTo = 0` keeps it
-  from re-imaging the board, as on talos: the control planes hold local-path
-  volumes, and etcd keeps quorum with one of three down. Worker classes are
-  remediated one machine at a time. A change to what the control plane is
-  built from plans with a warning: the in-place extensions (CABPT, CACPPT)
-  update a machine where they can, and otherwise it is replaced delete-first
-  (`maxSurge: 0`).
-- **Hardware is deleted before the cluster.** Everything builds from
-  `capi_cluster.this`, so a destroy removes the Hardware first, and
-  `capi_object` deletes it whether or not a machine still owns it. Scale the
-  groups down and let CAPT release the boards first, or
-  `terraform state rm module.talos.capi_object.hardware` to keep them. A
-  cluster created from nothing needs its control-plane boards before its first
-  machine: put those in `capi_cluster`'s `inventory` (or
-  `manifests.management`) instead.
-- **Only the fields set here are compared.** `capi_object` applies the
-  Hardware's labels, annotations and spec under its own field manager and
-  reports drift on those keys only. CAPT's owner labels, the agent attributes,
-  the interfaces and the user data stay the controllers'.
-- **`spec.arch` is not rendered.** Tinkerbell's controller drops it on its
-  next write (on talos it was gone 25 seconds after cluster-bootstrap set
-  it), so it would plan a change on every run. The install Task reads the
-  architecture from the `tinkerbell.org/talos-arch` annotation.
+  (`remediation = { enabled = false }`) reports an unhealthy machine but never
+  re-images the board, as on talos: the control planes hold local-path
+  volumes, and etcd keeps quorum with one of three down. Pools are remediated
+  one machine at a time, the stack's default. A change to what the control
+  plane is built from plans with a warning: the in-place extensions (CABPT,
+  CACPPT) update a machine where they can, and otherwise it is replaced
+  delete-first (`maxSurge: 0`).
+- **A pool goes in order.** Destroying a pool deletes its topology entry,
+  waits for its MachineDeployment to go, then removes its worker class, its
+  templates and its machines' Hardware, so no board is pulled from under a
+  running machine.
+- **BMC passwords are write-only.** They are in no plan or state. A machine's
+  password is sent when its Hardware is created and whenever
+  `bmc_credentials_version` changes: bump it after changing a password.
 - **`talos_version` is required and must be pinned.** This is checked on the
   variable instead of by a precondition on the Cluster. There is no `latest`
   default.
@@ -276,6 +298,8 @@ Cilium peers with the router directly, cluster-bootstrap's
 
 These are not covered yet:
 
+- **The v7 provider.** Everything above is the design; the open points the
+  example depends on are listed in the plan document named at the top.
 - **BMC readiness.** Nothing waits for the Hardware's `Contactable` condition.
 - **`topology_objects` output.** `capi_cluster` does not export the class's
   rendered manifests, so the multi-document YAML used as input to
@@ -284,7 +308,7 @@ These are not covered yet:
 ## Pivot mode: standing the cluster up through a Fedora CoreOS live node
 
 Set `bootstrap` and the module stands the cluster up itself instead of
-managing it on the existing management cluster `management` names. A spare
+importing the running one. A spare
 node boots the stock Fedora CoreOS live ISO from its BMC's virtual media and
 runs k3s entirely from RAM as the first management cluster, and CAPI pivots
 into the new cluster. Then the node is powered off and becomes an ordinary
@@ -338,20 +362,15 @@ The sequence:
 2. **Providers.** Once k3s answers, `clusterctl init` installs the releases
    talos runs: CAPI v1.14.4, CAPT v0.10.1, CABPT v0.10.4, CACPPT v0.11.1,
    UniFi IPAM v0.5.2 and CAAPH v0.6.4. The provider then waits for the node's
-   Tinkerbell (`management.bootstrap.coreos.workloads`).
-3. **One machine.** The management manifests go on next:
-   - the IPAM instance and pool, the install Task and Cilium;
-   - the first control plane's Hardware (`control_plane_nodes[0]`, matching
-     the control-plane `hardwareAffinity`), with its network interfaces, since
-     smee netboots only a MAC some Hardware lists (`netboot.disabled` is left
-     out, so re-applying it never takes the flag back from Tinkerbell);
-   - the cluster's own Tinkerbell, a CAAPH `HelmChartProxy`;
-   - the UniFi credentials and every node's BMC credentials, as sensitive
-     `manifests.secrets`.
-
-   Then the cluster objects. The node's Tinkerbell knows only that one
-   Hardware, so it installs only the first control plane. The other control
-   planes wait.
+   Tinkerbell (`bootstrap.coreos.workloads`).
+3. **One machine.** The management manifests go on next: the UniFi
+   credentials, the IPAM instance and pool, and the cluster's own Tinkerbell,
+   a CAAPH `HelmChartProxy`. Then what the stack renders: the install Task,
+   Cilium, the seed control plane's Hardware and BMC Secret (matching the
+   control-plane `hardwareAffinity`, with its network interfaces, since smee
+   netboots only a MAC some Hardware lists), and the cluster objects. The
+   node's Tinkerbell knows only that one Hardware, so it installs only the
+   seed. The other control planes wait.
 4. **Handover.** Once that control plane is initialized, the Cluster is paused
    and in-flight workflows finish. The node's Tinkerbell is then scaled to
    zero, so nothing on the node answers DHCP any more. CAAPH brings up Cilium
@@ -359,18 +378,20 @@ The sequence:
    LB-IPAM, and the provider waits for both.
 
    The node keeps `tinkerbell_ip` until it is powered off. Nothing boots
-   against that address in between: the Cluster is paused, and the other
-   Hardware only exists once the create returns.
+   against that address in between: the Cluster is paused, the other control
+   planes' Hardware is applied on the cluster after the move, and the pools'
+   once the create returns.
 5. **Pivot.** `clusterctl init` on the cluster, `clusterctl move`, the
    management manifests applied again on the cluster.
 6. **Teardown.** The node's media is ejected and the node powered off.
 
-The create waits for `ControlPlaneInitialized` only. Every other Hardware,
-the bootstrap machine's among them, builds from `capi_cluster.this.ref` once
-the create returns, so the cluster's own Tinkerbell provisions the remaining
-control planes and the workers. A failed run keeps what exists
-(`on_failure = "resume"`), and the next apply continues from `status.phase`,
-reaching the node with the credentials kept in `provider_secrets`.
+The create waits for `ControlPlaneInitialized` only. The other control
+planes' Hardware follows on the cluster after the move, and the pools'
+Hardware (the bootstrap machine's among them) once the create returns, so the
+cluster's own Tinkerbell provisions the remaining control planes and the
+workers. A failed run keeps what exists (`on_failure = "resume"`), and the
+next apply continues from `phase`, reaching the node with the credentials
+kept in `provider_secrets`.
 
 **Why Fedora CoreOS.** Its live ISO runs entirely from RAM and reserves areas
 for an Ignition config and kernel arguments, the format `coreos-installer iso
@@ -378,9 +399,10 @@ customize` writes, so the stock image is customized in place. Kairos v4.4 has
 no such mode: its live CD runs neither user stages nor its k3s provider, and
 its in-RAM mode needs partitions on a local disk. Talos needs a disk too.
 
-**Applying.** Every other resource builds from `capi_cluster.this.ref`, which
-is known once the pivot has finished, and no provider needs the cluster's
-kubeconfig, so one `terraform apply` plans all of it. Applying the cluster on
+**Applying.** Every pool builds from `capi_cluster.this.ref`, which is known
+once the pivot has finished, and helm is configured from an ephemeral
+kubeconfig that is deferred until then, so one `terraform apply` plans all of
+it. Applying the cluster on
 its own first keeps the other resources out of a run that stops short and is
 resumed:
 
@@ -391,13 +413,13 @@ terraform apply
 
 ## Moving a live cluster to this module
 
-Import the live objects instead of creating them. Import blocks live in the
-root module; these are the ones talos was planned with (`local.nodes` is the
-control-plane and worker node lists, `local.worker_deployments` the groups):
+Import the live cluster instead of creating it. Import blocks live in the
+root module; these are the ones talos is planned with (`local.worker_deployments`
+is the groups):
 
 ```hcl
 locals {
-  ctx = "@admin@talos" # the kubeconfig context each capi import connects through
+  ctx = "@admin@talos" # the kubeconfig context each import connects through
 }
 
 import {
@@ -407,70 +429,102 @@ import {
 
 import {
   for_each = local.worker_deployments
-  to       = module.talos.capi_machine_deployment.worker[each.key]
+  to       = module.talos.capi_node_pool.worker[each.key]
   id       = "tinkerbell/talos/${replace(each.key, "_", "-")}${local.ctx}"
-}
-
-import {
-  for_each = { for n in local.nodes : n.name => n }
-  to       = module.talos.capi_object.hardware[each.key]
-  id       = "Hardware.tinkerbell.org:tinkerbell/${each.key}${local.ctx}"
 }
 ```
 
-Plan with `KUBE_CONFIG_PATH` pointing at the kubeconfig file. The capi imports
-record it as an absolute path, which is why `cluster.tf` passes
-`pathexpand(var.management.config_path)`.
+Plan with `KUBE_CONFIG_PATH` pointing at the kubeconfig file. The context is
+only how the imports connect: talos holds its own Cluster, so the cluster
+imports as self-hosted, the import captures its root credential, and later
+operations reach the cluster through that.
 
 - **The cluster.** The import reads the live ClusterClass, its variables and
-  patches, and every template it references into `class`, `control_plane`,
-  `infrastructure` and `variables`, and records each template's live name. If
-  re-rendering any template from the imported values would change its spec,
-  the import fails and names the template and the keys: adopting it would roll
-  machines.
-- **Hardware.** `Hardware.tinkerbell.org` names the kind by group, since no
-  CAPI provider serves it. The import records what this provider applied to
-  the object before (its field manager's share of the `spec`, labels and
-  annotations), so `hardware.tf` plans no change and nothing else on the
-  object (the network interfaces, CAPT's owner labels, the user data) is in
-  a state or a plan. A Hardware this provider never applied records its
-  whole live `spec`, labels and annotations instead: the first plan is the
-  update that takes the configured fields over, it shows the rest as removed
-  and names it in a warning, and the apply leaves it on the object. Until
-  that apply the state and the plan hold `instance.userdata`, the node's
-  machine configuration with its Talos secrets: keep that plan out of logs.
-- **Secrets.** The UniFi and BMC credentials Secrets are not imported:
-  they are `manifests.secrets` of `capi_cluster.this`, which its first apply
-  writes over the live ones by server-side apply, with the same values. A
-  state from an earlier revision of this module holds them as
+  patches, the control plane's templates, the install Task and the control
+  planes' Hardware into `stack`, `network`, `addresses` and `control_plane`,
+  and records each template's live name. If re-rendering any of them from the
+  imported values would change it, the import fails and names the object and
+  the keys: adopting it would roll machines.
+- **The pools.** Each import reads its topology entry, its worker class and
+  templates (recording their live names), its variable overrides and the
+  Hardware of the boards its class selects. Hardware and BMC Secrets need no
+  import blocks of their own, and no object's content goes into state: the
+  state holds what the configuration says, never a Hardware's user data.
+- **The network seed is create-only.** The stack writes a machine's network
+  interfaces only when it creates the Hardware, so talos's boards keep the
+  ones they were enrolled with (routes to the old VIP `10.1.1.100/32`, one
+  hand-added route), and the import never compares them.
+- **Secrets.** The UniFi credentials are a `manifests.secrets` entry of
+  `capi_cluster.this`, the BMC Secrets go with the machines, and the first
+  apply writes them over the live ones by server-side apply, with the same
+  values (the BMC passwords are write-only, so it sends them whatever state
+  holds). A state from an earlier revision of this module holds them as
   `kubernetes_secret_v1` resources; drop those from the state before
   planning, or the plan destroys the Secrets the cluster then owns:
 
   ```sh
   terraform state rm 'module.talos.kubernetes_secret_v1.bmc_auth' 'module.talos.kubernetes_secret_v1.unifi_credentials'
   ```
-- **What the first plan shows.** On talos (2026-11-09, when the Secrets were
-  still `kubernetes_secret_v1` resources and imported too): 21 to import, 21
-  to change, and none of the changes alters a live value. Import cannot know
-  the configuration-only attributes (`manifests`, `timeouts`, the Hardware's
-  `seed`; its `spec`, `labels` and `annotations` were not imported then
-  either). The `strategicPatches` variable gains its
-  sensitive mark, and `status` is recomputed. Each manifest and Hardware was
-  compared field by field with the live object, and the generated machine
-  configuration string by string with the class variables (2026-11-09: the
-  control planes' 25 patches and every group's, equal).
-- **The seed is never applied to imported Hardware.** It is applied only when
-  `capi_object` creates the object, so talos's boards keep the interfaces
-  they were enrolled with (routes to the old VIP, one hand-added route).
-- **Field managers.** cluster-bootstrap's managers (`terraform`,
-  `terraform-hardware`, `Terraform`, ...) applied every object first. The
-  first apply after the import takes the fields this module sets away from
-  them and warns once with what it took, so a later removal (a worker group,
-  a class variable) takes effect. Fields this module does not set, such as
-  the Hardware's network interfaces, user data and the old `talos-schematic`
-  and `talos-version` annotations, stay theirs. Stop applying
-  cluster-bootstrap's cluster module first: its next run would take its
-  share back.
+- **What the first plan shows.** The plan document named at the top derives
+  it and checks it against live talos (2026-12-03). In short: 4 to import;
+  `capi_cluster.this` changes in place, because its first apply adds the
+  placeholder worker class and creates the scoped token, so `ref` is unknown;
+  every pool records the new `ref`; no template is renamed and no machine
+  rolls. Every value this module passes matched the live objects except one
+  worker's BMC host (`talos-b8-ae-ed-7e-3f-6e`), which talos has wrong (a
+  copy of `talos-b8-ae-ed-76-79-61`'s) and the first apply corrects. The
+  install Task's reboot action, edited by hand on talos, is now the stack's
+  own.
+- **Field managers** (read 2026-12-03). This provider's v6 manager
+  (`terraform-provider-capi`) owns the ClusterClass and its templates, the
+  Cluster's topology fields, the install Task (whose reboot action
+  `kubectl-patch` edited), the IPAM instance and pool, and the Hardware fields
+  the stack renders. cluster-bootstrap's `terraform` owns the Cluster's worker
+  entries and every BMC and the UniFi Secret. The first apply after the
+  import moves each to the resource that owns it under v7 and warns once with
+  what it took; the pools take their worker class entries from the cluster's
+  manager. Fields this module does not set stay where they are: the
+  Hardware's network interfaces, its user data (CAPT's), its `arch`
+  (`terraform-hardware`) and the old `talos-schematic` and `talos-version`
+  annotations (`terraform-operating-system`), the `disks` and
+  `metadata.instance` `terraform` applied at `v1alpha1` (takeover only strips
+  managers at the same API version), and `terraform`'s `spec.paused` on the
+  Cluster. Stop applying cluster-bootstrap's modules for these objects first:
+  their next run would take their share back.
+
+### From state the v6 example wrote
+
+A configuration that applied the v6 example (`~/src/tfc/cluster`'s
+`module.cluster`) holds `capi_cluster.this` at schema version 6,
+`capi_machine_deployment.worker` and `capi_object.hardware`. The v7 provider
+refuses v6 cluster state and names this path (design §10):
+
+```sh
+terraform state rm module.cluster.capi_cluster.this # nothing on the cluster changes
+```
+
+```hcl
+import {
+  to = module.cluster.capi_cluster.this
+  id = "tinkerbell/talos@admin@talos"
+}
+
+# capi_node_pool takes the v6 state over (MoveState); its manager takes the
+# topology entry from capi_machine_deployment's.
+moved {
+  from = module.cluster.capi_machine_deployment.worker
+  to   = module.cluster.capi_node_pool.worker
+}
+
+# The Hardware belongs to the cluster and the pools now; forget the old
+# resources without deleting the objects.
+removed {
+  from = module.cluster.capi_object.hardware
+  lifecycle {
+    destroy = false
+  }
+}
+```
 
 Plan the move on a non-production cluster first.
 
@@ -492,18 +546,13 @@ module "talos" {
 }
 
 # The credentials module.bootstrap and module.secrets produced, read from the
-# cluster for the run. talos holds its own Cluster, so its reference is built
-# here from the admin context rather than taken from module.talos.ref: the
-# providers module.core runs with must not wait for the Cluster.
+# cluster for the run through its scoped token. The first apply after the
+# import creates the token, so run it as `terraform apply -target=module.talos`:
+# until then module.talos.ref is unknown, and so would be the providers
+# module.core runs with.
 module "credentials" {
-  source = "./modules/talos/modules/cluster-credentials"
-  cluster = {
-    name      = var.cluster_name
-    namespace = local.cluster_namespace
-    connection = {
-      kubernetes = { config_path = pathexpand("~/.kube/config"), config_context = "admin@talos" }
-    }
-  }
+  source  = "./modules/talos/modules/cluster-credentials"
+  cluster = module.talos.ref
 }
 
 # kubectl and helm the same way. PEM: no base64decode, unlike the Talos
@@ -585,9 +634,9 @@ removed {
   `topology_objects` has none yet (see Gaps).
 - **Order.** One plan carries the imports and the `removed` blocks. It must
   show 0 to destroy and no change to `module.core`'s release values (its
-  `bgp` input is the same as data-lookup's). The first apply then takes the
-  fields over from cluster-bootstrap's field managers ("Moving a live cluster
-  to this module").
+  `bgp` input is the same as data-lookup's). The first apply,
+  `-target=module.talos`, moves the objects to their v7 owners ("Moving a
+  live cluster to this module") and creates the token; a full apply follows.
 - **A new cluster** comes up through pivot mode instead of
   `module.bootstrap`. CACPPT generates its secrets, the pivot moves them, and
   `modules/cluster-credentials` reads them the same way, with
@@ -600,12 +649,18 @@ terraform init -backend=false
 terraform test
 ```
 
-`tests/cluster.tftest.hcl` is a port of the original's suite. It runs plan-only
-against mocked providers and checks the derived values: variants, adoption,
-the Hardware, its network seed and its BMC Secret, the machine configuration
-of each role, replicas and autoscaling, template specs, the
-class variables and their patches, the install Task, pool pinning, and input
-validation.
-It also checks the BGP documents (control planes only), the Cilium objects and
-pool, the pool's containment in what the fabric re-originates, the Cilium
-release and how its values merge, and each endpoint precondition.
+`tests/cluster.tftest.hcl` runs plan-only against mocked providers and checks
+what the module passes the provider: each machine's board, address and BMC
+(Redfish, or Intel AMT), the node network inputs, the pools (their machines,
+variant, schematic, worker configuration, replicas and autoscaling), the
+stack's inputs, the machine configuration of each role, IPAM pinning, the
+cluster's manifests, and input validation. It also checks the BGP documents
+(control planes only), the Cilium objects and pool, the pool's containment in
+what the fabric re-originates, the CNI values and how they merge, each
+endpoint precondition, and pivot mode. What the stack renders from these
+inputs is the provider's to test.
+
+A mock provider takes its schema from the real one, so the suite needs the v7
+provider. Until it is built, run it against the schema stub
+(`docs/superpowers/proofs/talos-example-v7/`, whose README says how to build
+it and wire it in with a development override).
