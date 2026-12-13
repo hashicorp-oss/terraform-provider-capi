@@ -383,7 +383,7 @@ func TestTimeoutsOnlyPlan_UnknownNameStillApplies(t *testing.T) {
 	}
 	// A replaced capi_cluster plans its whole ref unknown.
 	whole := func(status any) tftypes.Value {
-		typ := state.Type().(tftypes.Object)
+		typ, _ := state.Type().(tftypes.Object)
 		return tftypes.NewValue(typ, map[string]tftypes.Value{
 			"cluster":  tftypes.NewValue(ref, unknown),
 			"timeouts": tftypes.NewValue(tftypes.String, nil),
