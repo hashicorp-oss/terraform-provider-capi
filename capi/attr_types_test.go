@@ -100,6 +100,18 @@ var attrTypesRegistry = map[string]func() map[string]attr.Type{
 	"capi_machine_deployment.deletion":       nodeDeletionAttrTypes,
 	"capi_machine_deployment.status":         nodeGroupStatusAttrTypes,
 
+	// capi_node_pool
+	"capi_node_pool.machines{}":               stackMachineAttrTypes,
+	"capi_node_pool.machines{}.bmc":           stackBMCAttrTypes,
+	"capi_node_pool.talos":                    poolTalosAttrTypes,
+	"capi_node_pool.talos.image":              talosImageAttrTypes,
+	"capi_node_pool.talos.image.overlay":      talosOverlayAttrTypes,
+	"capi_node_pool.autoscaling":              autoscalingAttrTypes,
+	"capi_node_pool.rollout":                  rolloutAttrTypes,
+	"capi_node_pool.health_check":             stackHealthCheckAttrTypes,
+	"capi_node_pool.health_check.remediation": stackRemediationAttrTypes,
+	"capi_node_pool.deletion":                 stackDeletionAttrTypes,
+
 	// capi_machine_health_check
 	"capi_machine_health_check.unhealthy_node_conditions[]":    unhealthyConditionAttrTypes,
 	"capi_machine_health_check.unhealthy_machine_conditions[]": unhealthyConditionAttrTypes,

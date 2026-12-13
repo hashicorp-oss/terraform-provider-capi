@@ -67,6 +67,7 @@ func (p *capiProvider) Resources(ctx context.Context) []func() resource.Resource
 		NewClusterResource,
 		NewObjectResource,
 		NewMachineDeploymentResource,
+		NewNodePoolResource,
 		NewMachineHealthCheckResource,
 		NewHelmChartProxyResource,
 		NewClusterResourceSetResource,
