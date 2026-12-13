@@ -38,7 +38,8 @@ type lifecycle[M any] struct {
 	observations []string
 	// timeouts is the model's timeouts attribute.
 	timeouts func(*M) timeouts.Value
-	// lastOperation is the model's last_operation attribute.
+	// lastOperation is the model's last_operation attribute; nil for a
+	// resource that keeps none (capi_node_pool: intent-only state).
 	lastOperation func(*M) *types.Object
 }
 
@@ -71,9 +72,11 @@ func runCreate[M any](
 	if resp.Diagnostics.HasError() {
 		return
 	}
-	lo, d := op.value(ctx, "", resp.Diagnostics)
-	resp.Diagnostics.Append(d...)
-	*lc.lastOperation(&data) = lo
+	if lc.lastOperation != nil {
+		lo, d := op.value(ctx, "", resp.Diagnostics)
+		resp.Diagnostics.Append(d...)
+		*lc.lastOperation(&data) = lo
+	}
 	resp.Diagnostics.Append(resp.State.Set(ctx, &data)...)
 	resp.Diagnostics.Append(setIdentity(ctx, resp.Identity, lc.identity(ctx, &data))...)
 }
@@ -121,7 +124,11 @@ func runUpdate[M any](
 	}
 	ctx, op := startOperation(ctx, updateAction(takeOver))
 	op.subject = lc.subject(ctx, &data)
-	defer op.finishFailedUpdate(ctx, req, resp)
+	if lc.lastOperation != nil {
+		defer op.finishFailedUpdate(ctx, req, resp)
+	} else {
+		defer keepPriorStateOnError(req, resp)
+	}
 
 	updateTimeout, timeoutDiags := lc.timeouts(&data).Update(ctx, defaultTimeout)
 	resp.Diagnostics.Append(timeoutDiags...)
@@ -138,12 +145,16 @@ func runUpdate[M any](
 		addTakeOverWarning(ctx, &resp.Diagnostics, takeOver)
 		resp.Diagnostics.Append(clearImportMarker(ctx, resp.Private)...)
 	}
-	lo, d := op.value(ctx, "", resp.Diagnostics)
-	resp.Diagnostics.Append(d...)
-	*lc.lastOperation(&data) = lo
+	if lc.lastOperation != nil {
+		lo, d := op.value(ctx, "", resp.Diagnostics)
+		resp.Diagnostics.Append(d...)
+		*lc.lastOperation(&data) = lo
+	}
 	resp.Diagnostics.Append(resp.State.Set(ctx, &data)...)
-	resp.Diagnostics.Append(
-		keepPlannedObservations(ctx, req.Plan, &resp.State, lc.observations...)...)
+	if lc.lastOperation != nil {
+		resp.Diagnostics.Append(
+			keepPlannedObservations(ctx, req.Plan, &resp.State, lc.observations...)...)
+	}
 	resp.Diagnostics.Append(setIdentity(ctx, resp.Identity, lc.identity(ctx, &data))...)
 }
 
@@ -169,4 +180,12 @@ func runDelete[M any](
 	ctx, cancel := context.WithTimeout(ctx, deleteTimeout)
 	defer cancel()
 	del(ctx, &data, &resp.Diagnostics)
+}
+
+// keepPriorStateOnError saves the prior state when an update failed, for a
+// resource without last_operation.
+func keepPriorStateOnError(req resource.UpdateRequest, resp *resource.UpdateResponse) {
+	if resp.Diagnostics.HasError() {
+		resp.State.Raw = req.State.Raw.Copy()
+	}
 }

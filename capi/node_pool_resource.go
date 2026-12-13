@@ -234,30 +234,6 @@ func (r *nodePoolResource) Configure(
 // errPoolNotBuilt is the apply path until it is built (build plan Task 10).
 const errPoolNotBuilt = "capi_node_pool cannot apply yet: this build has its schema only."
 
-func (r *nodePoolResource) Create(
-	_ context.Context,
-	_ resource.CreateRequest,
-	resp *resource.CreateResponse,
-) {
-	resp.Diagnostics.AddError("Not implemented", errPoolNotBuilt)
-}
-
-func (r *nodePoolResource) Read(
-	_ context.Context,
-	_ resource.ReadRequest,
-	resp *resource.ReadResponse,
-) {
-	resp.Diagnostics.AddError("Not implemented", errPoolNotBuilt)
-}
-
-func (r *nodePoolResource) Update(
-	_ context.Context,
-	_ resource.UpdateRequest,
-	resp *resource.UpdateResponse,
-) {
-	resp.Diagnostics.AddError("Not implemented", errPoolNotBuilt)
-}
-
 func (r *nodePoolResource) Delete(
 	_ context.Context,
 	_ resource.DeleteRequest,

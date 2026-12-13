@@ -18,9 +18,8 @@ import (
 // Shared by capi_node_pool.machines, capi_cluster.control_plane.machines and
 // the bootstrap machine (named).
 
-// stackMachineModel is one machine; Name is set only on a named machine.
+// stackMachineModel is one machine of a machines map.
 type stackMachineModel struct {
-	Name       types.String `tfsdk:"name"`
 	MAC        types.String `tfsdk:"mac"`
 	IP         types.String `tfsdk:"ip"`
 	IPXEBinary types.String `tfsdk:"ipxe_binary"`
@@ -53,12 +52,6 @@ func stackMachineAttrTypes() map[string]attr.Type {
 		"variant":     types.StringType,
 		"bmc":         types.ObjectType{AttrTypes: stackBMCAttrTypes()},
 	}
-}
-
-func namedStackMachineAttrTypes() map[string]attr.Type {
-	t := stackMachineAttrTypes()
-	t["name"] = types.StringType
-	return t
 }
 
 func stackBMCAttrTypes() map[string]attr.Type {
