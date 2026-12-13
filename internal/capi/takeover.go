@@ -18,6 +18,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	k8stypes "k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/dynamic"
+	"sigs.k8s.io/structured-merge-diff/v6/fieldpath"
 )
 
 // Taking fields over from another field manager.
@@ -210,6 +211,171 @@ func (c *ObjectClient) takeOverLive(
 	res dynamic.ResourceInterface,
 	live *unstructured.Unstructured,
 ) (*unstructured.Unstructured, []string, []skippedManager, error) {
+	var taken []string
+	var skipped []skippedManager
+	written, changed, err := c.rewriteManagedFields(
+		ctx,
+		res,
+		live,
+		func() string {
+			return fmt.Sprintf("taking over fields of %s %s/%s from %s",
+				live.GetKind(), live.GetNamespace(), live.GetName(), strings.Join(taken, ", "))
+		},
+		func(entries []meta_v1.ManagedFieldsEntry) ([]meta_v1.ManagedFieldsEntry, bool, error) {
+			out, t, s, changed, err := takeOverEntries(entries, c.fieldManager)
+			taken, skipped = t, s
+			return out, changed, err
+		},
+	)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	if !changed {
+		return written, nil, skipped, nil
+	}
+	return written, taken, skipped, nil
+}
+
+// ReleaseEntry removes path from manager's applied field set on a live
+// object when another manager, recorded at the same API version, owns the
+// same path; it reports whether it changed anything. It is the explicit
+// hand-over takeover never does between this provider's own managers: a
+// pool releases its worker class entry from the cluster's manager once the
+// pool's own apply co-owns it (B1). A path no other manager owns is never
+// released, so nothing is orphaned.
+func (c *ObjectClient) ReleaseEntry(
+	ctx context.Context,
+	gvk schema.GroupVersionKind,
+	namespace, name, manager string,
+	path fieldpath.Path,
+) (bool, error) {
+	keys := make([]string, 0, len(path))
+	for _, pe := range path {
+		key, err := fieldpath.SerializePathElement(pe)
+		if err != nil {
+			return false, fmt.Errorf("releasing %s: %w", path, err)
+		}
+		keys = append(keys, key)
+	}
+	res, err := c.resource(gvk, namespace)
+	if err != nil {
+		return false, err
+	}
+	live, err := res.Get(ctx, name, meta_v1.GetOptions{})
+	if err != nil {
+		return false, fmt.Errorf("reading %s %s/%s: %w", gvk.Kind, namespace, name, err)
+	}
+	_, changed, err := c.rewriteManagedFields(
+		ctx,
+		res,
+		live,
+		func() string {
+			return fmt.Sprintf("releasing %s of %s %s/%s from %s",
+				path, gvk.Kind, namespace, name, manager)
+		},
+		func(entries []meta_v1.ManagedFieldsEntry) ([]meta_v1.ManagedFieldsEntry, bool, error) {
+			return releaseEntry(entries, manager, keys)
+		},
+	)
+	return changed, err
+}
+
+// releaseEntry returns entries with keys removed from manager's applied set
+// when another entry at the same API version owns them, and whether it
+// removed them.
+func releaseEntry(
+	entries []meta_v1.ManagedFieldsEntry,
+	manager string,
+	keys []string,
+) ([]meta_v1.ManagedFieldsEntry, bool, error) {
+	i := slices.IndexFunc(entries, func(e meta_v1.ManagedFieldsEntry) bool {
+		return e.Manager == manager && e.Operation == meta_v1.ManagedFieldsOperationApply &&
+			e.Subresource == ""
+	})
+	if i < 0 || entries[i].FieldsV1 == nil {
+		return entries, false, nil
+	}
+	var mine map[string]any
+	if err := json.Unmarshal(entries[i].FieldsV1.GetRawBytes(), &mine); err != nil {
+		return nil, false, fmt.Errorf("decoding %s's managed fields: %w", manager, err)
+	}
+	if !hasFieldPath(mine, keys) {
+		return entries, false, nil
+	}
+	coOwned := false
+	for j, e := range entries {
+		if j == i || e.FieldsV1 == nil || e.Subresource != "" ||
+			e.APIVersion != entries[i].APIVersion {
+			continue
+		}
+		var theirs map[string]any
+		if err := json.Unmarshal(e.FieldsV1.GetRawBytes(), &theirs); err != nil {
+			return nil, false, fmt.Errorf("decoding %s's managed fields: %w", e.Manager, err)
+		}
+		if hasFieldPath(theirs, keys) {
+			coOwned = true
+			break
+		}
+	}
+	if !coOwned {
+		return entries, false, nil
+	}
+	removeFieldPath(mine, keys)
+	out := slices.Clone(entries)
+	if len(mine) == 0 {
+		return slices.Delete(out, i, i+1), true, nil
+	}
+	raw, err := json.Marshal(mine)
+	if err != nil {
+		return nil, false, fmt.Errorf("encoding %s's managed fields: %w", manager, err)
+	}
+	out[i].FieldsV1 = meta_v1.NewFieldsV1(string(raw))
+	return out, true, nil
+}
+
+// hasFieldPath reports whether a field set holds the path keys name.
+func hasFieldPath(set map[string]any, keys []string) bool {
+	for _, k := range keys {
+		next, ok := set[k].(map[string]any)
+		if !ok {
+			return false
+		}
+		set = next
+	}
+	return true
+}
+
+// removeFieldPath deletes the path keys name from a field set, and every
+// parent it leaves owning nothing.
+func removeFieldPath(set map[string]any, keys []string) {
+	if len(keys) == 0 {
+		return
+	}
+	if len(keys) > 1 {
+		child, ok := set[keys[0]].(map[string]any)
+		if !ok {
+			return
+		}
+		removeFieldPath(child, keys[1:])
+		if len(child) > 0 {
+			return
+		}
+	}
+	delete(set, keys[0])
+}
+
+// rewriteManagedFields writes what rewrite makes of live's managedFields,
+// with live's resourceVersion as the precondition, and on a concurrent write
+// re-reads and rewrites again. It returns the object as written (live when
+// rewrite changed nothing) and whether it wrote; describe names the rewrite
+// in an error.
+func (c *ObjectClient) rewriteManagedFields(
+	ctx context.Context,
+	res dynamic.ResourceInterface,
+	live *unstructured.Unstructured,
+	describe func() string,
+	rewrite func([]meta_v1.ManagedFieldsEntry) ([]meta_v1.ManagedFieldsEntry, bool, error),
+) (*unstructured.Unstructured, bool, error) {
 	// A controller that reconciles the object (an IPAM pool's, say) writes it
 	// between the read and the patch, sometimes several times in a row: each
 	// conflict re-reads after a short, growing pause.
@@ -217,12 +383,9 @@ func (c *ObjectClient) takeOverLive(
 	pause := 50 * time.Millisecond
 	kind, namespace, name := live.GetKind(), live.GetNamespace(), live.GetName()
 	for attempt := 1; ; attempt++ {
-		entries, taken, skipped, changed, err := takeOverEntries(
-			live.GetManagedFields(),
-			c.fieldManager,
-		)
+		entries, changed, err := rewrite(live.GetManagedFields())
 		if err != nil || !changed {
-			return live, nil, skipped, err
+			return live, false, err
 		}
 		patch, err := json.Marshal([]map[string]any{
 			{"op": "replace", "path": "/metadata/managedFields", "value": entries},
@@ -235,7 +398,7 @@ func (c *ObjectClient) takeOverLive(
 			},
 		})
 		if err != nil {
-			return nil, nil, nil, fmt.Errorf("encoding managed fields of %s: %w", name, err)
+			return nil, false, fmt.Errorf("encoding managed fields of %s: %w", name, err)
 		}
 		written, err := res.Patch(
 			ctx,
@@ -245,27 +408,14 @@ func (c *ObjectClient) takeOverLive(
 			meta_v1.PatchOptions{FieldManager: c.fieldManager},
 		)
 		if err == nil {
-			return written, taken, skipped, nil
+			return written, true, nil
 		}
 		if !apierrors.IsConflict(err) || attempt == attempts {
-			return nil, nil, nil, fmt.Errorf(
-				"taking over fields of %s %s/%s from %s: %w",
-				kind,
-				namespace,
-				name,
-				strings.Join(taken, ", "),
-				err,
-			)
+			return nil, false, fmt.Errorf("%s: %w", describe(), err)
 		}
 		select {
 		case <-ctx.Done():
-			return nil, nil, nil, fmt.Errorf(
-				"taking over fields of %s %s/%s: %w",
-				kind,
-				namespace,
-				name,
-				ctx.Err(),
-			)
+			return nil, false, fmt.Errorf("%s: %w", describe(), ctx.Err())
 		case <-time.After(pause):
 		}
 		pause = min(2*pause, time.Second)
@@ -273,12 +423,8 @@ func (c *ObjectClient) takeOverLive(
 		// re-read from what was read before.
 		reread, err := res.Get(ctx, name, meta_v1.GetOptions{})
 		if err != nil {
-			return nil, nil, nil, fmt.Errorf(
-				"re-reading %s %s/%s after a conflict: %w",
-				kind,
-				namespace,
-				name,
-				err,
+			return nil, false, fmt.Errorf(
+				"re-reading %s %s/%s after a conflict: %w", kind, namespace, name, err,
 			)
 		}
 		live = reread
