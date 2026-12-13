@@ -1,0 +1,245 @@
+// Copyright IBM Corp. 2021, 2026
+// SPDX-License-Identifier: MPL-2.0
+
+package capi
+
+import (
+	"encoding/base64"
+	"fmt"
+	"strconv"
+	"strings"
+
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+)
+
+// The Tinkerbell Hardware a stack renders: v1alpha2, with the BMC connection
+// embedded (no rufio Machine) and the credentials in a <name>-auth Secret, the
+// shape cluster-bootstrap's modules/node rendered and talos carries.
+const (
+	stackHardwareAPIVersion = "tinkerbell.org/v1alpha2"
+	hardwareRoleLabel       = "tinkerbell.org/role"
+	hardwareVariantLabel    = "tinkerbell.org/variant"
+	hardwareArchAnnotation  = "tinkerbell.org/talos-arch"
+	clusterNameAnnotation   = "cluster.x-k8s.io/cluster-name"
+)
+
+// BMC protocols a StackBMC speaks.
+const (
+	BMCProtocolRedfish  = "redfish"
+	BMCProtocolIntelAMT = "intel_amt"
+)
+
+// StackMachine is one bare-metal machine of a control plane or a pool.
+type StackMachine struct {
+	Name, MAC, IP, IPXEBinary, Disk, Arch, Variant string
+	// Role is "controlplane" or "worker": the label the machine templates'
+	// hardware affinity selects on.
+	Role string
+	// BMC is nil for a machine without out-of-band management.
+	BMC *StackBMC
+}
+
+// StackBMC is a machine's BMC endpoint and credentials. An empty Password is
+// one not sent this apply (write-only): the Secret then leaves the key out.
+type StackBMC struct {
+	Host        string
+	Port        int64
+	Protocol    string // BMCProtocolRedfish or BMCProtocolIntelAMT
+	InsecureTLS bool
+	BootMode    string
+	Username    string
+	Password    string
+}
+
+// NetworkSeed is what a new Hardware's network interface starts with. It is
+// create-only (B2): CAPT writes the claimed address and Tinkerbell flips
+// netboot afterwards, so an existing Hardware never receives it again.
+type NetworkSeed struct {
+	Prefix      int64
+	Gateway     string
+	Nameservers []string
+	Routes      []Route
+}
+
+// Route is one classless static route the seed carries.
+type Route struct{ Destination, Gateway string }
+
+// StackBMCSecretName is the Secret a machine's Hardware reads its BMC
+// credentials from.
+func StackBMCSecretName(machine string) string { return machine + "-auth" }
+
+// MachineObjects renders one machine's objects in apply order: its BMC
+// Secret, when it has credentials, then its Hardware. live is the Hardware as
+// it exists, nil when it does not: only a new Hardware carries the network
+// seed, so an apply never touches the interfaces of one that exists.
+func MachineObjects(
+	namespace, cluster string,
+	m StackMachine,
+	seed NetworkSeed,
+	live *unstructured.Unstructured,
+) ([]unstructured.Unstructured, error) {
+	if m.Name == "" {
+		return nil, fmt.Errorf("machine without a name")
+	}
+	if m.MAC == "" {
+		return nil, fmt.Errorf("machine %s: no MAC address", m.Name)
+	}
+	var objs []unstructured.Unstructured
+	spec := map[string]any{
+		"agentID":  m.MAC,
+		"auto":     map[string]any{"enrollmentEnabled": true},
+		"instance": map[string]any{"lookupID": m.MAC},
+	}
+	if m.Disk != "" {
+		spec["storageDevices"] = []any{map[string]any{"name": m.Disk}}
+	}
+	if m.BMC != nil {
+		secret, hasSecret := bmcSecret(namespace, m)
+		if hasSecret {
+			objs = append(objs, secret)
+		}
+		bmc, err := hardwareBMC(namespace, m, hasSecret)
+		if err != nil {
+			return nil, fmt.Errorf("machine %s: %w", m.Name, err)
+		}
+		spec["bmc"] = bmc
+	}
+	if live == nil {
+		spec["networkInterfaces"] = map[string]any{
+			strings.ToLower(m.MAC): seedInterface(m, seed),
+		}
+	}
+
+	hw := unstructured.Unstructured{Object: map[string]any{}}
+	hw.SetAPIVersion(stackHardwareAPIVersion)
+	hw.SetKind(tinkHardwareKind)
+	hw.SetName(m.Name)
+	hw.SetNamespace(namespace)
+	labels := map[string]string{}
+	if m.Role != "" {
+		labels[hardwareRoleLabel] = m.Role
+	}
+	if m.Variant != "" {
+		labels[hardwareVariantLabel] = m.Variant
+	}
+	hw.SetLabels(labels)
+	annotations := map[string]string{clusterNameAnnotation: cluster}
+	if m.Arch != "" {
+		annotations[hardwareArchAnnotation] = m.Arch
+	}
+	hw.SetAnnotations(annotations)
+	hw.Object["spec"] = spec
+	return append(objs, hw), nil
+}
+
+// bmcSecret renders the basic-auth Secret, false when there is no username to
+// put in it. `data`, not `stringData`: a server-side apply owns the keys it
+// sets, and stringData is never stored.
+func bmcSecret(namespace string, m StackMachine) (unstructured.Unstructured, bool) {
+	if m.BMC.Username == "" {
+		return unstructured.Unstructured{}, false
+	}
+	data := map[string]any{
+		"username": base64.StdEncoding.EncodeToString([]byte(m.BMC.Username)),
+	}
+	if m.BMC.Password != "" {
+		data["password"] = base64.StdEncoding.EncodeToString([]byte(m.BMC.Password))
+	}
+	secret := unstructured.Unstructured{Object: map[string]any{
+		"type": "kubernetes.io/basic-auth",
+		"data": data,
+	}}
+	secret.SetAPIVersion("v1")
+	secret.SetKind("Secret")
+	secret.SetName(StackBMCSecretName(m.Name))
+	secret.SetNamespace(namespace)
+	return secret, true
+}
+
+// hardwareBMC renders spec.bmc: Redfish over gofish with basic auth by default
+// (KVM-class BMCs degrade under bmclib's full provider probe); Intel AMT
+// prefers the IntelAMT provider and keeps the Redfish block beside it, as the
+// v6 example's merge over those defaults did.
+func hardwareBMC(namespace string, m StackMachine, credentials bool) (map[string]any, error) {
+	b := m.BMC
+	redfish := map[string]any{"useBasicAuth": true}
+	if b.Port > 0 {
+		redfish["port"] = b.Port
+	}
+	options := map[string]any{"redfish": redfish}
+	switch b.Protocol {
+	case "", BMCProtocolRedfish:
+		options["preferredOrder"] = []any{"gofish"}
+	case BMCProtocolIntelAMT:
+		port := b.Port
+		if port == 0 {
+			port = amtPortTLS
+		}
+		scheme := "http"
+		if port == amtPortTLS {
+			scheme = "https"
+		}
+		options["preferredOrder"] = []any{"IntelAMT"}
+		options["intelAMT"] = map[string]any{"port": port, "hostScheme": scheme}
+	default:
+		return nil, fmt.Errorf("bmc protocol %q is neither %q nor %q",
+			b.Protocol, BMCProtocolRedfish, BMCProtocolIntelAMT)
+	}
+	connection := map[string]any{
+		"host":            b.Host,
+		"insecureTLS":     b.InsecureTLS,
+		"providerOptions": options,
+	}
+	if b.Port > 0 {
+		connection["port"] = b.Port
+	}
+	if credentials {
+		connection["credentialsRef"] = map[string]any{
+			"name":      StackBMCSecretName(m.Name),
+			"namespace": namespace,
+		}
+	}
+	bmc := map[string]any{"connection": connection}
+	if b.BootMode != "" {
+		bmc["bootMode"] = b.BootMode
+	}
+	return bmc, nil
+}
+
+// seedInterface renders a new Hardware's interface. smee runs as ProxyDHCP
+// beside the router, so the ipam block is written into the platform network
+// configuration by the install Task rather than served as DHCP options. Only
+// a pinned address is seeded; otherwise CAPT writes the one it claims.
+func seedInterface(m StackMachine, seed NetworkSeed) map[string]any {
+	ipv4 := map[string]any{"hostname": m.Name}
+	if len(seed.Nameservers) > 0 {
+		ipv4["nameservers"] = toAnySlice(seed.Nameservers)
+	}
+	if len(seed.Routes) > 0 {
+		routes := make([]any, 0, len(seed.Routes))
+		for _, r := range seed.Routes {
+			routes = append(routes, map[string]any{
+				"destinationDescriptor": r.Destination,
+				"router":                r.Gateway,
+			})
+		}
+		ipv4["classlessStaticRoutes"] = routes
+	}
+	if m.IP != "" {
+		ipv4["address"] = m.IP
+		if seed.Gateway != "" {
+			ipv4["gateway"] = seed.Gateway
+		}
+		if seed.Prefix > 0 {
+			ipv4["prefix"] = strconv.FormatInt(seed.Prefix, 10)
+		}
+	}
+	iface := map[string]any{
+		"dhcp": map[string]any{"ipv4": map[string]any{"leaseTimeSeconds": defaultLeaseTime}},
+		"ipam": map[string]any{"ipv4": ipv4},
+	}
+	if m.IPXEBinary != "" {
+		iface["netboot"] = map[string]any{"ipxe": map[string]any{"binary": m.IPXEBinary}}
+	}
+	return iface
+}
