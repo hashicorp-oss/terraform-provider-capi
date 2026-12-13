@@ -26,6 +26,8 @@ type TinkerbellTalosStack struct {
 	Actions      TinkerbellActions
 	Addresses    AddressPool
 	ControlPlane TinkerbellTalosControlPlane
+	// CNI is the cluster's network plugin; nil installs none.
+	CNI *CiliumCNI
 }
 
 // TalosSettings are the cluster's Talos version, image and the control

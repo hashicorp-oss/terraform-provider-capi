@@ -376,9 +376,11 @@ func TestTinkerbellTalosStack_RendersThePlaceholder(t *testing.T) {
 		t.Fatalf("no %s worker class", PlaceholderWorkerClass)
 	}
 	labels, _, _ := unstructured.NestedSlice(w.MachineSpec, "hardwareAffinity", "required")
-	match, _, _ := unstructured.NestedStringMap(
-		labels[0].(map[string]any), "labelSelector", "matchLabels",
-	)
+	first, ok := labels[0].(map[string]any)
+	if !ok {
+		t.Fatalf("hardwareAffinity.required[0] = %T", labels[0])
+	}
+	match, _, _ := unstructured.NestedStringMap(first, "labelSelector", "matchLabels")
 	want := map[string]string{
 		tinkerbellRoleLabel:    "worker",
 		tinkerbellVariantLabel: PlaceholderWorkerClass,
