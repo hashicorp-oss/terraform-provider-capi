@@ -340,11 +340,18 @@ func (r *nodePoolResource) apply(
 		return "", fmt.Errorf("applying topology entry %s: %w", in.Name, err)
 	}
 	clusterGVK := live.cluster.GroupVersionKind()
-	if _, err := client.ReleaseEntry(
-		ctx, clusterGVK, in.Namespace, in.Cluster,
-		capi.DefaultFieldManager, topologyEntryPath(in.Name),
-	); err != nil {
-		return "", err
+	releasing := []string{capi.DefaultFieldManager}
+	if takeOver != nil {
+		// After an import or a move from capi_machine_deployment: the v6
+		// group's own manager, which takeover leaves alone (ownManager).
+		releasing = append(releasing, nodeGroupFieldManager(in.Name))
+	}
+	for _, manager := range releasing {
+		if _, err := client.ReleaseEntry(
+			ctx, clusterGVK, in.Namespace, in.Cluster, manager, topologyEntryPath(in.Name),
+		); err != nil {
+			return "", err
+		}
 	}
 
 	// Replaced templates go once no MachineSet uses them.
