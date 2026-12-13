@@ -41,7 +41,10 @@ func TestProof_KubeadmDefaultIsAccepted(t *testing.T) {
 		context.Background(),
 		kcp.GetName(),
 		kcp,
-		meta_v1.ApplyOptions{FieldManager: "proof/kubeadm-default", DryRun: []string{meta_v1.DryRunAll}},
+		meta_v1.ApplyOptions{
+			FieldManager: "proof/kubeadm-default",
+			DryRun:       []string{meta_v1.DryRunAll},
+		},
 	); err != nil {
 		t.Fatalf("dry run of the rendered KubeadmControlPlane: %v", err)
 	}

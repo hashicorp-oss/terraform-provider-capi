@@ -117,9 +117,11 @@ func (s TinkerbellTalosStack) Options(c StackCluster, kinds *KindCatalog) (Gener
 			},
 		},
 		Class: &ClassSpec{
-			Variables:               talosVariables(),
-			Patches:                 talosPatches(selectors),
-			Workers:                 map[string]WorkerClassSpec{PlaceholderWorkerClass: placeholder},
+			Variables: talosVariables(),
+			Patches:   talosPatches(selectors),
+			Workers: map[string]WorkerClassSpec{
+				PlaceholderWorkerClass: placeholder,
+			},
 			ControlPlaneDeletion:    s.ControlPlane.Deletion.Render(),
 			ControlPlaneHealthCheck: s.ControlPlane.HealthCheck.Render(),
 		},
@@ -175,7 +177,10 @@ func (s TinkerbellTalosStack) WorkerClass(c StackCluster, p PoolSpec) (WorkerCla
 func (s TinkerbellTalosStack) PoolVariables(p PoolOverrides) ([]any, error) {
 	var out []any
 	if p.TalosImage != nil {
-		out = append(out, map[string]any{"name": talosVariableImage, "value": p.TalosImage.render()})
+		out = append(
+			out,
+			map[string]any{"name": talosVariableImage, "value": p.TalosImage.render()},
+		)
 	}
 	if len(p.ConfigPatches) > 0 {
 		out = append(out, map[string]any{

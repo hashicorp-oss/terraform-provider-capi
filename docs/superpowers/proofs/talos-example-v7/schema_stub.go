@@ -39,21 +39,38 @@ func compStr() schema.Attribute { return schema.StringAttribute{Computed: true} 
 func obj(a attrs) schema.Attribute {
 	return schema.SingleNestedAttribute{Optional: true, Attributes: a}
 }
+
 func reqObj(a attrs) schema.Attribute {
 	return schema.SingleNestedAttribute{Required: true, Attributes: a}
 }
+
 func mapOf(a attrs) schema.Attribute {
-	return schema.MapNestedAttribute{Optional: true, NestedObject: schema.NestedAttributeObject{Attributes: a}}
+	return schema.MapNestedAttribute{
+		Optional:     true,
+		NestedObject: schema.NestedAttributeObject{Attributes: a},
+	}
 }
+
 func listOf(a attrs) schema.Attribute {
-	return schema.ListNestedAttribute{Optional: true, NestedObject: schema.NestedAttributeObject{Attributes: a}}
+	return schema.ListNestedAttribute{
+		Optional:     true,
+		NestedObject: schema.NestedAttributeObject{Attributes: a},
+	}
 }
 
 func bmc() attrs {
 	return attrs{
-		"host": reqStr(), "port": num(), "protocol": str(), "insecure_tls": boolean(),
-		"boot_mode": str(), "username": str(),
-		"password_wo":         schema.StringAttribute{Optional: true, Sensitive: true, WriteOnly: true},
+		"host":         reqStr(),
+		"port":         num(),
+		"protocol":     str(),
+		"insecure_tls": boolean(),
+		"boot_mode":    str(),
+		"username":     str(),
+		"password_wo": schema.StringAttribute{
+			Optional:  true,
+			Sensitive: true,
+			WriteOnly: true,
+		},
 		"credentials_version": num(),
 	}
 }
@@ -78,8 +95,11 @@ func image() attrs {
 
 func healthCheck() attrs {
 	return attrs{
-		"node_startup_timeout": str(), "unhealthy_timeout": str(),
-		"remediation": obj(attrs{"enabled": boolean(), "max_unhealthy": num(), "max_in_flight": num()}),
+		"node_startup_timeout": str(),
+		"unhealthy_timeout":    str(),
+		"remediation": obj(
+			attrs{"enabled": boolean(), "max_unhealthy": num(), "max_in_flight": num()},
+		),
 	}
 }
 
@@ -90,7 +110,13 @@ func timeouts() schema.Attribute {
 }
 
 func refAttrs() map[string]attr {
-	return map[string]attr{"name": {}, "namespace": {}, "endpoint": {}, "ca_certificate": {}, "token": {sensitive: true}}
+	return map[string]attr{
+		"name":           {},
+		"namespace":      {},
+		"endpoint":       {},
+		"ca_certificate": {},
+		"token":          {sensitive: true},
+	}
 }
 
 type attr struct{ sensitive bool }
@@ -112,11 +138,21 @@ func refSchema(required bool) schema.Attribute {
 
 func clusterSchema() schema.Schema {
 	return schema.Schema{Attributes: attrs{
-		"id": compStr(), "name": reqStr(), "namespace": str(), "kubernetes_version": str(),
+		"id":                 compStr(),
+		"name":               reqStr(),
+		"namespace":          str(),
+		"kubernetes_version": str(),
 		"stack": reqObj(attrs{
 			"tinkerbell_talos": obj(attrs{
-				"talos":      obj(attrs{"version": str(), "image": obj(image()), "config_patches": strs()}),
-				"tinkerbell": obj(attrs{"address": str(), "actions": obj(attrs{"repository": str(), "tag": str()})}),
+				"talos": obj(
+					attrs{"version": str(), "image": obj(image()), "config_patches": strs()},
+				),
+				"tinkerbell": obj(
+					attrs{
+						"address": str(),
+						"actions": obj(attrs{"repository": str(), "tag": str()}),
+					},
+				),
 			}),
 			"docker_kubeadm": obj(attrs{}),
 		}),
@@ -132,7 +168,9 @@ func clusterSchema() schema.Schema {
 			"pool":  obj(attrs{"api_group": reqStr(), "kind": reqStr(), "name": reqStr()}),
 			"range": obj(attrs{"start": reqStr(), "end": reqStr()}),
 		}),
-		"cni": obj(attrs{"cilium": obj(attrs{"version": reqStr(), "repository": str(), "values": str()})}),
+		"cni": obj(
+			attrs{"cilium": obj(attrs{"version": reqStr(), "repository": str(), "values": str()})},
+		),
 		"control_plane": reqObj(attrs{
 			"machines": mapOf(machine(false)), "replicas": num(),
 			"rollout":      obj(attrs{"strategy": str()}),
@@ -140,28 +178,55 @@ func clusterSchema() schema.Schema {
 		}),
 		// The v6 provider-map shape (management.providers); design §5.1 says
 		// "versions per role", which does not cover fetch URLs and feature gates.
-		"providers":  schema.DynamicAttribute{Optional: true},
-		"management": obj(attrs{"cluster": obj(attrs{"name": str(), "namespace": str(), "endpoint": str(), "ca_certificate": str(), "token": schema.StringAttribute{Optional: true, Sensitive: true}})}),
+		"providers": schema.DynamicAttribute{Optional: true},
+		"management": obj(
+			attrs{
+				"cluster": obj(
+					attrs{
+						"name":           str(),
+						"namespace":      str(),
+						"endpoint":       str(),
+						"ca_certificate": str(),
+						"token":          schema.StringAttribute{Optional: true, Sensitive: true},
+					},
+				),
+			},
+		),
 		"bootstrap": obj(attrs{
 			"on_failure": str(),
 			"coreos": obj(attrs{
-				"machine": obj(machine(true)), "address": str(),
-				"iso":    obj(attrs{"url": reqStr(), "sha256": str(), "output": str()}),
-				"upload": boolean(), "serve": obj(attrs{"listen": reqStr(), "url": reqStr()}),
-				"boot":      obj(attrs{"method": str(), "device": str(), "timeout": str(), "attempts": num()}),
+				"machine": obj(machine(true)),
+				"address": str(),
+				"iso":     obj(attrs{"url": reqStr(), "sha256": str(), "output": str()}),
+				"upload":  boolean(),
+				"serve":   obj(attrs{"listen": reqStr(), "url": reqStr()}),
+				"boot": obj(
+					attrs{"method": str(), "device": str(), "timeout": str(), "attempts": num()},
+				),
 				"ignition":  str(),
 				"workloads": listOf(attrs{"namespace": reqStr(), "selector": reqStr()}),
 			}),
 		}),
 		"manifests": obj(attrs{
 			"management": strs(),
-			"secrets":    schema.ListAttribute{Optional: true, Sensitive: true, ElementType: types.StringType},
+			"secrets": schema.ListAttribute{
+				Optional:    true,
+				Sensitive:   true,
+				ElementType: types.StringType,
+			},
 		}),
 		"overrides":           schema.DynamicAttribute{Optional: true},
-		"deletion_protection": boolean(), "timeouts": timeouts(),
-		"endpoint": compStr(), "ca_certificate": compStr(), "phase": compStr(),
-		"ref":              refSchema(false),
-		"provider_secrets": schema.MapAttribute{Computed: true, Sensitive: true, ElementType: types.StringType},
+		"deletion_protection": boolean(),
+		"timeouts":            timeouts(),
+		"endpoint":            compStr(),
+		"ca_certificate":      compStr(),
+		"phase":               compStr(),
+		"ref":                 refSchema(false),
+		"provider_secrets": schema.MapAttribute{
+			Computed:    true,
+			Sensitive:   true,
+			ElementType: types.StringType,
+		},
 	}}
 }
 
@@ -183,12 +248,18 @@ type res struct {
 	schema schema.Schema
 }
 
-func (r *res) Metadata(_ context.Context, req resource.MetadataRequest, resp *resource.MetadataResponse) {
+func (r *res) Metadata(
+	_ context.Context,
+	req resource.MetadataRequest,
+	resp *resource.MetadataResponse,
+) {
 	resp.TypeName = req.ProviderTypeName + "_" + r.name
 }
+
 func (r *res) Schema(_ context.Context, _ resource.SchemaRequest, resp *resource.SchemaResponse) {
 	resp.Schema = r.schema
 }
+
 func (r *res) Create(_ context.Context, req resource.CreateRequest, resp *resource.CreateResponse) {
 	resp.State.Raw = req.Plan.Raw
 }
@@ -200,10 +271,19 @@ func (r *res) Delete(context.Context, resource.DeleteRequest, *resource.DeleteRe
 
 type kubeconfig struct{}
 
-func (kubeconfig) Metadata(_ context.Context, req ephemeral.MetadataRequest, resp *ephemeral.MetadataResponse) {
+func (kubeconfig) Metadata(
+	_ context.Context,
+	req ephemeral.MetadataRequest,
+	resp *ephemeral.MetadataResponse,
+) {
 	resp.TypeName = req.ProviderTypeName + "_kubeconfig"
 }
-func (kubeconfig) Schema(_ context.Context, _ ephemeral.SchemaRequest, resp *ephemeral.SchemaResponse) {
+
+func (kubeconfig) Schema(
+	_ context.Context,
+	_ ephemeral.SchemaRequest,
+	resp *ephemeral.SchemaResponse,
+) {
 	ref := map[string]eschema.Attribute{}
 	for k, v := range refAttrs() {
 		ref[k] = eschema.StringAttribute{Optional: true, Sensitive: v.sensitive}
@@ -212,8 +292,11 @@ func (kubeconfig) Schema(_ context.Context, _ ephemeral.SchemaRequest, resp *eph
 	resp.Schema = eschema.Schema{Attributes: map[string]eschema.Attribute{
 		"cluster":                eschema.SingleNestedAttribute{Required: true, Attributes: ref},
 		"host":                   eschema.StringAttribute{Computed: true},
-		"cluster_ca_certificate": out(), "client_certificate": out(), "client_key": out(), "token": out(),
-		"kubeconfig": out(),
+		"cluster_ca_certificate": out(),
+		"client_certificate":     out(),
+		"client_key":             out(),
+		"token":                  out(),
+		"kubeconfig":             out(),
 	}}
 }
 func (kubeconfig) Open(context.Context, ephemeral.OpenRequest, *ephemeral.OpenResponse) {}
@@ -221,10 +304,19 @@ func (kubeconfig) Open(context.Context, ephemeral.OpenRequest, *ephemeral.OpenRe
 // capi_cluster_secret: the <name>-<purpose> Secret, read through the ref's token.
 type clusterSecret struct{}
 
-func (clusterSecret) Metadata(_ context.Context, req ephemeral.MetadataRequest, resp *ephemeral.MetadataResponse) {
+func (clusterSecret) Metadata(
+	_ context.Context,
+	req ephemeral.MetadataRequest,
+	resp *ephemeral.MetadataResponse,
+) {
 	resp.TypeName = req.ProviderTypeName + "_cluster_secret"
 }
-func (clusterSecret) Schema(_ context.Context, _ ephemeral.SchemaRequest, resp *ephemeral.SchemaResponse) {
+
+func (clusterSecret) Schema(
+	_ context.Context,
+	_ ephemeral.SchemaRequest,
+	resp *ephemeral.SchemaResponse,
+) {
 	ref := map[string]eschema.Attribute{}
 	for k, v := range refAttrs() {
 		ref[k] = eschema.StringAttribute{Optional: true, Sensitive: v.sensitive}
@@ -234,16 +326,25 @@ func (clusterSecret) Schema(_ context.Context, _ ephemeral.SchemaRequest, resp *
 		"purpose": eschema.StringAttribute{Required: true},
 		"name":    eschema.StringAttribute{Computed: true},
 		"type":    eschema.StringAttribute{Computed: true},
-		"data":    eschema.MapAttribute{Computed: true, Sensitive: true, ElementType: types.StringType},
+		"data": eschema.MapAttribute{
+			Computed:    true,
+			Sensitive:   true,
+			ElementType: types.StringType,
+		},
 	}}
 }
 func (clusterSecret) Open(context.Context, ephemeral.OpenRequest, *ephemeral.OpenResponse) {}
 
 type prov struct{}
 
-func (prov) Metadata(_ context.Context, _ provider.MetadataRequest, resp *provider.MetadataResponse) {
+func (prov) Metadata(
+	_ context.Context,
+	_ provider.MetadataRequest,
+	resp *provider.MetadataResponse,
+) {
 	resp.TypeName = "capi"
 }
+
 func (prov) Schema(_ context.Context, _ provider.SchemaRequest, resp *provider.SchemaResponse) {
 	resp.Schema = pschema.Schema{}
 }

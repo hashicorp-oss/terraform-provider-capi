@@ -4,10 +4,10 @@
 package capi
 
 import (
-	"maps"
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -365,7 +365,11 @@ func TestTinkerbellTalosStack_RendersThePlaceholder(t *testing.T) {
 		t.Fatal(err)
 	}
 	if len(opts.Class.Workers) != 1 {
-		t.Fatalf("worker classes = %v, want only %s", slices.Collect(maps.Keys(opts.Class.Workers)), PlaceholderWorkerClass)
+		t.Fatalf(
+			"worker classes = %v, want only %s",
+			slices.Collect(maps.Keys(opts.Class.Workers)),
+			PlaceholderWorkerClass,
+		)
 	}
 	w, ok := opts.Class.Workers[PlaceholderWorkerClass]
 	if !ok {
@@ -375,7 +379,10 @@ func TestTinkerbellTalosStack_RendersThePlaceholder(t *testing.T) {
 	match, _, _ := unstructured.NestedStringMap(
 		labels[0].(map[string]any), "labelSelector", "matchLabels",
 	)
-	want := map[string]string{tinkerbellRoleLabel: "worker", tinkerbellVariantLabel: PlaceholderWorkerClass}
+	want := map[string]string{
+		tinkerbellRoleLabel:    "worker",
+		tinkerbellVariantLabel: PlaceholderWorkerClass,
+	}
 	if !reflect.DeepEqual(match, want) {
 		t.Errorf("placeholder selects %v, want %v", match, want)
 	}
@@ -486,13 +493,21 @@ func TestTinkerbellTalosStack_RendersLiveClass(t *testing.T) {
 	}
 	if len(extra) != 2 || !strings.HasPrefix(extra[0], placeholder[0]) ||
 		!strings.HasPrefix(extra[1], placeholder[1]) {
-		t.Errorf("rendered beyond the live objects: %v, want only the placeholder's templates %v", extra, placeholder)
+		t.Errorf(
+			"rendered beyond the live objects: %v, want only the placeholder's templates %v",
+			extra,
+			placeholder,
+		)
 	}
 }
 
 // withoutWorkerClass is class with the named worker class entry removed; it
 // fails the test when there is none.
-func withoutWorkerClass(t *testing.T, class *unstructured.Unstructured, name string) *unstructured.Unstructured {
+func withoutWorkerClass(
+	t *testing.T,
+	class *unstructured.Unstructured,
+	name string,
+) *unstructured.Unstructured {
 	t.Helper()
 	out := class.DeepCopy()
 	mds, _, _ := unstructured.NestedSlice(out.Object, "spec", "workers", "machineDeployments")

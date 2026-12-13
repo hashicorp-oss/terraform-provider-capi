@@ -17,14 +17,19 @@ import (
 // fake receives, and lets the fake carry the delete out.
 func recordDeletePropagation(fake *dynamicfake.FakeDynamicClient) *[]meta_v1.DeletionPropagation {
 	var seen []meta_v1.DeletionPropagation
-	fake.PrependReactor("delete", "*", func(action k8stesting.Action) (bool, runtime.Object, error) {
-		if d, ok := action.(k8stesting.DeleteActionImpl); ok && d.DeleteOptions.PropagationPolicy != nil {
-			seen = append(seen, *d.DeleteOptions.PropagationPolicy)
-		} else {
-			seen = append(seen, "")
-		}
-		return false, nil, nil
-	})
+	fake.PrependReactor(
+		"delete",
+		"*",
+		func(action k8stesting.Action) (bool, runtime.Object, error) {
+			if d, ok := action.(k8stesting.DeleteActionImpl); ok &&
+				d.DeleteOptions.PropagationPolicy != nil {
+				seen = append(seen, *d.DeleteOptions.PropagationPolicy)
+			} else {
+				seen = append(seen, "")
+			}
+			return false, nil, nil
+		},
+	)
 	return &seen
 }
 
@@ -65,7 +70,11 @@ spec: {}
 func TestObjectClient_DeleteUsesBackgroundPropagation(t *testing.T) {
 	ctx := context.Background()
 	client, fake := newFakeObjectClient(t)
-	obj := testObject(gvkMachineTemplate, "worker-abc", map[string]any{"template": map[string]any{}})
+	obj := testObject(
+		gvkMachineTemplate,
+		"worker-abc",
+		map[string]any{"template": map[string]any{}},
+	)
 	if _, err := client.Apply(ctx, obj, false); err != nil {
 		t.Fatal(err)
 	}
