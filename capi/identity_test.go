@@ -39,6 +39,7 @@ func TestIdentity_EveryResourceHasOne(t *testing.T) {
 		"capi_helm_chart_proxy",
 		"capi_machine_deployment",
 		"capi_machine_health_check",
+		"capi_node_pool",
 		"capi_object",
 	}
 	if len(got) != len(want) {
