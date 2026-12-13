@@ -110,3 +110,112 @@ func TestNodeNetwork_RoundTrip(t *testing.T) {
 		t.Errorf("a cluster without the annotation: ok %v, err %v", ok, err)
 	}
 }
+
+// A worker class's board selection reads back from its machine template:
+// talos's amd64 class also takes discovered boards, amd64_amd does not.
+func TestPoolSelectorFromLive_TalosFixture(t *testing.T) {
+	for _, tc := range []struct {
+		template, variant string
+		discovered        bool
+	}{
+		{"talos-workers-amd64-aa8364a9", "amd64", true},
+		{"talos-workers-amd64-amd-c453d3d4", "amd64_amd", false},
+	} {
+		variant, discovered := PoolSelectorFromLive(
+			liveTalosObject(t, "TinkerbellMachineTemplate", tc.template),
+		)
+		if variant != tc.variant || discovered != tc.discovered {
+			t.Errorf("%s: variant %q, discovered %v; want %q, %v",
+				tc.template, variant, discovered, tc.variant, tc.discovered)
+		}
+	}
+}
+
+// What WorkerClass renders reads back the same.
+func TestPoolSelectorFromLive_RoundTrip(t *testing.T) {
+	for _, p := range []PoolSpec{
+		{Class: "a", Variant: "rpi5"},
+		{Class: "a", Variant: "rpi5", AllowDiscovered: true},
+	} {
+		w, err := TinkerbellTalosStack{}.WorkerClass(StackCluster{Name: "c", Namespace: "n"}, p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		mt := &unstructured.Unstructured{Object: map[string]any{
+			"spec": map[string]any{"template": map[string]any{"spec": w.MachineSpec}},
+		}}
+		variant, discovered := PoolSelectorFromLive(mt)
+		if variant != p.Variant || discovered != p.AllowDiscovered {
+			t.Errorf("%+v read back as %q, %v", p, variant, discovered)
+		}
+	}
+}
+
+func TestPoolOverridesFromLive_RoundTrip(t *testing.T) {
+	want := PoolOverrides{
+		TalosImage: &TalosImage{
+			Extensions:      []string{"siderolabs/amd-ucode"},
+			ExtraKernelArgs: []string{"console=ttyS0"},
+			Overlay: &TalosOverlay{
+				Name:  "rpi_generic",
+				Image: "siderolabs/sbc-raspberrypi",
+			},
+			Bootloader: "sd-boot",
+		},
+		ConfigPatches: []string{"machine:\n  sysctls: {}\n"},
+	}
+	vars, err := TinkerbellTalosStack{}.PoolVariables(want)
+	if err != nil {
+		t.Fatal(err)
+	}
+	byName := map[string]any{}
+	for _, v := range vars {
+		m, _ := v.(map[string]any)
+		name, _ := m["name"].(string)
+		byName[name] = m["value"]
+	}
+	got, err := PoolOverridesFromLive(byName)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("read back %+v, want %+v", got, want)
+	}
+	if got, err := PoolOverridesFromLive(nil); err != nil || got.TalosImage != nil ||
+		got.ConfigPatches != nil {
+		t.Errorf("no overrides read back as %+v, %v", got, err)
+	}
+	if _, err := PoolOverridesFromLive(map[string]any{"imageFactory": "redacted"}); err == nil {
+		t.Error("an image that is not an object reads back")
+	}
+}
+
+// A machine reads back from the Hardware MachineObjects renders, except its
+// password (write-only) and its username (in the Secret).
+func TestStackMachineFromLive_RoundTrip(t *testing.T) {
+	redfish := testStackMachine()
+	amt := testStackMachine()
+	amt.BMC.Protocol, amt.BMC.Port = BMCProtocolIntelAMT, 16993
+	bare := testStackMachine()
+	bare.BMC = nil
+	for _, m := range []StackMachine{redfish, amt, bare} {
+		objs, err := MachineObjects("tinkerbell", "talos", m, testSeed(), nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		hw := objectOfKind(t, objs, "Hardware")
+		got, secret := StackMachineFromLive(&hw)
+		want := m
+		if want.BMC != nil {
+			b := *want.BMC
+			b.Username, b.Password = "", ""
+			want.BMC = &b
+			if secret != StackBMCSecretName(m.Name) {
+				t.Errorf("credentials Secret = %q", secret)
+			}
+		}
+		if !reflect.DeepEqual(got, want) {
+			t.Errorf("read back\n%+v (bmc %+v)\nwant\n%+v (bmc %+v)", got, got.BMC, want, want.BMC)
+		}
+	}
+}

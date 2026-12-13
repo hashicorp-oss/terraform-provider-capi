@@ -115,3 +115,136 @@ func stackClusterFromLive(cluster *unstructured.Unstructured) StackCluster {
 	)
 	return c
 }
+
+// PoolSelectorFromLive reads a Tinkerbell worker class's board selection
+// from its TinkerbellMachineTemplate, as WorkerClass renders it: the variant
+// its required affinity matches, and whether a required term also takes
+// auto-discovered Hardware.
+func PoolSelectorFromLive(machineTemplate *unstructured.Unstructured) (string, bool) {
+	if machineTemplate == nil {
+		return "", false
+	}
+	required, _, _ := unstructured.NestedSlice(machineTemplate.Object,
+		"spec", "template", "spec", "hardwareAffinity", "required")
+	var variant string
+	var discovered bool
+	for _, term := range required {
+		m, _ := term.(map[string]any)
+		if v, ok, _ := unstructured.NestedString(
+			m, "labelSelector", "matchLabels", tinkerbellVariantLabel,
+		); ok {
+			variant = v
+		}
+		exprs, _, _ := unstructured.NestedSlice(m, "labelSelector", "matchExpressions")
+		for _, e := range exprs {
+			if em, _ := e.(map[string]any); em["key"] == "tinkerbell.org/auto-discovered" {
+				discovered = true
+			}
+		}
+	}
+	return variant, discovered
+}
+
+// PoolOverridesFromLive reads a pool's Talos overrides back from its
+// topology entry's variable overrides, by name, as PoolVariables renders
+// them.
+func PoolOverridesFromLive(vars map[string]any) (PoolOverrides, error) {
+	var out PoolOverrides
+	if v, ok := vars[talosVariableImage]; ok {
+		m, isMap := v.(map[string]any)
+		if !isMap {
+			return out, fmt.Errorf("variable %s is a %T, not an object", talosVariableImage, v)
+		}
+		img := &TalosImage{
+			Extensions:      anyStrings(m["extensions"]),
+			ExtraKernelArgs: anyStrings(m["extraKernelArgs"]),
+		}
+		img.Bootloader, _ = m["bootloader"].(string)
+		if o, ok := m["overlay"].(map[string]any); ok {
+			img.Overlay = &TalosOverlay{}
+			img.Overlay.Name, _ = o["name"].(string)
+			img.Overlay.Image, _ = o["image"].(string)
+		}
+		out.TalosImage = img
+	}
+	if v, ok := vars[talosVariableWorkerPatches]; ok {
+		list, isList := v.([]any)
+		if !isList {
+			return out, fmt.Errorf(
+				"variable %s is a %T, not a list", talosVariableWorkerPatches, v,
+			)
+		}
+		out.ConfigPatches = anyStrings(list)
+	}
+	return out, nil
+}
+
+func anyStrings(v any) []string {
+	list, _ := v.([]any)
+	if len(list) == 0 {
+		return nil
+	}
+	out := make([]string, 0, len(list))
+	for _, item := range list {
+		if s, ok := item.(string); ok {
+			out = append(out, s)
+		}
+	}
+	return out
+}
+
+// StackMachineFromLive reads a machine back from its v1alpha2 Hardware, as
+// MachineObjects renders it, and names the Secret its BMC credentials are
+// in ("" for none). The username is in that Secret and the password is
+// write-only: neither is read here.
+func StackMachineFromLive(hw *unstructured.Unstructured) (StackMachine, string) {
+	m := StackMachine{
+		Name:    hw.GetName(),
+		Role:    hw.GetLabels()[tinkerbellRoleLabel],
+		Variant: hw.GetLabels()[tinkerbellVariantLabel],
+		Arch:    hw.GetAnnotations()[hardwareArchAnnotation],
+	}
+	spec, _, _ := unstructured.NestedMap(hw.Object, "spec")
+	m.MAC, _ = spec["agentID"].(string)
+	if devices, _ := spec["storageDevices"].([]any); len(devices) > 0 {
+		if d, ok := devices[0].(map[string]any); ok {
+			m.Disk, _ = d["name"].(string)
+		}
+	}
+	if iface, ok, _ := unstructured.NestedMap(
+		spec, "networkInterfaces", strings.ToLower(m.MAC),
+	); ok {
+		m.IP, _, _ = unstructured.NestedString(iface, "ipam", "ipv4", "address")
+		m.IPXEBinary, _, _ = unstructured.NestedString(iface, "netboot", "ipxe", "binary")
+	}
+	conn, ok, _ := unstructured.NestedMap(spec, "bmc", "connection")
+	if !ok {
+		return m, ""
+	}
+	b := &StackBMC{Protocol: BMCProtocolRedfish}
+	b.Host, _ = conn["host"].(string)
+	b.InsecureTLS, _ = conn["insecureTLS"].(bool)
+	b.Port = int64Of(conn["port"])
+	b.BootMode, _, _ = unstructured.NestedString(spec, "bmc", "bootMode")
+	order, _, _ := unstructured.NestedStringSlice(conn, "providerOptions", "preferredOrder")
+	if len(order) > 0 && order[0] == "IntelAMT" {
+		b.Protocol = BMCProtocolIntelAMT
+	}
+	m.BMC = b
+	secret, _, _ := unstructured.NestedString(conn, "credentialsRef", "name")
+	return m, secret
+}
+
+// int64Of reads an integer an object decoded from JSON carries: int64 from
+// the API server, float64 from a generic decoder.
+func int64Of(v any) int64 {
+	switch n := v.(type) {
+	case int64:
+		return n
+	case int:
+		return int64(n)
+	case float64:
+		return int64(n)
+	}
+	return 0
+}

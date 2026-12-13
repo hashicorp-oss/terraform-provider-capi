@@ -1706,6 +1706,39 @@ func setTopologyImportFields(
 	})
 	diags.Append(d...)
 	data.Class = cv
+	replicas, autoscaling, rollout, d := liveScaling(ctx, live)
+	diags.Append(d...)
+	if !replicas.IsNull() || !autoscaling.IsNull() {
+		data.Replicas, data.Autoscaling = replicas, autoscaling
+	}
+	if !rollout.IsNull() {
+		data.Rollout = rollout
+	}
+	if len(live.Labels) > 0 {
+		lv, d := types.MapValueFrom(ctx, types.StringType, live.Labels)
+		diags.Append(d...)
+		data.Labels = lv
+	}
+	if len(live.Annotations) > 0 {
+		av, d := types.MapValueFrom(ctx, types.StringType, live.Annotations)
+		diags.Append(d...)
+		data.Annotations = av
+	}
+	data.FailureDomain = stringOrNull(live.FailureDomain)
+	return diags
+}
+
+// liveScaling is a topology entry's count, autoscaler bounds and rollout as
+// a configuration states them; null where the entry sets none. Bounds win
+// over a count: the autoscaler owns it then.
+func liveScaling(
+	ctx context.Context,
+	live liveNodeGroup,
+) (types.Int64, types.Object, types.Object, diag.Diagnostics) {
+	var diags diag.Diagnostics
+	replicas := types.Int64Null()
+	autoscaling := types.ObjectNull(autoscalingAttrTypes())
+	rollout := types.ObjectNull(rolloutAttrTypes())
 	switch {
 	case live.AutoscalingMin != nil && live.AutoscalingMax != nil:
 		av, d := types.ObjectValueFrom(ctx, autoscalingAttrTypes(), autoscalingModel{
@@ -1713,10 +1746,9 @@ func setTopologyImportFields(
 			Max: types.Int64Value(*live.AutoscalingMax),
 		})
 		diags.Append(d...)
-		data.Autoscaling = av
-		data.Replicas = types.Int64Null()
+		autoscaling = av
 	case live.Replicas != nil:
-		data.Replicas = types.Int64Value(*live.Replicas)
+		replicas = types.Int64Value(*live.Replicas)
 	}
 	if live.Strategy != "" || live.MaxSurge != nil || live.MaxUnavailable != nil {
 		r := rolloutModel{
@@ -1732,18 +1764,7 @@ func setTopologyImportFields(
 		}
 		rv, d := types.ObjectValueFrom(ctx, rolloutAttrTypes(), r)
 		diags.Append(d...)
-		data.Rollout = rv
+		rollout = rv
 	}
-	if len(live.Labels) > 0 {
-		lv, d := types.MapValueFrom(ctx, types.StringType, live.Labels)
-		diags.Append(d...)
-		data.Labels = lv
-	}
-	if len(live.Annotations) > 0 {
-		av, d := types.MapValueFrom(ctx, types.StringType, live.Annotations)
-		diags.Append(d...)
-		data.Annotations = av
-	}
-	data.FailureDomain = stringOrNull(live.FailureDomain)
-	return diags
+	return replicas, autoscaling, rollout, diags
 }

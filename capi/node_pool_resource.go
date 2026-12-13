@@ -25,6 +25,7 @@ var (
 	_ resource.ResourceWithIdentity       = &nodePoolResource{}
 	_ resource.ResourceWithConfigure      = &nodePoolResource{}
 	_ resource.ResourceWithValidateConfig = &nodePoolResource{}
+	_ resource.ResourceWithImportState    = &nodePoolResource{}
 )
 
 // NewNodePoolResource returns the capi_node_pool resource.

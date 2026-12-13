@@ -6,9 +6,11 @@ package capi
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -143,8 +145,10 @@ func talosPoolClient(
 			poolApply{Manager: pa.PatchOptions.FieldManager, Object: obj.DeepCopy()},
 		)
 		tracker := fake.Tracker()
+		entry := appliedEntry(t, pa.PatchOptions.FieldManager, obj)
 		existing, err := tracker.Get(pa.GetResource(), pa.GetNamespace(), pa.GetName())
 		if apierrors.IsNotFound(err) {
+			obj.SetManagedFields([]meta_v1.ManagedFieldsEntry{entry})
 			return true, obj, tracker.Create(pa.GetResource(), obj, pa.GetNamespace())
 		}
 		if err != nil {
@@ -153,7 +157,14 @@ func talosPoolClient(
 		stored, _ := existing.(*unstructured.Unstructured)
 		mergedObject, _ := mergeApplied(stored.DeepCopy().Object, obj.Object).(map[string]any)
 		merged := &unstructured.Unstructured{Object: mergedObject}
-		merged.SetManagedFields(stored.GetManagedFields())
+		// An apply replaces its manager's applied set.
+		managed := slices.DeleteFunc(
+			stored.GetManagedFields(),
+			func(e meta_v1.ManagedFieldsEntry) bool {
+				return e.Manager == entry.Manager && e.Operation == entry.Operation
+			},
+		)
+		merged.SetManagedFields(append(managed, entry))
 		return true, merged, tracker.Update(pa.GetResource(), merged, pa.GetNamespace())
 	})
 	for _, o := range talosFixtureObjects(t) {
@@ -482,4 +493,64 @@ func TestBMCPasswordsToSend(t *testing.T) {
 	if d.HasError() || !reflect.DeepEqual(got, want) {
 		t.Errorf("update sends %v (%v), want %v", got, d, want)
 	}
+}
+
+// appliedEntry is the managedFields entry an apply of obj by manager
+// records: every field it sets, list items keyed by name or class (the
+// list-map keys of the CAPI lists a pool applies), other items by value.
+func appliedEntry(
+	t *testing.T,
+	manager string,
+	obj *unstructured.Unstructured,
+) meta_v1.ManagedFieldsEntry {
+	t.Helper()
+	set := appliedFieldSet(obj.Object)
+	delete(set, "f:apiVersion")
+	delete(set, "f:kind")
+	if md, ok := set["f:metadata"].(map[string]any); ok {
+		delete(md, "f:name")
+		delete(md, "f:namespace")
+		if len(md) == 0 {
+			delete(set, "f:metadata")
+		}
+	}
+	raw, err := json.Marshal(set)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return meta_v1.ManagedFieldsEntry{
+		Manager:    manager,
+		Operation:  meta_v1.ManagedFieldsOperationApply,
+		APIVersion: obj.GetAPIVersion(),
+		FieldsType: "FieldsV1",
+		FieldsV1:   meta_v1.NewFieldsV1(string(raw)),
+	}
+}
+
+func appliedFieldSet(v any) map[string]any {
+	out := map[string]any{}
+	switch t := v.(type) {
+	case map[string]any:
+		for k, c := range t {
+			out["f:"+k] = appliedFieldSet(c)
+		}
+	case []any:
+		for _, item := range t {
+			m, isMap := item.(map[string]any)
+			var key string
+			switch {
+			case isMap && m["name"] != nil:
+				key = fmt.Sprintf(`k:{"name":%q}`, m["name"])
+			case isMap && m["class"] != nil:
+				key = fmt.Sprintf(`k:{"class":%q}`, m["class"])
+			default:
+				b, _ := json.Marshal(item)
+				key = "v:" + string(b)
+			}
+			sub := appliedFieldSet(item)
+			sub["."] = map[string]any{}
+			out[key] = sub
+		}
+	}
+	return out
 }
