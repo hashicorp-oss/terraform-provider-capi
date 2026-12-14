@@ -322,6 +322,34 @@ type CreateClusterOptions struct {
 	// last apply: they are deleted from the management cluster with
 	// clusterctl delete, keeping CRDs and namespaces. Ignored with SkipInit.
 	RemovedProviders ProviderSet
+
+	// Stack, when set, renders the cluster through its stack (capi_cluster
+	// schema 7): it replaces Infrastructure, ControlPlane, Class and
+	// TopologyVariables, resolved against the management cluster's kinds,
+	// and its objects (StackObjects) are applied with and pruned like
+	// ManagementManifests.
+	Stack *StackInputs
+
+	// PreviousStack is the stack the last run rendered, for pruning the
+	// stack objects this one no longer renders. Nil on create.
+	PreviousStack *StackInputs
+
+	// Machines are the control plane's machines: a BMC Secret and Hardware
+	// each (MachineObjects), applied with the management manifests. Only a
+	// Hardware that does not exist yet carries NodeNetwork.
+	Machines []StackMachine
+
+	// PreviousMachines are the machines the last run applied: a Hardware
+	// no longer listed is deleted once nothing claims it.
+	PreviousMachines []StackMachine
+
+	// NodeNetwork is the network seed of a new machine's Hardware.
+	NodeNetwork NetworkSeed
+
+	// SeedMachine is the machine a pivot starts from: before the move only
+	// its objects are applied, the other machines' after it, so each MAC
+	// has one DHCP responder.
+	SeedMachine string
 }
 
 // HelmRelease describes one chart release the provider installs itself.
@@ -421,6 +449,10 @@ type GenerateOptions struct {
 	// now resolves differently, with no explicit Kind set, is an error
 	// rather than a re-render under another kind.
 	RecordedKinds map[string]string
+
+	// ClusterAnnotations are set on the Cluster object (the node network a
+	// stack records for its pools).
+	ClusterAnnotations map[string]string
 }
 
 // Kind roles of the cluster's own objects, for GenerateOptions.RecordedKinds

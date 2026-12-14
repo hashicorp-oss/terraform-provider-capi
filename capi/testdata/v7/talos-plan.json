@@ -1,0 +1,91 @@
+{
+  "name": "talos",
+  "namespace": "tinkerbell",
+  "kubernetes_version": "v1.37.0",
+  "stack": {
+    "tinkerbell_talos": {
+      "talos": {
+        "version": "v1.13.0",
+        "image": {
+          "extensions": ["siderolabs/amd-ucode", "siderolabs/iscsi-tools"],
+          "extra_kernel_args": ["net.ifnames=0"],
+          "overlay": null,
+          "bootloader": null
+        },
+        "config_patches": [
+          "machine:\n  install:\n    disk: /dev/nvme0n1\n",
+          "cluster:\n  proxy:\n    disabled: true\n"
+        ]
+      },
+      "tinkerbell": {
+        "address": "10.1.40.10",
+        "actions": {
+          "repository": "ghcr.io/sidero-community/actions",
+          "tag": "5d5b43055654656b0b55efa19e0df2e299bbbce9"
+        }
+      }
+    },
+    "docker_kubeadm": null
+  },
+  "network": {
+    "endpoint": {"host": "10.1.40.100", "port": 6443},
+    "pods": ["10.42.0.0/16"],
+    "services": ["10.43.0.0/16"],
+    "nodes": {
+      "prefix": 24,
+      "gateway": "10.1.40.1",
+      "nameservers": ["10.1.40.1", "1.1.1.1"],
+      "routes": [{"destination": "10.1.40.100/32", "gateway": "10.1.40.1"}]
+    }
+  },
+  "addresses": {
+    "pool": {"api_group": "unifi.ipam.cluster.x-k8s.io", "kind": "IPPool", "name": "talos-nodes"},
+    "range": null
+  },
+  "cni": null,
+  "control_plane": {
+    "machines": {
+      "talos-cp-a": {
+        "mac": "02:00:00:00:00:a1", "ip": "10.1.40.21", "ipxe_binary": null,
+        "disk": "/dev/nvme0n1", "arch": "amd64", "variant": "amd64_amd",
+        "bmc": {"host": "10.0.147.21", "port": null, "protocol": "redfish", "insecure_tls": true,
+                "boot_mode": null, "username": "REDACTED", "password_wo": null, "credentials_version": 1}
+      },
+      "talos-cp-b": {
+        "mac": "02:00:00:00:00:a2", "ip": "10.1.40.22", "ipxe_binary": null,
+        "disk": "/dev/nvme0n1", "arch": "amd64", "variant": "amd64_amd",
+        "bmc": {"host": "10.0.147.22", "port": null, "protocol": "redfish", "insecure_tls": true,
+                "boot_mode": null, "username": "REDACTED", "password_wo": null, "credentials_version": 1}
+      },
+      "talos-cp-c": {
+        "mac": "02:00:00:00:00:a3", "ip": "10.1.40.23", "ipxe_binary": null,
+        "disk": "/dev/nvme0n1", "arch": "amd64", "variant": "amd64_amd",
+        "bmc": {"host": "10.0.147.23", "port": null, "protocol": "redfish", "insecure_tls": true,
+                "boot_mode": null, "username": "REDACTED", "password_wo": null, "credentials_version": 1}
+      }
+    },
+    "replicas": null,
+    "rollout": {"strategy": "OnDelete"},
+    "health_check": {
+      "node_startup_timeout": null, "unhealthy_timeout": null,
+      "remediation": {"enabled": false, "max_unhealthy": null, "max_in_flight": null}
+    },
+    "deletion": null
+  },
+  "providers": null,
+  "management": null,
+  "bootstrap": null,
+  "manifests": {
+    "management": ["apiVersion: unifi.ipam.cluster.x-k8s.io/v1alpha1\nkind: IPPool\nmetadata:\n  name: talos-nodes\n  namespace: tinkerbell\n"],
+    "secrets": ["apiVersion: v1\nkind: Secret\nmetadata:\n  name: unifi-credentials\n  namespace: tinkerbell\ndata:\n  apiKey: UkVEQUNURUQ=\n"]
+  },
+  "overrides": null,
+  "deletion_protection": true,
+  "timeouts": {"create": "90m", "update": "90m", "delete": null},
+  "id": null,
+  "endpoint": null,
+  "ca_certificate": null,
+  "phase": null,
+  "ref": null,
+  "provider_secrets": null
+}

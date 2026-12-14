@@ -37,6 +37,8 @@ var testKinds = map[schema.GroupVersionKind]string{
 	{Group: "controlplane.cluster.x-k8s.io", Version: "v1beta1", Kind: "TalosControlPlaneTemplate"}:   "taloscontrolplanetemplates",
 	{Group: "bootstrap.cluster.x-k8s.io", Version: "v1beta1", Kind: "TalosConfigTemplate"}:            "talosconfigtemplates",
 	{Group: "tinkerbell.org", Version: "v1alpha1", Kind: "Hardware"}:                                  "hardwares",
+	{Group: "tinkerbell.org", Version: "v1alpha2", Kind: "Hardware"}:                                  "hardwares",
+	{Group: "tinkerbell.org", Version: "v1alpha2", Kind: "Task"}:                                      "tasks",
 	{Group: "bmc.tinkerbell.org", Version: "v1alpha1", Kind: "Machine"}:                               "machines",
 	{Group: "cluster.x-k8s.io", Version: "v1beta2", Kind: "Cluster"}:                                  "clusters",
 	{Group: "infrastructure.cluster.x-k8s.io", Version: "v1beta2", Kind: "DockerCluster"}:             "dockerclusters",

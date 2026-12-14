@@ -321,7 +321,13 @@ func (r *clusterResource) Create(
 		}
 	}
 	rec := &templateRecord{Current: map[string]capi.RecordedTemplate{}}
-	r.run(ctx, &data, nil, seedSecrets, cp, rec, nil, &resp.Diagnostics)
+	passwords, d := configPasswords(ctx, req.Config, nil)
+	resp.Diagnostics.Append(d...)
+	if resp.Diagnostics.HasError() {
+		return
+	}
+	stack := &stackRun{plan: planned, passwords: passwords}
+	r.run(ctx, &data, nil, seedSecrets, cp, rec, nil, stack, &resp.Diagnostics)
 	resp.Diagnostics.Append(saveTemplateRecord(ctx, resp.Private, rec)...)
 	if resp.Diagnostics.HasError() {
 		return
@@ -352,7 +358,7 @@ func (r *clusterResource) Update(
 ) {
 	planned, p6, d := getV6(ctx, req.Plan.Get)
 	resp.Diagnostics.Append(d...)
-	_, s6, d := getV6(ctx, req.State.Get)
+	prior, s6, d := getV6(ctx, req.State.Get)
 	resp.Diagnostics.Append(d...)
 	if resp.Diagnostics.HasError() {
 		return
@@ -424,7 +430,15 @@ func (r *clusterResource) Update(
 			"only management.bootstrap or timeouts changed: recorded, nothing applied",
 		)
 	} else {
-		r.run(ctx, &plan, &state, seedSecrets, cp, rec, takeOver, &resp.Diagnostics)
+		machines, d := controlPlaneMachinesMap(ctx, prior)
+		resp.Diagnostics.Append(d...)
+		passwords, d := configPasswords(ctx, req.Config, &machines)
+		resp.Diagnostics.Append(d...)
+		if resp.Diagnostics.HasError() {
+			return
+		}
+		stack := &stackRun{plan: planned, prior: prior, passwords: passwords}
+		r.run(ctx, &plan, &state, seedSecrets, cp, rec, takeOver, stack, &resp.Diagnostics)
 	}
 	resp.Diagnostics.Append(saveTemplateRecord(ctx, resp.Private, rec)...)
 	// Recorded whatever the outcome: a failed run's progress is what the
@@ -465,10 +479,14 @@ func (r *clusterResource) run(
 	cp *capi.Checkpoint,
 	rec *templateRecord,
 	takeOver *capi.TakeOverReport,
+	stack *stackRun,
 	diags *diag.Diagnostics,
 ) {
 	opts, d := buildCreateOptions(ctx, data)
 	diags.Append(d...)
+	if opts != nil && stack != nil && !diags.HasError() {
+		diags.Append(applyStackOptions(ctx, opts, stack.plan, stack.prior, stack.passwords)...)
+	}
 	if opts != nil {
 		opts.Recorded = rec.Current
 		opts.RecordedKinds = rec.Kinds
@@ -932,7 +950,7 @@ func (r *clusterResource) Delete(
 	req resource.DeleteRequest,
 	resp *resource.DeleteResponse,
 ) {
-	_, d6, d := getV6(ctx, req.State.Get)
+	stored, d6, d := getV6(ctx, req.State.Get)
 	resp.Diagnostics.Append(d...)
 	if resp.Diagnostics.HasError() {
 		return
@@ -982,6 +1000,10 @@ func (r *clusterResource) Delete(
 	spec, d := buildCreateOptions(ctx, &data)
 	if d.HasError() {
 		resp.Diagnostics.Append(d...)
+		return
+	}
+	resp.Diagnostics.Append(applyStackOptions(ctx, spec, stored, nil, nil)...)
+	if resp.Diagnostics.HasError() {
 		return
 	}
 	spec.ProviderSecrets = deleteSecrets

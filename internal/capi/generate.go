@@ -234,6 +234,9 @@ func (b *manifestBuilder) direct() ([]unstructured.Unstructured, error) {
 
 	// Cluster
 	cluster := b.newObject(clusterGVK, name)
+	if len(b.opts.ClusterAnnotations) > 0 {
+		cluster.SetAnnotations(b.opts.ClusterAnnotations)
+	}
 	clusterSpec := b.clusterNetworkSpec()
 	clusterSpec["infrastructureRef"] = b.ref(b.coreRefShape(), infraClusterGVK, name)
 	clusterSpec["controlPlaneRef"] = b.ref(b.coreRefShape(), cpGVK, cpName)
@@ -421,6 +424,9 @@ func (b *manifestBuilder) topologyOnClassRef() ([]unstructured.Unstructured, err
 		topology["controlPlane"] = map[string]any{"replicas": *b.opts.ControlPlane.Replicas}
 	}
 	cluster := b.newObject(clusterGVK, name)
+	if len(b.opts.ClusterAnnotations) > 0 {
+		cluster.SetAnnotations(b.opts.ClusterAnnotations)
+	}
 	clusterSpec := b.clusterNetworkSpec()
 	clusterSpec["topology"] = topology
 	cluster.Object["spec"] = clusterSpec

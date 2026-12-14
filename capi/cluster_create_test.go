@@ -130,8 +130,9 @@ func TestClusterResource_CreateExternal(t *testing.T) {
 		tmpl.Kind != "DockerMachineTemplate" {
 		t.Errorf("recorded templates = %v, want the control-plane machine template", rec.Current)
 	}
-	if rec.Kinds[capi.KindRoleInfrastructure] != "DockerCluster" ||
-		rec.Kinds[capi.KindRoleControlPlane] != "KubeadmControlPlane" {
+	// The stack renders a ClusterClass: the kinds are its templates'.
+	if rec.Kinds[capi.KindRoleInfrastructure] != "DockerClusterTemplate" ||
+		rec.Kinds[capi.KindRoleControlPlane] != "KubeadmControlPlaneTemplate" {
 		t.Errorf("recorded kinds = %v", rec.Kinds)
 	}
 }

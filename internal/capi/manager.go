@@ -379,7 +379,11 @@ func (m *Manager) CreateCluster(
 	// Step 3: Generate the cluster manifest from the installed provider CRDs
 	m.logger.Debug(ctx, fmt.Sprintf("Generating cluster manifest for %s", opts.Name))
 
-	generated, err := m.generator.Render(ctx, mgmtCluster, generateOptions(opts, namespace))
+	genOpts, err := m.renderOptions(ctx, mgmtCluster, opts, namespace)
+	if err != nil {
+		return fail(fmt.Errorf("rendering the stack: %w", err))
+	}
+	generated, err := m.generator.Render(ctx, mgmtCluster, genOpts)
 	if err != nil {
 		return fail(fmt.Errorf("generating cluster manifest: %w", err))
 	}
@@ -394,6 +398,21 @@ func (m *Manager) CreateCluster(
 		preManifests = append(preManifests, inventory)
 	}
 	preManifests = append(preManifests, opts.ManagementManifests...)
+	// The stack's own objects and the control plane's machines: only the
+	// seed's before a pivot moves management, so each MAC has one DHCP
+	// responder; the others' after the move.
+	stackObjects, err := m.stackObjectManifests(ctx, mgmtCluster, opts, opts.Stack, namespace)
+	if err != nil {
+		return fail(fmt.Errorf("rendering the stack's objects: %w", err))
+	}
+	preManifests = append(preManifests, stackObjects...)
+	machines, err := m.machineManifests(
+		ctx, mgmtCluster, opts, opts.Machines, namespace, seedFirst(opts, pivot), true,
+	)
+	if err != nil {
+		return fail(fmt.Errorf("rendering the control plane's machines: %w", err))
+	}
+	preManifests = append(preManifests, machines...)
 	for i, pre := range preManifests {
 		if len(pre) == 0 {
 			continue
@@ -419,8 +438,32 @@ func (m *Manager) CreateCluster(
 	// the cluster objects that may have referred to it are applied. On a
 	// cluster that manages itself the inventory is compared as it stands
 	// after the pivot, bootstrap machine included.
-	if len(opts.PreviousManagementManifests) > 0 {
-		current := opts.ManagementManifests
+	if len(opts.PreviousManagementManifests) > 0 || opts.PreviousStack != nil ||
+		len(opts.PreviousMachines) > 0 {
+		current := append([][]byte{}, opts.ManagementManifests...)
+		current = append(current, stackObjects...)
+		all, err := m.machineManifests(
+			ctx, mgmtCluster, opts, opts.Machines, namespace, nil, false,
+		)
+		if err != nil {
+			return fail(fmt.Errorf("rendering the control plane's machines: %w", err))
+		}
+		current = append(current, all...)
+		previous := append([][]byte{}, opts.PreviousManagementManifests...)
+		prevStack, err := m.stackObjectManifests(
+			ctx, mgmtCluster, opts, opts.PreviousStack, namespace,
+		)
+		if err != nil {
+			return fail(fmt.Errorf("rendering the previous stack's objects: %w", err))
+		}
+		previous = append(previous, prevStack...)
+		prevMachines, err := m.machineManifests(
+			ctx, mgmtCluster, opts, opts.PreviousMachines, namespace, nil, false,
+		)
+		if err != nil {
+			return fail(fmt.Errorf("rendering the previous machines: %w", err))
+		}
+		previous = append(previous, prevMachines...)
 		if inventory, err := inventoryManifest(
 			opts,
 			namespace,
@@ -433,7 +476,7 @@ func (m *Manager) CreateCluster(
 		if err := m.pruneManagementObjects(
 			ctx,
 			mgmtCluster,
-			opts.PreviousManagementManifests,
+			previous,
 			current,
 		); err != nil {
 			return fail(fmt.Errorf("pruning management manifests: %w", err))
@@ -682,6 +725,18 @@ func (m *Manager) finishPivot(
 		post = append(post, inventory)
 	}
 	post = append(post, opts.ManagementManifests...)
+	// The stack's objects and every machine, the seed's included: the move
+	// carries Hardware but not BMC Secrets, and the others were held back.
+	stackObjects, err := m.stackObjectManifests(ctx, workload, opts, opts.Stack, namespace)
+	if err != nil {
+		return failed(fmt.Errorf("rendering the stack's objects: %w", err))
+	}
+	post = append(post, stackObjects...)
+	machines, err := m.machineManifests(ctx, workload, opts, opts.Machines, namespace, nil, true)
+	if err != nil {
+		return failed(fmt.Errorf("rendering the control plane's machines: %w", err))
+	}
+	post = append(post, machines...)
 	for i, manifest := range post {
 		if err := m.applier.Apply(ctx, workload, manifest); err != nil {
 			return failed(
@@ -902,6 +957,18 @@ func (m *Manager) DeleteCluster(ctx context.Context, opts DeleteClusterOptions) 
 		if err := m.deleteManifestObjects(ctx, mgmtCluster, opts.ManagementManifests); err != nil {
 			return fmt.Errorf("deleting management manifests: %w", err)
 		}
+		// The objects the stack rendered beside its templates (the install
+		// Task, the CNI's proxy, a range's pool). The machines' Hardware
+		// stays: it is inventory, released by the cluster's deletion.
+		stackObjects, err := m.stackObjectManifests(
+			ctx, mgmtCluster, opts.Spec, opts.Spec.Stack, namespace,
+		)
+		if err != nil {
+			return fmt.Errorf("rendering the stack's objects: %w", err)
+		}
+		if err := m.deleteManifestObjects(ctx, mgmtCluster, stackObjects); err != nil {
+			return fmt.Errorf("deleting the stack's objects: %w", err)
+		}
 		if !opts.UninstallSet.Empty() {
 			m.logger.Info(ctx, fmt.Sprintf("Deleting CAPI providers %v from %s",
 				opts.UninstallSet.Keys(),
@@ -1057,6 +1124,13 @@ func (m *Manager) deleteSelfManaged(
 			manifests = append(manifests, inventory)
 		}
 		manifests = append(manifests, spec.ManagementManifests...)
+		machines, err := m.machineManifests(
+			ctx, bootstrap, spec, spec.Machines, namespace, nil, true,
+		)
+		if err != nil {
+			return fmt.Errorf("rendering the control plane's machines: %w", err)
+		}
+		manifests = append(manifests, machines...)
 		for i, manifest := range manifests {
 			if len(manifest) == 0 {
 				continue

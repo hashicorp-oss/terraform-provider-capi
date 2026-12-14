@@ -84,3 +84,21 @@ func renderInstallTask(template []byte, vars map[string]string) (unstructured.Un
 	}
 	return *objs[0], nil
 }
+
+// Objects are the stack's objects beside its templates: the install Task and,
+// with a CNI, its HelmChartProxy.
+func (s TinkerbellTalosStack) Objects(c StackCluster) ([]unstructured.Unstructured, error) {
+	task, err := s.InstallTaskObject(c)
+	if err != nil {
+		return nil, err
+	}
+	out := []unstructured.Unstructured{task}
+	cni, err := s.CNIObject(c)
+	if err != nil {
+		return nil, err
+	}
+	if cni != nil {
+		out = append(out, *cni)
+	}
+	return out, nil
+}
