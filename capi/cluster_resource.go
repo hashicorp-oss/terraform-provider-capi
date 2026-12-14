@@ -169,6 +169,7 @@ func (r *clusterResource) ModifyPlan(
 	// An update is planned already (the configuration changed): phase,
 	// endpoint and CA certificate carry over unless this update sets them.
 	updating := !req.Plan.Raw.Equal(req.State.Raw)
+	warnObjects := false
 	defer func() {
 		if resp.Diagnostics.HasError() {
 			return
@@ -187,6 +188,11 @@ func (r *clusterResource) ModifyPlan(
 				return
 			}
 		}
+		// An update of a ready cluster also says what it changes that the
+		// plan cannot show (cluster_plan_warnings.go).
+		if warnObjects {
+			resp.Diagnostics.Append(r.planWarnings(ctx, req, resp.Plan, &state, cp)...)
+		}
 	}()
 	if updating && (status == nil || status.Phase.ValueString() == "") {
 		// No phase recorded: the run sets it.
@@ -203,6 +209,7 @@ func (r *clusterResource) ModifyPlan(
 			return
 		}
 	} else if updating {
+		warnObjects = status != nil && status.Phase.ValueString() == string(capi.PhaseReady)
 		if changed := changedControlPlaneInputs(ctx, req); len(changed) > 0 {
 			resp.Diagnostics.AddWarning(
 				"Control-plane machines may be replaced",

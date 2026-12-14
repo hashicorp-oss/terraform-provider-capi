@@ -164,3 +164,45 @@ func seedFirst(opts CreateClusterOptions, pivot bool) func(string) bool {
 	}
 	return func(name string) bool { return name == opts.SeedMachine }
 }
+
+// RenderObjects renders every object an apply of opts writes on the
+// management cluster, without applying anything: the stack's objects, the
+// control plane's machines (each Hardware read first, as the apply does)
+// and the cluster's objects (RenderCluster). What a plan compares with the
+// live objects to say what it cannot show (ObjectChanges).
+func (m *Manager) RenderObjects(
+	ctx context.Context,
+	opts CreateClusterOptions,
+) ([]unstructured.Unstructured, error) {
+	namespace := opts.Namespace
+	if namespace == "" {
+		namespace = "default"
+	}
+	mgmt := &Cluster{Name: "management", KubeconfigPath: opts.ManagementKubeconfig}
+	stack, err := m.stackObjectManifests(ctx, mgmt, opts, opts.Stack, namespace)
+	if err != nil {
+		return nil, fmt.Errorf("rendering the stack's objects: %w", err)
+	}
+	machines, err := m.machineManifests(ctx, mgmt, opts, opts.Machines, namespace, nil, true)
+	if err != nil {
+		return nil, fmt.Errorf("rendering the control plane's machines: %w", err)
+	}
+	var out []unstructured.Unstructured
+	for _, manifest := range append(stack, machines...) {
+		objs, err := DecodeDocuments(manifest)
+		if err != nil {
+			return nil, err
+		}
+		for _, o := range objs {
+			out = append(out, *o)
+		}
+	}
+	cluster, err := m.RenderCluster(ctx, opts)
+	if err != nil {
+		return nil, err
+	}
+	for _, o := range cluster {
+		out = append(out, *o)
+	}
+	return out, nil
+}
