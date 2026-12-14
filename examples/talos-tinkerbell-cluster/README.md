@@ -1,14 +1,5 @@
 # Talos on Tinkerbell, topology cluster
 
-> **Written for capi_cluster v7, which is not built yet.** This example uses
-> the typed `tinkerbell_talos` stack and `capi_node_pool` of
-> `docs/superpowers/specs/2026-12-03-cluster-and-node-pools-design.md`; the
-> provider on this branch still has the v6 schema. What the import should
-> plan against talos, and what was checked, is in
-> `docs/superpowers/specs/2026-12-03-talos-example-v7-plan.md`. Until the
-> build, `terraform validate` and `terraform test` run against the schema
-> stub described there.
-
 This example module replaces every cluster-bootstrap module except `core` and
 `addons`: `cluster`, `node`, `data-lookup`, `secrets`, `bootstrap` and
 `user-data` (see "Replacing cluster-bootstrap's modules"). It is one
@@ -660,7 +651,7 @@ what the fabric re-originates, the CNI values and how they merge, each
 endpoint precondition, and pivot mode. What the stack renders from these
 inputs is the provider's to test.
 
-A mock provider takes its schema from the real one, so the suite needs the v7
-provider. Until it is built, run it against the schema stub
-(`docs/superpowers/proofs/talos-example-v7/`, whose README says how to build
-it and wire it in with a development override).
+A mock provider takes its schema from the real one, so the suite runs against
+the provider binary Terraform installs (a development override for a local
+build). What the first plan against talos shows is recorded in
+`docs/superpowers/specs/2026-12-03-talos-example-v7-plan.md` §3.1.

@@ -4,10 +4,75 @@
 and pivots into it), installs its providers, renders its ClusterClass and
 templates, and owns the objects it needs on its management cluster. Every
 other resource builds from it through `cluster = capi_cluster.<name>.ref`; the
-provider block names no cluster. Design:
-`docs/superpowers/specs/2026-11-09-cluster-root-design.md` (the earlier
-EKS-shaped layout: `2026-11-04-provider-design.md`); build plan:
-`docs/superpowers/plans/2026-11-09-cluster-root.md`.
+provider block names no cluster. Current design (v7, typed stacks and
+`capi_node_pool`): `docs/superpowers/specs/2026-12-03-cluster-and-node-pools-design.md`
+(proofs: `2026-12-03-cluster-and-node-pools-proofs.md`); build plan:
+`docs/superpowers/plans/2026-12-13-cluster-and-node-pools-build.md`. Earlier:
+`2026-11-09-cluster-root-design.md` (v6), `2026-11-04-provider-design.md`.
+
+## 0. v7 in one page (read first; §3 describes the v6 engine v7 drives)
+
+- **`capi_cluster` schema 7** (`capi/cluster_v7_schema.go`,
+  `clusterResourceModel`) is a typed stack, not a generic class: `stack`
+  holds exactly one of `tinkerbell_talos { talos {version, image},
+  tinkerbell {address, actions} }` or `docker_kubeadm {}`
+  (`validateStack`); plus `network {endpoint, pods, services, nodes}`,
+  `addresses {pool | range}`, `cni.cilium`, `control_plane {replicas,
+  machines, rollout, health_check, deletion}`, `providers`, `management`
+  (absent = self-hosted: bootstrap + pivot; `{ cluster = <ref> }` = managed
+  by another cluster; RequiresReplace), `bootstrap.on_failure`, `manifests`,
+  `overrides`, `deletion_protection`, `timeouts`; computed `id`,
+  `endpoint`, `ca_certificate`, `phase` (a non-terminal phase plans the
+  resume), `ref`, `provider_secrets`. Status conditions, description and
+  the bootstrap name live in private state.
+- **Adapter**: every RPC converts the v7 model to the v6 one
+  (`v6FromV7`, `cluster_v7_adapter.go`; no `management` → v6
+  `self_managed`, `management.cluster` → v6 `management.cluster`) and runs
+  the v6 engine of §3; the stack renders the ClusterClass, templates and
+  Cluster (`internal/capi/stack_*.go`: `TinkerbellTalosStack`,
+  `DockerKubeadmStack`, `stack_render.go`, `stack_cni.go`,
+  `stack_machines.go`); `stackFromModel`/`buildCreateOptionsV7`
+  (`cluster_stack.go`). The wait condition follows the stack
+  (`stackWaitCondition`: `ControlPlaneInitialized` for `docker_kubeadm`,
+  whose CAPD cluster never reports Available without a CNI, else
+  `Available`).
+- **`ref` = `{name, namespace, endpoint, ca_certificate, token}`** (token
+  sensitive). `ObjectClient.EnsureToken` (`internal/capi/token.go`) applies
+  ServiceAccount/Role/RoleBinding `<c>-capi`, ClusterRole/Binding
+  `capi-crd-read-<ns>-<c>` (CRD reads for the kind catalog) and the token
+  Secret `<c>-capi-token` (made by hand, so token cleanup leaves it); the
+  Role covers every kind the stack renders (`stackRenderedKinds`) plus the
+  pool objects. `ReadToken` returns token + CA. Dependents open the ref
+  with that token (`clusterRefModel.open`; `probeToken` checks it once,
+  stubbed in `TestMain`, `realTokenProbe(t)` restores it); a ref without
+  endpoint/token (an import before the first apply) keeps state with
+  "No connection recorded" (`refConnectionMissing`). The plan warning lists
+  the token objects a create adds (B3, `cluster_plan_warnings.go`).
+- **`capi_node_pool`** (`capi/node_pool_*.go`, schema 0, identity
+  `namespace/cluster/name`): one topology `MachineDeployment` entry plus its
+  worker class in the generated ClusterClass (`capi.RenderPoolClass`),
+  under its own field manager; `class` (defaults to `name`), `variant`,
+  `allow_discovered`, `talos.config_patches`, `replicas` or `autoscaling
+  {min, max}`, `rollout`, `overrides`, computed `object_name`.
+  `ResourceWithMoveState` accepts `capi_machine_deployment` states v1..v2
+  (`node_pool_move.go`: v1 is decoded with the v2 schema); Read of a pool
+  imported before the token exists keeps state. Delete waits for the
+  realised MD with background propagation.
+- **Import**: `tinkerbell_talos` clusters import from the live class
+  (`internal/capi/adopt_stack.go`: `HealthCheckFromLive`,
+  `DeletionFromLive`, `ReadStackMachines`); rollout, health-check
+  remediation and `tinkerbell.address` are not read back yet (the first
+  plan shows them).
+- **Ephemerals**: `capi_kubeconfig` has no `ttl` (it reads the
+  `<name>-kubeconfig` Secret through the token; a missing Secret names it
+  and the Cluster's phase, `clusterPhaseNote`); `capi_cluster_secret`
+  reads through the same token.
+- **Tests**: `capi/acceptance_v7_test.go` (`TestAccClusterAndPools`, CAPD,
+  needs `KUBE_CONFIG_PATH`; uses `testAccManagementRef`), proof tests
+  `internal/capi/*_proof_test.go` (kind-capi-proof only). The talos
+  example (`examples/talos-tinkerbell-cluster`) is the v7 import target;
+  its plan against the build is in
+  `docs/superpowers/specs/2026-12-03-talos-example-v7-plan.md` §3.1.
 
 ---
 
@@ -124,18 +189,20 @@ discovers the tree through a shared controller-runtime client on
 | Resource | Object(s) | Cloud analogue |
 | --- | --- | --- |
 | `capi_cluster` (root) | `Cluster`, `<Infra>Cluster`, `<CP>ControlPlane` (+ its own machine template), or with `class` a generated `ClusterClass`, its hash-named templates and a topology `Cluster`; providers, `manifests.management`, `inventory`; the bootstrap/pivot (kind, or a CoreOS or Kairos live node, §3.7); exports `ref` | `aws_eks_cluster` |
-| `capi_machine_deployment` | `MachineDeployment` with its own hash-named templates (direct) or one topology entry under its own field manager | `aws_eks_node_group` |
+| `capi_node_pool` | one topology `MachineDeployment` entry + its worker class (§0) | `aws_eks_node_group` |
+| `capi_machine_deployment` | v6: `MachineDeployment` with its own hash-named templates (direct) or one topology entry under its own field manager; moves to `capi_node_pool` | `aws_eks_node_group` |
 | `capi_machine_health_check` | `MachineHealthCheck` (v1beta2 `checks`/`remediation` and legacy shapes) | — |
 | `capi_helm_chart_proxy` | CAAPH `HelmChartProxy` + per-cluster `HelmReleaseProxy` wait; `force_delete` | `aws_eks_addon` |
 | `capi_cluster_resource_set` | `ClusterResourceSet` + its ConfigMaps/Secrets; `prune`, `wait.applied`/`ready` | `aws_eks_addon` |
 | `capi_hardware` | Tinkerbell `Hardware`, rufio `Machine`, BMC `Secret`; `adopted`, `force` | `aws_ec2_host` |
 | `capi_object` | any CR of an installed provider; `seed.spec` applied once at create under `terraform-provider-capi/seed` | `kubernetes_manifest` |
-| ephemeral `capi_kubeconfig` | `<name>-kubeconfig` Secret, or derived from the ref's root secrets | `aws_eks_cluster_auth` |
+| ephemeral `capi_kubeconfig` | `<name>-kubeconfig` Secret, read through the ref's token | `aws_eks_cluster_auth` |
 | ephemeral `capi_cluster_secret` | the `<name>-<purpose>` Secret (CAPI `util/secret.Purpose`, Talos `talos`/`talosconfig`): `name`, `type`, decoded `data` (sensitive) | — |
 
 Every resource except `capi_cluster` (and data `capi_provider_components`)
-takes `cluster` = a cluster reference (`capi/cluster_ref.go`: `{name,
-namespace, connection {kubeconfig | kubernetes | endpoint + secrets}}`,
+takes `cluster` = a cluster reference (`capi/cluster_ref.go`: v7 `{name,
+namespace, endpoint, ca_certificate, token}`, §0; v6 carried `connection
+{kubeconfig | kubernetes | endpoint + secrets}` and the text below is v6's),
 `objectClientFor` opens it per operation, `splitImportConnection` reads an
 import ID's `@<context>` suffix; an import records the reference the
 configuration will pass, `cluster_ref_import.go`: the name only from the
@@ -164,7 +231,7 @@ naming its parts in a `lifecycle[M]`; `lifecycle_test.go` pins the order).
 
 ---
 
-## 3. `capi_cluster` (schema version 6)
+## 3. `capi_cluster` engine (v6 schema; v7 reaches it through `v6FromV7`, §0)
 
 ### 3.1 Target HCL
 
@@ -421,6 +488,7 @@ duration moves to the configuration's `timeouts`), `status.phase = ready`,
 | 4 | Kairos pivot only; `cni`, `management.addons`, Talos bootstrapper removed |
 | 5 | EKS shape: `namespace`, `infrastructure`/`control_plane`/`class`, `management.providers`, phases and `on_failure`, `wait.conditions`, derived connection |
 | 6 | cluster as root: `management.{kubeconfig, kubernetes, cluster, uninstall}`, `ref`, generated `class` + `variables` (`upgradeV5JSON`; a v5 class reference refuses and names import; v4's `management.kubeconfig` path becomes `management.kubernetes.config_path`) |
+| 7 | typed stacks (§0): `UpgradeState` refuses every earlier version (`olderStateRefusal` names the cluster): remove it from state and import; the `upgradeV*JSON` rewrites described above were removed with it |
 
 ### 3.7 Live-node bootstraps (`coreos`, `kairos`)
 
@@ -583,8 +651,9 @@ disk; after the move it is powered off and CAPT provisions it as a member.
   (`overlappingFields`). Tests stub `objectResourceClient` /
   `objectImportClient` with a merging SSA fake (`object_resource_test.go`).
 - **Ephemeral `capi_kubeconfig`**: no `RenewAt` (the resource has no Renew,
-  and a renewed certificate cannot reach configured provider blocks); a
-  derived certificate defaults to 8h; `cluster` is a reference. `capi_cluster`'s own derived
+  and a renewed certificate cannot reach configured provider blocks); no
+  `ttl` since v7: it returns the `<name>-kubeconfig` Secret read through the
+  ref's token; `cluster` is a reference. `capi_cluster`'s own derived
   kubeconfig lives for what is left of the operation's timeout + 1h.
 - **Ephemeral `capi_cluster_secret`**: opens the ref's connection
   (`conn.open`, any connection kind) and reads `<cluster.name>-<purpose>` in

@@ -11,18 +11,17 @@ Manages Cluster API clusters through clusterctl's own libraries. The provider bl
 The provider manages [Cluster API](https://cluster-api.sigs.k8s.io) clusters
 through clusterctl's own libraries. Everything builds from the cluster:
 
-- `capi_cluster` is the root. It names its management cluster
-  (`management.kubeconfig`, `management.kubernetes`, or another
-  `capi_cluster`'s `ref`), or, with `management.self_managed`, stands one up
-  through a disposable bootstrap cluster and pivots into itself. It installs
-  the providers it lists (`management.providers`), renders its own ClusterClass
-  and templates (`class`), and owns the objects it needs on its management
-  cluster (`manifests.management`, `inventory`).
+- `capi_cluster` is the root. It is a typed stack (`stack.tinkerbell_talos`
+  or `stack.docker_kubeadm`) that renders its own ClusterClass, templates,
+  machines and CNI. It manages itself, standing up through a disposable
+  bootstrap and pivoting into itself, or names the cluster that manages it
+  (`management = { cluster = <another capi_cluster>.ref }`). It installs its
+  providers (`providers`) and owns the objects it needs on its management
+  cluster (`manifests.management`, `manifests.secrets`).
 - Every other resource builds from it through `cluster = capi_cluster.<name>.ref`:
-  node groups (`capi_machine_deployment`), health checks, addons
-  (`capi_helm_chart_proxy`, `capi_cluster_resource_set`), Tinkerbell hardware,
-  any provider object (`capi_object`), the ephemeral kubeconfig, the data
-  source and the actions.
+  worker pools (`capi_node_pool`), addons (`capi_helm_chart_proxy`,
+  `capi_cluster_resource_set`), Tinkerbell hardware, any provider object
+  (`capi_object`), the ephemeral kubeconfig, the data source and the actions.
 - The provider block names no cluster.
 
 ## Example Usage
@@ -36,17 +35,18 @@ provider "capi" {}
 
 ## Reaching a cluster
 
-A `capi_cluster`'s `ref` carries the stable inputs of a connection to the
-cluster that manages it: the configured management connection, or, once a
-self-managed cluster has pivoted, its endpoint and root secrets, from which
-each operation derives a short-lived admin credential. For the `kubernetes`
-or `helm` providers, take a kubeconfig from the ephemeral resource, so it
-never enters state:
+A `capi_cluster`'s `ref` names the cluster and how to reach the cluster
+holding its objects (the cluster itself once it manages itself, else its
+management cluster): the API `endpoint`, its `ca_certificate`, and a
+ServiceAccount `token` scoped to that cluster's objects, which `capi_cluster`
+creates in `<namespace>/<name>-capi-token`. Deleting that Secret revokes the
+token; applying `capi_cluster` creates it again. For the `kubernetes` or
+`helm` providers, take the workload cluster's kubeconfig from the ephemeral
+resource, so it never enters state:
 
 ```terraform
 ephemeral "capi_kubeconfig" "self" {
   cluster = capi_cluster.mgmt.ref
-  ttl     = "8h"
 }
 
 provider "kubernetes" {
@@ -61,9 +61,10 @@ provider "kubernetes" {
 
 Every resource takes `timeouts = { create, update, delete }` as Go durations
 (`10m` by default; `capi_cluster` allows `2h` to create and delete, `60m` to
-update). Resources that wait for readiness name the conditions in
-`wait = { conditions = [...] }`; the wait gets whatever is left of the
-operation's timeout.
+update). `capi_cluster` waits for its Cluster to be `Available`
+(`ControlPlaneInitialized` on `docker_kubeadm`); the other resources that
+wait for readiness name the conditions in `wait = { conditions = [...] }`.
+A wait gets whatever is left of the operation's timeout.
 
 ## Import
 

@@ -15,7 +15,7 @@ cluster, derived and checked as far as possible without v7.
 
 | Check | How | Result |
 | --- | --- | --- |
-| The configuration is valid v7 | `terraform validate` against a schema-only stub of the surface below (`docs/superpowers/proofs/talos-example-v7/`) | pass |
+| The configuration is valid v7 | `terraform validate` against a schema-only stub of the surface below (`docs/superpowers/proofs/talos-example-v7/`, removed once the build existed; §3.1 has the run against it) | pass |
 | The module tests | `terraform test`, mocked `capi` (stub schema) and `helm` | 26/26 pass |
 | The tests can fail | `an_intel_amt_bmc_speaks_amt` and `rejects_a_worker_no_pool_claims` run against a broken protocol mapping and an always-true precondition | both failed; files restored |
 | Plans without imports | `terraform plan -refresh=false` with talos's tfvars, `import_existing = false`; again with `pivot.tfvars` | 4 to add (`capi_cluster.this`, pools `amd64`, `amd64_amd`, `amd64_intel`) in both; every precondition passes |
@@ -124,6 +124,49 @@ No template is renamed and no machine rolls. The selector change and the
 placeholder rolled nothing on CAPD (proofs §1, §2 f2). On talos the claim rests
 on the renderer matching the live templates byte for byte (S1), which
 the build's talos test repeats before this apply runs.
+
+### 3.1 The plan, run against the build (2026-12-13)
+
+Run read-only (`terraform plan`, no `-out` kept) from a copy of the example
+against the v7 build on `feat/cluster-node-pools-build`, with talos's tfvars
+and `KUBE_CONFIG_PATH=~/.kube/config`. `terraform validate` passed and
+`terraform test` reported 26 passed against the same build, with no stub.
+
+`Plan: 4 to import, 0 to add, 4 to change, 0 to destroy.`, as above. The
+build needed two fixes to get there; both are on the build branch:
+
+- The pool imports failed the plan: a pool imported before the token exists
+  could not be read, and the token is created by this plan's apply. A pool
+  now keeps its imported state with the warning `No connection recorded`
+  (three of them, one per pool), as the other dependents already did.
+- The B3 warning left out the token objects. It now lists the ServiceAccount,
+  Role and RoleBinding `tinkerbell/talos-capi`, the ClusterRole and binding
+  `capi-crd-read-tinkerbell-talos`, and the Secret `tinkerbell/talos-capi-token`.
+  The rest of the warning is as §3 says: the placeholder's two templates and
+  worker class, the four selectors going to `"*"`, takeovers from `terraform`,
+  `terraform-hardware` and `terraform-operating-system` on the control planes'
+  Hardware and BMC Secrets and on the Cluster, the three BMC passwords
+  re-sent, and the install Task's `kubectl-patch` field written with force.
+  No template is created under a new name, so nothing rotates.
+
+What the plan shows beyond §3, none of which changes a live object:
+
+- **`capi_cluster.this`**:
+  - `control_plane.rollout.strategy` (null → `RollingUpdate`),
+    `control_plane.health_check.remediation.enabled` (null → `false`) and
+    `stack.tinkerbell_talos.tinkerbell.address` (null → `10.1.1.111`): the
+    import does not read these back. They render what talos runs (the class's
+    control-plane health check already triggers at no unhealthy machine, and
+    the B3 warning lists no template or class change for them).
+  - `stack.tinkerbell_talos.talos.config_patches`: shown as changed only
+    because the configuration's value is sensitive; all 25 patches are equal.
+  - The rollout change makes the plan warn `Control-plane machines may be
+    replaced` (it compares inputs, not rendered objects). No machine rolls:
+    the templates keep their names.
+- **Each pool**: as §3, plus `talos-b8-ae-ed-7e-3f-6e`'s `bmc.host` corrected
+  (B6) and, on `talos-b8-ae-ed-76-79-61`, `ip` removed. The import reads the
+  address CAPT claimed; the configuration pins none. `ip` seeds only a new
+  Hardware, so the existing one is not touched.
 
 ## 4. What the example passes, against live talos
 

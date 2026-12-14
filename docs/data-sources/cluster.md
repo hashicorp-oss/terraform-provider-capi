@@ -31,7 +31,7 @@ output "endpoint" {
 
 ### Required
 
-- `cluster` (Attributes) The cluster, as `capi_cluster.<name>.ref`, or `{ name, namespace, connection }` written by hand for a cluster outside the configuration. (see [below for nested schema](#nestedatt--cluster))
+- `cluster` (Attributes) The cluster, as `capi_cluster.<name>.ref`, or `{ name, namespace, endpoint, ca_certificate, token }` written by hand for a cluster outside the configuration. (see [below for nested schema](#nestedatt--cluster))
 
 ### Read-Only
 
@@ -41,54 +41,24 @@ output "endpoint" {
 - `description` (String) The rendered object tree.
 - `endpoint` (String) API server URL from `spec.controlPlaneEndpoint`.
 - `kubernetes_version` (String) `spec.topology.version` when the cluster uses a ClusterClass.
+- `machines` (Attributes List) The cluster's Machines by name, with `status.phase`. (see [below for nested schema](#nestedatt--machines))
 - `paused` (Boolean) `spec.paused`.
 - `phase` (String) `status.phase`.
+- `pools` (Attributes List) The cluster's MachineDeployments (node pools): the topology entry name, the MachineDeployment, desired and ready replicas. (see [below for nested schema](#nestedatt--pools))
 
 <a id="nestedatt--cluster"></a>
 ### Nested Schema for `cluster`
 
 Required:
 
-- `connection` (Attributes, Sensitive) How to reach the cluster that manages it. (see [below for nested schema](#nestedatt--cluster--connection))
+- `ca_certificate` (String) CA certificate (PEM) of that API endpoint.
+- `endpoint` (String) API endpoint of the cluster that holds the Cluster's objects: the cluster itself when it manages itself, its management cluster otherwise.
 - `name` (String) Name of the Cluster.
+- `token` (String, Sensitive) Scoped ServiceAccount token on that cluster (`<namespace>/<name>-capi-token`), which `capi_cluster` creates; deleting the Secret revokes it and applying `capi_cluster` creates it again.
 
 Optional:
 
 - `namespace` (String) Namespace of the Cluster. Default `default`.
-
-<a id="nestedatt--cluster--connection"></a>
-### Nested Schema for `cluster.connection`
-
-Optional:
-
-- `endpoint` (String) Endpoint of a cluster that manages itself.
-- `kubeconfig` (String, Sensitive) Kubeconfig content.
-- `kubernetes` (Attributes) Kubernetes connection. (see [below for nested schema](#nestedatt--cluster--connection--kubernetes))
-- `secrets` (Map of String, Sensitive) Root secrets of a cluster that manages itself.
-- `secrets_cluster` (String) The self-managed cluster endpoint and secrets belong to. Default the referenced cluster.
-
-<a id="nestedatt--cluster--connection--kubernetes"></a>
-### Nested Schema for `cluster.connection.kubernetes`
-
-Optional:
-
-- `client_certificate` (String) PEM-encoded client certificate for TLS authentication.
-- `client_key` (String, Sensitive) PEM-encoded client certificate key for TLS authentication.
-- `cluster_ca_certificate` (String) PEM-encoded root certificates bundle for TLS authentication.
-- `config_context` (String) Context to choose from the kubeconfig.
-- `config_context_auth_info` (String) Kubeconfig user to use with the context.
-- `config_context_cluster` (String) Kubeconfig cluster to use with the context.
-- `config_path` (String) Path to a kubeconfig file (`~` is expanded).
-- `config_paths` (List of String) Paths to kubeconfig files, merged in order.
-- `host` (String) The hostname (in form of URI) of the Kubernetes API server.
-- `insecure` (Boolean) Whether the server is accessed without verifying its TLS certificate.
-- `password` (String, Sensitive) The password for HTTP basic authentication.
-- `proxy_url` (String) URL of the proxy to reach the API server through.
-- `tls_server_name` (String) Server name sent for SNI and checked against the server certificate.
-- `token` (String, Sensitive) Bearer token.
-- `username` (String) The username for HTTP basic authentication.
-
-
 
 
 <a id="nestedatt--conditions"></a>
@@ -100,3 +70,23 @@ Read-Only:
 - `reason` (String)
 - `status` (String)
 - `type` (String)
+
+
+<a id="nestedatt--machines"></a>
+### Nested Schema for `machines`
+
+Read-Only:
+
+- `name` (String)
+- `phase` (String)
+
+
+<a id="nestedatt--pools"></a>
+### Nested Schema for `pools`
+
+Read-Only:
+
+- `machine_deployment` (String)
+- `name` (String)
+- `ready_replicas` (Number)
+- `replicas` (Number)

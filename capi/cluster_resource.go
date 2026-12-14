@@ -1365,9 +1365,6 @@ func (r *clusterResource) ensureWaitComputed(ctx context.Context, data *clusterV
 
 // --- state upgrades ---
 
-// UpgradeState migrates every earlier schema version to v5. Terraform does
-// not chain upgraders, so each entry rewrites the raw state JSON through
-// every step to the current shape.
 // UpgradeState refuses every earlier schema: schema 7 renders a typed stack
 // that no earlier state records, so a cluster is removed from state and
 // imported (design §5.4).

@@ -61,7 +61,7 @@ resource "capi_machine_deployment" "autoscaled" {
 
 ### Required
 
-- `cluster` (Attributes) The Cluster the node group belongs to. Set it to `capi_cluster.<name>.ref`, or write `{ name, namespace, connection }` for a cluster outside the configuration. A change of `name` or `namespace` replaces the resource; a change of `connection` does not, and when nothing else changes the update only records it: nothing is contacted, applied or waited for, and the computed attributes stay as they are. A connection not known until apply (its cluster is being created) applies the object to it. (see [below for nested schema](#nestedatt--cluster))
+- `cluster` (Attributes) The Cluster the node group belongs to. Set it to `capi_cluster.<name>.ref`, or write `{ name, namespace, endpoint, ca_certificate, token }` for a cluster outside the configuration. A change of `name` or `namespace` replaces the resource; a change of `endpoint`, `ca_certificate` or `token` does not, and when nothing else changes the update only records it: nothing is contacted, applied or waited for, and the computed attributes stay as they are. A reference not known until apply (its cluster is being created) applies the object to it. (see [below for nested schema](#nestedatt--cluster))
 - `name` (String) Group name: the MachineDeployment's name, or the topology entry's.
 
 ### Optional
@@ -96,46 +96,14 @@ resource "capi_machine_deployment" "autoscaled" {
 
 Required:
 
-- `connection` (Attributes, Sensitive) How to reach the cluster that manages it. Exactly one of `kubeconfig`, `kubernetes`, or `endpoint` with `secrets`. (see [below for nested schema](#nestedatt--cluster--connection))
+- `ca_certificate` (String) CA certificate (PEM) of that API endpoint.
+- `endpoint` (String) API endpoint of the cluster that holds the Cluster's objects: the cluster itself when it manages itself, its management cluster otherwise.
 - `name` (String) Name of the Cluster.
+- `token` (String, Sensitive) Scoped ServiceAccount token on that cluster (`<namespace>/<name>-capi-token`), which `capi_cluster` creates; deleting the Secret revokes it and applying `capi_cluster` creates it again.
 
 Optional:
 
 - `namespace` (String) Namespace of the Cluster. Default `default`.
-
-<a id="nestedatt--cluster--connection"></a>
-### Nested Schema for `cluster.connection`
-
-Optional:
-
-- `endpoint` (String) API endpoint of a cluster that manages itself; with `secrets`, each operation derives a short-lived admin credential.
-- `kubeconfig` (String, Sensitive) Kubeconfig content of the managing cluster.
-- `kubernetes` (Attributes) Kubernetes connection to the managing cluster, with the attributes of the `kubernetes` provider: `config_path`/`config_paths` with `config_context*`, or `host` with a token, a client certificate or basic auth. (see [below for nested schema](#nestedatt--cluster--connection--kubernetes))
-- `secrets` (Map of String, Sensitive) Root secrets of a cluster that manages itself (`capi_cluster.provider_secrets`), keyed `<secret>/<key>`.
-- `secrets_cluster` (String) The self-managed cluster `endpoint` and `secrets` belong to. Default the referenced cluster.
-
-<a id="nestedatt--cluster--connection--kubernetes"></a>
-### Nested Schema for `cluster.connection.kubernetes`
-
-Optional:
-
-- `client_certificate` (String) PEM-encoded client certificate for TLS authentication.
-- `client_key` (String, Sensitive) PEM-encoded client certificate key for TLS authentication.
-- `cluster_ca_certificate` (String) PEM-encoded root certificates bundle for TLS authentication.
-- `config_context` (String) Context to choose from the kubeconfig.
-- `config_context_auth_info` (String) Kubeconfig user to use with the context.
-- `config_context_cluster` (String) Kubeconfig cluster to use with the context.
-- `config_path` (String) Path to a kubeconfig file (`~` is expanded).
-- `config_paths` (List of String) Paths to kubeconfig files, merged in order.
-- `host` (String) The hostname (in form of URI) of the Kubernetes API server.
-- `insecure` (Boolean) Whether the server is accessed without verifying its TLS certificate.
-- `password` (String, Sensitive) The password for HTTP basic authentication.
-- `proxy_url` (String) URL of the proxy to reach the API server through.
-- `tls_server_name` (String) Server name sent for SNI and checked against the server certificate.
-- `token` (String, Sensitive) Bearer token.
-- `username` (String) The username for HTTP basic authentication.
-
-
 
 
 <a id="nestedatt--autoscaling"></a>
