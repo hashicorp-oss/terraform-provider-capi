@@ -90,6 +90,13 @@ All notable changes to this project will be documented in this file.
 
 ### 🐛 Bug Fixes
 
+- **A BMC password stays in its Secret.** The password is write-only and sent only when `credentials_version` changes; it was part of the machine's own server-side apply, so the next apply that did not send it deleted it. It is now applied under a manager of its own (`<manager>/credentials`).
+- **`deletion_protection` unset refuses to destroy or replace a cluster that hosts itself once its create has finished**, as documented.
+- **A rotated management token updates the clusters it manages in place.** Only another managing cluster (name or namespace), or adding or removing `management`, replaces them.
+- **A deleted token Secret is recreated by the next apply of `capi_cluster`.** Read notices the Secret is gone; dependents name `-target` to apply the cluster first.
+- **A `docker_kubeadm` cluster must be managed, and a managed cluster lives in its manager's namespace**: both are refused at plan time instead of failing at apply.
+- **Destroying a managed cluster deletes its stack's ClusterClass.**
+- **A pool update removes dropped machines after the replica change, never Hardware a Machine still runs on.**
 - **Clusters are deleted with background propagation.** Foreground propagation left CAPD's DockerMachines without the owner that deletes them, and the Cluster stayed `Deleting`.
 - **The kubeadm control plane's default `kubeadmConfigSpec` is not empty** (CAPD quick-start's API server SANs): Cluster API v1.14 refuses an empty one.
 - **A dynamic attribute whose content is unchanged plans no update, whatever types it is written with.** Terraform compares a planned `spec`, `machine_spec`, `variables` or `patches` with the state by type as well as by content, and an import or a Read records tuples and objects where a configuration may pass a `list(string)` variable or a `tomap`: the resource was planned "will be updated in-place" with no change under it (seen on a `capi_object` Hardware, on `capi_cluster`'s `variables` and `class.patches`, and on every node group's `class.variables`). Every resource now plans the state's value of a dynamic attribute holding the same content (a list for a tuple, a map for an object; a null member, another order or a string for a number is still a change), and `status`, `conditions` and `manifest` carry over on the same comparison.

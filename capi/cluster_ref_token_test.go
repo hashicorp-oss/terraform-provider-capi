@@ -247,7 +247,12 @@ func TestClusterResource_ReadDropsARevokedToken(t *testing.T) {
 		}
 		t.Cleanup(func() { clusterTokenAt = prev })
 		resp := readCluster(t, server, &state, nil)
-		if errs := diagnosticsOf(resp.Diagnostics, tfprotov6.DiagnosticSeverityError); len(errs) != 0 {
+		if errs := diagnosticsOf(
+			resp.Diagnostics,
+			tfprotov6.DiagnosticSeverityError,
+		); len(
+			errs,
+		) != 0 {
 			t.Fatal(errs)
 		}
 		got, ok := server.state(t, resp.NewState)

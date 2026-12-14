@@ -177,7 +177,11 @@ func ApplyCredentials(
 	secrets := CredentialsSecrets(namespace, machines)
 	for i := range secrets {
 		if _, err := creds.Apply(ctx, &secrets[i], true); err != nil {
-			return fmt.Errorf("applying the BMC password in Secret %s: %w", secrets[i].GetName(), err)
+			return fmt.Errorf(
+				"applying the BMC password in Secret %s: %w",
+				secrets[i].GetName(),
+				err,
+			)
 		}
 	}
 	return nil

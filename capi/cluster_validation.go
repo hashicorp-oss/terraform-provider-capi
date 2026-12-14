@@ -49,16 +49,23 @@ func (r *clusterResource) ValidateConfig(
 // cluster is always managed (the stack renders no CNI, and CAPD cannot run
 // its controllers on the cluster it describes), and a managed cluster lives
 // in its manager's namespace, where the manager's token may write.
-func validateManagementV7(ctx context.Context, data *clusterResourceModel, diags *diag.Diagnostics) {
+func validateManagementV7(
+	ctx context.Context,
+	data *clusterResourceModel,
+	diags *diag.Diagnostics,
+) {
 	if data.Management.IsUnknown() {
 		return
 	}
 	if data.Management.IsNull() {
 		if stack := objectAttrs(data.Stack); stack != nil {
 			if d := stack["docker_kubeadm"]; d != nil && !d.IsNull() && !d.IsUnknown() {
-				diags.AddAttributeError(path.Root("management"), "Missing management",
+				diags.AddAttributeError(
+					path.Root("management"),
+					"Missing management",
 					"A docker_kubeadm cluster cannot host itself: the stack installs no CNI, and Cluster API's "+
-						"Docker provider cannot run on the cluster it describes. Set management = { cluster = <a ref> }.")
+						"Docker provider cannot run on the cluster it describes. Set management = { cluster = <a ref> }.",
+				)
 			}
 		}
 		return
@@ -83,9 +90,16 @@ func validateManagementV7(ctx context.Context, data *clusterResourceModel, diags
 		managerNS = "default"
 	}
 	if ns != managerNS {
-		diags.AddAttributeError(path.Root("namespace"), "Cluster outside its manager's namespace", fmt.Sprintf(
-			"The cluster is managed by a cluster in namespace %q, whose token writes only there: "+
-				"set namespace = %q.", managerNS, managerNS))
+		diags.AddAttributeError(
+			path.Root("namespace"),
+			"Cluster outside its manager's namespace",
+			fmt.Sprintf(
+				"The cluster is managed by a cluster in namespace %q, whose token writes only there: "+
+					"set namespace = %q.",
+				managerNS,
+				managerNS,
+			),
+		)
 	}
 }
 

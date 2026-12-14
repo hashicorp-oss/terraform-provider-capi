@@ -58,6 +58,17 @@ provider block names no cluster. Current design (v7, typed stacks and
   (`node_pool_move.go`: v1 is decoded with the v2 schema); Read of a pool
   imported before the token exists keeps state. Delete waits for the
   realised MD with background propagation.
+- **BMC passwords** (write-only, sent when `credentials_version` changes)
+  never ride in the machine's own apply: `capi.ApplyCredentials` sends them
+  under `CredentialsFieldManager(<manager>)` (`<manager>/credentials`), so
+  an apply that sends none leaves them; the plan lists them through
+  `CredentialsSecrets` as "re-sends". A pool drops machines after its
+  topology entry and refuses Hardware CAPT has claimed (`HardwareOwner`).
+- **Validation**: `docker_kubeadm` requires `management`; a managed
+  cluster's namespace is its manager's (`validateManagementV7`); `management`
+  replaces only when added or removed, `management.cluster` only on another
+  name/namespace. Read refreshes the ref's token from its Secret
+  (`refreshRefToken`, stub `clusterTokenAt`).
 - **Import**: `tinkerbell_talos` clusters import from the live class
   (`internal/capi/adopt_stack.go`: `HealthCheckFromLive`,
   `DeletionFromLive`, `ReadStackMachines`); rollout, health-check

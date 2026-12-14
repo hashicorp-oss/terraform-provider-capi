@@ -163,7 +163,11 @@ var clusterTokenAt = func(ctx context.Context, kubeconfig, namespace, cluster st
 	encoded, _, _ := unstructured.NestedString(live.Object, "data", "token")
 	token, err := base64.StdEncoding.DecodeString(encoded)
 	if err != nil {
-		return "", fmt.Errorf("token Secret %s: %w", capi.ObjectKey(namespace, capi.TokenSecretName(cluster)), err)
+		return "", fmt.Errorf(
+			"token Secret %s: %w",
+			capi.ObjectKey(namespace, capi.TokenSecretName(cluster)),
+			err,
+		)
 	}
 	return string(token), nil
 }
@@ -172,14 +176,27 @@ var clusterTokenAt = func(ctx context.Context, kubeconfig, namespace, cluster st
 // holds: null once the Secret is gone (revoked), so the next plan recreates
 // it, and the live one when it was re-issued. A read that fails keeps the
 // ref as it is.
-func refreshRefToken(ctx context.Context, data *clusterV6Model, kubeconfig string) diag.Diagnostics {
+func refreshRefToken(
+	ctx context.Context,
+	data *clusterV6Model,
+	kubeconfig string,
+) diag.Diagnostics {
 	attrs := objectAttrs(data.Ref)
 	if attrs == nil || kubeconfig == "" {
 		return nil
 	}
-	live, err := clusterTokenAt(ctx, kubeconfig, data.Namespace.ValueString(), data.Name.ValueString())
+	live, err := clusterTokenAt(
+		ctx,
+		kubeconfig,
+		data.Namespace.ValueString(),
+		data.Name.ValueString(),
+	)
 	if err != nil {
-		tflog.Warn(ctx, "The cluster's token Secret was not read", map[string]any{"error": err.Error()})
+		tflog.Warn(
+			ctx,
+			"The cluster's token Secret was not read",
+			map[string]any{"error": err.Error()},
+		)
 		return nil
 	}
 	token := types.StringNull()

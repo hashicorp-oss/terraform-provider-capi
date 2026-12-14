@@ -271,7 +271,13 @@ func releaseOrDeleteMachines(
 	for _, name := range names {
 		// A machine CAPT still runs on keeps its Hardware and BMC Secret:
 		// the scale-down frees it, and the next apply removes it.
-		if owner := capi.HardwareOwner(ctx, client, hardwareV1alpha2, namespace, name); owner != "" {
+		if owner := capi.HardwareOwner(
+			ctx,
+			client,
+			hardwareV1alpha2,
+			namespace,
+			name,
+		); owner != "" {
 			claimed = append(claimed, fmt.Sprintf("%s (claimed by %s)", name, owner))
 			continue
 		}

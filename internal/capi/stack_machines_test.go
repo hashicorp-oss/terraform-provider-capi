@@ -316,7 +316,8 @@ func TestApplyCredentials_PasswordUnderItsOwnManager(t *testing.T) {
 			}
 		}
 	}
-	if len(managers) != 1 || managers[0] != "terraform-provider-capi/node-pool/workers/credentials" {
+	if len(managers) != 1 ||
+		managers[0] != "terraform-provider-capi/node-pool/workers/credentials" {
 		t.Fatalf("credential applies by %v, want one by the pool's /credentials manager", managers)
 	}
 	data, _, _ := unstructured.NestedStringMap(body, "data")

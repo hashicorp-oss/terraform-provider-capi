@@ -7,7 +7,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	capi "github.com/tinkerbell-community/terraform-provider-capi/internal/capi"
 	"math/big"
 	"strings"
 	"testing"
@@ -19,6 +18,7 @@ import (
 	"github.com/hashicorp/terraform-plugin-framework/types"
 	"github.com/hashicorp/terraform-plugin-go/tfprotov6"
 	"github.com/hashicorp/terraform-plugin-go/tftypes"
+	capi "github.com/tinkerbell-community/terraform-provider-capi/internal/capi"
 )
 
 // managesItself is the private state of a cluster recorded as managing
@@ -190,7 +190,13 @@ func TestDeletionRefusal_SelfHostedRefusedOnceFinished(t *testing.T) {
 	}
 
 	unfinished := coreosState(t, ctx, capi.PhaseMoved, false)
-	if refusal, _ := deletionRefusal(ctx, unfinished, fakePrivate{}, "destroy", nil); refusal != "" {
+	if refusal, _ := deletionRefusal(
+		ctx,
+		unfinished,
+		fakePrivate{},
+		"destroy",
+		nil,
+	); refusal != "" {
 		t.Errorf("an unfinished create is refused: %q", refusal)
 	}
 
