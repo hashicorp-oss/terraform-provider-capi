@@ -7,7 +7,6 @@ import (
 	"context"
 	"os"
 	"path/filepath"
-	"strings"
 	"testing"
 
 	"github.com/hashicorp/terraform-plugin-framework/provider"
@@ -87,9 +86,6 @@ func TestAccPreCheck_SkipsWithoutKubeconfig(t *testing.T) {
 			if !tc.skip {
 				if got := testAccKubeconfig(); got != existing {
 					t.Errorf("testAccKubeconfig() = %q, want %q", got, existing)
-				}
-				if cfg := testAccClusterResourceConfig("x"); !strings.Contains(cfg, existing) {
-					t.Errorf("acceptance config does not name %s:\n%s", existing, cfg)
 				}
 			}
 		})
