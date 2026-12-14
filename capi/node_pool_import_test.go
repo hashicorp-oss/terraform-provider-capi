@@ -12,6 +12,7 @@ import (
 
 	"github.com/hashicorp/terraform-plugin-framework/attr"
 	"github.com/hashicorp/terraform-plugin-framework/providerserver"
+	"github.com/hashicorp/terraform-plugin-framework/resource"
 	"github.com/hashicorp/terraform-plugin-framework/tfsdk"
 	"github.com/hashicorp/terraform-plugin-framework/types"
 	"github.com/hashicorp/terraform-plugin-framework/types/basetypes"
@@ -336,5 +337,34 @@ func TestNodePoolImport_ThenUpdateTakesOver(t *testing.T) {
 	plannedRaw = modelRaw(t, s, &again)
 	if got := warnings(update(prior, resp.Private)); len(got) != 0 {
 		t.Errorf("a second update warns again: %v", got)
+	}
+}
+
+// A pool imported before capi_cluster created the cluster's token carries a
+// reference with no token: its Read keeps the imported state with a warning
+// instead of failing the plan that imports it (talos's first v7 plan).
+func TestNodePoolRead_ImportedBeforeTheTokenKeepsState(t *testing.T) {
+	failingObjectClient(t)
+	ctx := context.Background()
+	s := schemaOf(t, NewNodePoolResource())
+	m := nullNodePoolModel()
+	m.ID = types.StringValue("tinkerbell/talos/amd64")
+	m.Name = types.StringValue("amd64")
+	m.Class = types.StringValue("amd64")
+	m.Cluster = clusterRefValue(t, "talos", "tinkerbell", "")
+	raw := modelRaw(t, s, &m)
+	resp := &resource.ReadResponse{State: tfsdk.State{Schema: s, Raw: raw}}
+	NewNodePoolResource().Read(ctx, resource.ReadRequest{
+		State: tfsdk.State{Schema: s, Raw: raw},
+	}, resp)
+	if resp.Diagnostics.HasError() {
+		t.Fatalf("a tokenless reference fails the read: %v", resp.Diagnostics)
+	}
+	if len(resp.Diagnostics.Warnings()) != 1 {
+		t.Errorf("warnings = %v, want one saying the next apply records the token",
+			resp.Diagnostics.Warnings())
+	}
+	if !resp.State.Raw.Equal(raw) {
+		t.Error("the read changed the imported state")
 	}
 }

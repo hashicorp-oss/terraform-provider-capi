@@ -480,6 +480,17 @@ func (r *nodePoolResource) Read(
 		return
 	}
 	resp.Diagnostics.Append(setIdentity(ctx, resp.Identity, nodePoolIdentity(ctx, &data))...)
+	// Imported before capi_cluster created the cluster's token: the state
+	// is the import's until the first apply records the configured ref.
+	if refConnectionMissing(
+		ctx,
+		data.Cluster,
+		"capi_node_pool "+data.ID.ValueString(),
+		&resp.Diagnostics,
+	) {
+		resp.Diagnostics.Append(resp.State.Set(ctx, &data)...)
+		return
+	}
 	client, cleanup, d := openObjectClient(ctx, data.Cluster)
 	defer cleanup()
 	resp.Diagnostics.Append(d...)
