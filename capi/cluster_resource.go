@@ -1012,6 +1012,9 @@ func (r *clusterResource) Read(
 	if resp.Diagnostics.HasError() {
 		return
 	}
+	if selfManaged && pivotComplete(extractStatus(ctx, &data)) {
+		resp.Diagnostics.Append(refreshRefToken(ctx, &data, kubeconfig)...)
+	}
 
 	resp.Diagnostics.Append(setV7(ctx, &resp.State, prior, &data)...)
 	resp.Diagnostics.Append(

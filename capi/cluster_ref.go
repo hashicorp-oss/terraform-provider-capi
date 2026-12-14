@@ -285,7 +285,9 @@ func realProbeToken(ctx context.Context, cfg *rest.Config, ref clusterRefModel) 
 	_, err = cs.CoreV1().Secrets(ref.Namespace.ValueString()).Get(ctx, name, meta_v1.GetOptions{})
 	if apierrors.IsUnauthorized(err) {
 		return fmt.Errorf(
-			"the API server at %s does not accept the cluster reference's token: Secret %s was deleted or its token revoked; apply capi_cluster to recreate it",
+			"the API server at %s does not accept the cluster reference's token: Secret %s was deleted or its token revoked; apply capi_cluster to recreate it. "+
+				"Resources built from it cannot refresh until then, so apply that cluster alone first "+
+				"(terraform apply -target=capi_cluster.<name>), then apply again",
 			ref.Endpoint.ValueString(),
 			capi.ObjectKey(ref.Namespace.ValueString(), name),
 		)

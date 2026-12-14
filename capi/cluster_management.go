@@ -5,6 +5,7 @@ package capi
 
 import (
 	"context"
+	"encoding/base64"
 	"errors"
 	"fmt"
 
@@ -12,7 +13,10 @@ import (
 	"github.com/hashicorp/terraform-plugin-framework/diag"
 	"github.com/hashicorp/terraform-plugin-framework/types"
 	"github.com/hashicorp/terraform-plugin-framework/types/basetypes"
+	"github.com/hashicorp/terraform-plugin-log/tflog"
 	"github.com/tinkerbell-community/terraform-provider-capi/internal/capi"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 )
 
 // externalConnection opens the existing management cluster `management`
@@ -131,6 +135,70 @@ func recordedToken(ctx context.Context, data *clusterV6Model) types.String {
 		return types.StringNull()
 	}
 	return ref.Token
+}
+
+// clusterTokenAt is the token the scoped token Secret of cluster holds on the
+// cluster kubeconfig reaches, "" when the Secret is gone or empty: a
+// variable so tests reach no cluster.
+var clusterTokenAt = func(ctx context.Context, kubeconfig, namespace, cluster string) (string, error) {
+	client, err := capi.NewObjectClient(
+		&capi.Cluster{Name: cluster, KubeconfigPath: kubeconfig},
+		capi.DefaultFieldManager,
+	)
+	if err != nil {
+		return "", err
+	}
+	live, err := client.Get(
+		ctx,
+		schema.GroupVersionKind{Version: "v1", Kind: "Secret"},
+		namespace,
+		capi.TokenSecretName(cluster),
+	)
+	if errors.Is(err, capi.ErrObjectNotFound) {
+		return "", nil
+	}
+	if err != nil {
+		return "", err
+	}
+	encoded, _, _ := unstructured.NestedString(live.Object, "data", "token")
+	token, err := base64.StdEncoding.DecodeString(encoded)
+	if err != nil {
+		return "", fmt.Errorf("token Secret %s: %w", capi.ObjectKey(namespace, capi.TokenSecretName(cluster)), err)
+	}
+	return string(token), nil
+}
+
+// refreshRefToken sets the ref's token to the one the cluster's token Secret
+// holds: null once the Secret is gone (revoked), so the next plan recreates
+// it, and the live one when it was re-issued. A read that fails keeps the
+// ref as it is.
+func refreshRefToken(ctx context.Context, data *clusterV6Model, kubeconfig string) diag.Diagnostics {
+	attrs := objectAttrs(data.Ref)
+	if attrs == nil || kubeconfig == "" {
+		return nil
+	}
+	live, err := clusterTokenAt(ctx, kubeconfig, data.Namespace.ValueString(), data.Name.ValueString())
+	if err != nil {
+		tflog.Warn(ctx, "The cluster's token Secret was not read", map[string]any{"error": err.Error()})
+		return nil
+	}
+	token := types.StringNull()
+	if live != "" {
+		token = types.StringValue(live)
+	}
+	if token.Equal(attrs["token"]) {
+		return nil
+	}
+	next := map[string]attr.Value{}
+	for k, v := range attrs {
+		next[k] = v
+	}
+	next["token"] = token
+	ref, diags := types.ObjectValue(clusterRefAttrTypes(), next)
+	if !diags.HasError() {
+		data.Ref = ref
+	}
+	return diags
 }
 
 // setRef stores refValue in data.Ref.

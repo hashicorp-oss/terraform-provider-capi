@@ -13,7 +13,10 @@ import (
 	"testing"
 
 	"github.com/hashicorp/terraform-plugin-framework/attr"
+	"github.com/hashicorp/terraform-plugin-framework/path"
 	"github.com/hashicorp/terraform-plugin-framework/types"
+	"github.com/hashicorp/terraform-plugin-go/tfprotov6"
+	"github.com/hashicorp/terraform-plugin-go/tftypes"
 	"github.com/tinkerbell-community/terraform-provider-capi/internal/capi"
 )
 
@@ -156,7 +159,7 @@ func TestObjectClientFor_RevokedTokenNamesTheSecret(t *testing.T) {
 		t.Fatalf("want one error, got %v", diags)
 	}
 	text := diags[0].Summary() + " " + diags[0].Detail()
-	for _, want := range []string{"tinkerbell/talos-capi-token", "apply capi_cluster to recreate it"} {
+	for _, want := range []string{"tinkerbell/talos-capi-token", "apply capi_cluster to recreate it", "-target=capi_cluster."} {
 		if !strings.Contains(text, want) {
 			t.Errorf("diagnostic %q does not say %q", text, want)
 		}
@@ -224,5 +227,75 @@ func TestPlannedRef_FirstApplyAfterImport(t *testing.T) {
 	plan.Ref = types.ObjectUnknown(clusterRefAttrTypes())
 	if got := plannedRef(ctx, &withToken, &plan); !got.Equal(withToken.Ref) {
 		t.Errorf("planned ref = %v, want the prior %v", got, withToken.Ref)
+	}
+}
+
+// A finished self-hosted cluster whose token Secret is gone (revoked) is
+// read with no token in its ref, so the next plan recreates it; a Secret
+// that still holds the token leaves the ref as it was.
+func TestClusterResource_ReadDropsARevokedToken(t *testing.T) {
+	stubClusterManager(t, clusterStub{})
+	state := selfManagedCluster(t, capi.PhaseReady, "")
+	withRootSecrets(t, &state)
+	server := newClusterServer(t)
+	ctx := context.Background()
+	tokenAt := func(live string) types.String {
+		t.Helper()
+		prev := clusterTokenAt
+		clusterTokenAt = func(context.Context, string, string, string) (string, error) {
+			return live, nil
+		}
+		t.Cleanup(func() { clusterTokenAt = prev })
+		resp := readCluster(t, server, &state, nil)
+		if errs := diagnosticsOf(resp.Diagnostics, tfprotov6.DiagnosticSeverityError); len(errs) != 0 {
+			t.Fatal(errs)
+		}
+		got, ok := server.state(t, resp.NewState)
+		if !ok {
+			t.Fatal("the cluster left state")
+		}
+		var token types.String
+		if d := got.GetAttribute(ctx, path.Root("ref").AtName("token"), &token); d.HasError() {
+			t.Fatal(d)
+		}
+		return token
+	}
+	if got := tokenAt(""); !got.IsNull() {
+		t.Errorf("ref token after the Secret was deleted = %v, want null", got)
+	}
+	if got := tokenAt(testClusterToken); got.ValueString() != testClusterToken {
+		t.Errorf("ref token with the Secret in place = %v, want it kept", got)
+	}
+	if got := tokenAt("reissued"); got.ValueString() != "reissued" {
+		t.Errorf("ref token after the Secret was re-issued = %v, want the live one", got)
+	}
+}
+
+// The plan of a finished cluster whose ref lost its token plans the token
+// unknown (the apply recreates it) instead of carrying the null over as a
+// change of nothing.
+func TestClusterResource_ModifyPlan_RecreatesAMissingToken(t *testing.T) {
+	state := selfManagedCluster(t, capi.PhaseReady, "")
+	withRootSecrets(t, &state)
+	ref := objectAttrs(state.Ref)
+	attrs := map[string]attr.Value{}
+	for k, v := range ref {
+		attrs[k] = v
+	}
+	attrs["token"] = types.StringNull()
+	state.Ref = types.ObjectValueMust(clusterRefAttrTypes(), attrs)
+	config := state
+	planComputedNull = true
+	t.Cleanup(func() { planComputedNull = false })
+	if diags := planViaServer(t, &state, &config, nil); hasError(diags) {
+		t.Fatalf("plan: %+v", diags)
+	}
+	token, _, err := tftypes.WalkAttributePath(lastPlanned,
+		tftypes.NewAttributePath().WithAttributeName("ref").WithAttributeName("token"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if v, ok := token.(tftypes.Value); !ok || v.IsKnown() {
+		t.Errorf("planned ref.token = %v, want unknown", token)
 	}
 }

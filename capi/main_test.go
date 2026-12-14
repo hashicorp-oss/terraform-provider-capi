@@ -42,6 +42,9 @@ func TestMain(m *testing.M) {
 	) (string, error) {
 		return testClusterToken, nil
 	}
+	clusterTokenAt = func(context.Context, string, string, string) (string, error) {
+		return testClusterToken, nil
+	}
 	importedRefConnection = func(
 		context.Context,
 		connectionModel,

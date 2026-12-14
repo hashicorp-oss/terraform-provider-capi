@@ -44,6 +44,9 @@ func planViaServer(
 	proposed := configRaw
 	if config != nil {
 		configRaw = modelRaw(t, s, config)
+		if planComputedNull {
+			configRaw = configOf(t, s, configRaw)
+		}
 		proposed = proposedNew(t, s, priorRaw, configRaw)
 	}
 	dv := func(v tftypes.Value) *tfprotov6.DynamicValue {
@@ -72,8 +75,21 @@ func planViaServer(
 		t.Fatal(err)
 	}
 	lastPlanReplaces = resp.RequiresReplace
+	lastPlanned = tftypes.NewValue(typ, nil)
+	if resp.PlannedState != nil {
+		if v, err := resp.PlannedState.Unmarshal(typ); err == nil {
+			lastPlanned = v
+		}
+	}
 	return resp.Diagnostics
 }
+
+// planComputedNull makes planViaServer send the configuration as Terraform
+// does: every computed-only attribute null.
+var planComputedNull bool
+
+// lastPlanned is the planned state of the last planViaServer.
+var lastPlanned tftypes.Value
 
 // lastPlanReplaces are the paths the last planViaServer said replace.
 var lastPlanReplaces []*tftypes.AttributePath
