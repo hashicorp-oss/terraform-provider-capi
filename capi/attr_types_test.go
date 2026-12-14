@@ -42,6 +42,8 @@ var attrTypesRegistry = map[string]func() map[string]attr.Type{
 	"*.wait":                          objectWaitAttrTypes,
 
 	// capi_cluster
+	"capi_cluster.machines[]":                                 clusterMachineAttrTypes,
+	"capi_cluster.pools[]":                                    clusterPoolAttrTypes,
 	"capi_cluster.stack":                                      stackAttrTypes,
 	"capi_cluster.stack.tinkerbell_talos":                     tinkerbellTalosAttrTypes,
 	"capi_cluster.stack.tinkerbell_talos.talos":               stackTalosAttrTypes,

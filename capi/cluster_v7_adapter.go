@@ -235,13 +235,12 @@ func v6Status(m *clusterResourceModel) (types.Object, diag.Diagnostics) {
 }
 
 // v7FromV6 writes back onto m what the engine computed: id, ref,
-// provider_secrets, the phase, endpoint and CA certificate, and the
-// Kubernetes version Read refreshes.
+// provider_secrets, the phase, endpoint and CA certificate. The inputs are
+// m's own (Read refreshes them on m, cluster_drift.go).
 func v7FromV6(m *clusterResourceModel, from *clusterV6Model) {
 	m.ID = from.Id
 	m.Ref = from.Ref
 	m.ProviderSecrets = from.ProviderSecrets
-	m.KubernetesVersion = from.KubernetesVersion
 	m.Phase, m.Endpoint, m.CACertificate = types.StringNull(), types.StringNull(), types.StringNull()
 	if a := objectAttrs(from.Status); a != nil {
 		m.Phase, _ = a["phase"].(types.String)

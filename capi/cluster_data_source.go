@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"sort"
 	"time"
 
 	"github.com/hashicorp/terraform-plugin-framework/attr"
@@ -46,6 +47,35 @@ type clusterDataSourceModel struct {
 	Paused                  types.Bool   `tfsdk:"paused"`
 	Conditions              types.List   `tfsdk:"conditions"`
 	Description             types.String `tfsdk:"description"`
+	Machines                types.List   `tfsdk:"machines"` // clusterMachineModel
+	Pools                   types.List   `tfsdk:"pools"`    // clusterPoolModel
+}
+
+// clusterMachineModel is one of the cluster's Machines.
+type clusterMachineModel struct {
+	Name  types.String `tfsdk:"name"`
+	Phase types.String `tfsdk:"phase"`
+}
+
+func clusterMachineAttrTypes() map[string]attr.Type {
+	return map[string]attr.Type{"name": types.StringType, "phase": types.StringType}
+}
+
+// clusterPoolModel is one of the cluster's MachineDeployments: a node pool.
+type clusterPoolModel struct {
+	Name              types.String `tfsdk:"name"`
+	MachineDeployment types.String `tfsdk:"machine_deployment"`
+	Replicas          types.Int64  `tfsdk:"replicas"`
+	ReadyReplicas     types.Int64  `tfsdk:"ready_replicas"`
+}
+
+func clusterPoolAttrTypes() map[string]attr.Type {
+	return map[string]attr.Type{
+		"name":               types.StringType,
+		"machine_deployment": types.StringType,
+		"replicas":           types.Int64Type,
+		"ready_replicas":     types.Int64Type,
+	}
 }
 
 // conditionModel is one status condition.
@@ -122,6 +152,28 @@ func (d *clusterDataSource) Schema(
 				MarkdownDescription: "The rendered object tree.",
 				Computed:            true,
 			},
+			"machines": schema.ListNestedAttribute{
+				MarkdownDescription: "The cluster's Machines by name, with `status.phase`.",
+				Computed:            true,
+				NestedObject: schema.NestedAttributeObject{
+					Attributes: map[string]schema.Attribute{
+						"name":  schema.StringAttribute{Computed: true},
+						"phase": schema.StringAttribute{Computed: true},
+					},
+				},
+			},
+			"pools": schema.ListNestedAttribute{
+				MarkdownDescription: "The cluster's MachineDeployments (node pools): the topology entry name, the MachineDeployment, desired and ready replicas.",
+				Computed:            true,
+				NestedObject: schema.NestedAttributeObject{
+					Attributes: map[string]schema.Attribute{
+						"name":               schema.StringAttribute{Computed: true},
+						"machine_deployment": schema.StringAttribute{Computed: true},
+						"replicas":           schema.Int64Attribute{Computed: true},
+						"ready_replicas":     schema.Int64Attribute{Computed: true},
+					},
+				},
+			},
 		},
 	}
 }
@@ -185,6 +237,11 @@ func (d *clusterDataSource) Read(
 		return
 	}
 	resp.Diagnostics.Append(populateClusterStatus(ctx, &data, obj)...)
+	machines, deployments, err := listClusterMembers(ctx, conn.Cluster, obj)
+	if err != nil {
+		resp.Diagnostics.AddWarning("Machines unavailable", err.Error())
+	}
+	resp.Diagnostics.Append(populateClusterMembers(ctx, &data, machines, deployments)...)
 
 	description, err := capi.NewClusterctlInfoRetriever("").
 		Describe(ctx, conn.Cluster, name, namespace)
@@ -261,4 +318,78 @@ func clusterEndpointURL(obj *unstructured.Unstructured) string {
 		port = 6443
 	}
 	return fmt.Sprintf("https://%s:%d", host, port)
+}
+
+// clusterNameSelector selects a cluster's Machines and MachineDeployments.
+const clusterNameSelector = "cluster.x-k8s.io/cluster-name="
+
+// listClusterMembers lists the Machines and MachineDeployments of the
+// Cluster obj, at its API version.
+func listClusterMembers(
+	ctx context.Context,
+	mgmt *capi.Cluster,
+	obj *unstructured.Unstructured,
+) ([]unstructured.Unstructured, []unstructured.Unstructured, error) {
+	client, err := capi.NewObjectClient(mgmt, capi.DefaultFieldManager)
+	if err != nil {
+		return nil, nil, err
+	}
+	gv := obj.GroupVersionKind().GroupVersion()
+	selector := clusterNameSelector + obj.GetName()
+	machines, err := client.List(ctx, gv.WithKind("Machine"), obj.GetNamespace(), selector)
+	if err != nil {
+		return nil, nil, err
+	}
+	deployments, err := client.List(
+		ctx, gv.WithKind("MachineDeployment"), obj.GetNamespace(), selector,
+	)
+	return machines, deployments, err
+}
+
+// populateClusterMembers fills machines (by name, with their phase) and
+// pools (by topology entry, else MachineDeployment name).
+func populateClusterMembers(
+	ctx context.Context,
+	data *clusterDataSourceModel,
+	machines, deployments []unstructured.Unstructured,
+) diag.Diagnostics {
+	var diags diag.Diagnostics
+	ms := make([]clusterMachineModel, 0, len(machines))
+	for _, m := range machines {
+		phase, _, _ := unstructured.NestedString(m.Object, "status", "phase")
+		ms = append(ms, clusterMachineModel{
+			Name:  types.StringValue(m.GetName()),
+			Phase: stringOrNull(phase),
+		})
+	}
+	sort.Slice(
+		ms,
+		func(i, j int) bool { return ms[i].Name.ValueString() < ms[j].Name.ValueString() },
+	)
+	list, d := types.ListValueFrom(ctx, types.ObjectType{AttrTypes: clusterMachineAttrTypes()}, ms)
+	diags.Append(d...)
+	data.Machines = list
+
+	pools := make([]clusterPoolModel, 0, len(deployments))
+	for _, md := range deployments {
+		name := md.GetLabels()[topologyDeploymentLabel]
+		if name == "" {
+			name = md.GetName()
+		}
+		replicas, _, _ := unstructured.NestedInt64(md.Object, "spec", "replicas")
+		ready, _, _ := unstructured.NestedInt64(md.Object, "status", "readyReplicas")
+		pools = append(pools, clusterPoolModel{
+			Name:              types.StringValue(name),
+			MachineDeployment: types.StringValue(md.GetName()),
+			Replicas:          types.Int64Value(replicas),
+			ReadyReplicas:     types.Int64Value(ready),
+		})
+	}
+	sort.Slice(pools, func(i, j int) bool {
+		return pools[i].Name.ValueString() < pools[j].Name.ValueString()
+	})
+	list, d = types.ListValueFrom(ctx, types.ObjectType{AttrTypes: clusterPoolAttrTypes()}, pools)
+	diags.Append(d...)
+	data.Pools = list
+	return diags
 }
