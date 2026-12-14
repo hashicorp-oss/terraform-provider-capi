@@ -100,17 +100,19 @@ func TestMachineObjects_NewHardwareCarriesTheSeed(t *testing.T) {
 	}
 	want := map[string]any{
 		"dhcp": map[string]any{"ipv4": map[string]any{"leaseTimeSeconds": int64(86400)}},
-		"ipam": map[string]any{"ipv4": map[string]any{
-			"hostname":    "talos-10-1-40-32",
-			"address":     "10.1.40.32",
-			"prefix":      "24",
-			"gateway":     "10.1.40.1",
-			"nameservers": []any{"10.1.40.1", "1.1.1.1"},
-			"classlessStaticRoutes": []any{map[string]any{
-				"destinationDescriptor": "10.1.40.10/32",
-				"router":                "10.1.40.1",
-			}},
-		}},
+		"ipam": map[string]any{
+			"hostname": "talos-10-1-40-32",
+			"ipv4": map[string]any{
+				"address":     "10.1.40.32",
+				"prefix":      int64(24),
+				"gateway":     "10.1.40.1",
+				"nameservers": []any{"10.1.40.1", "1.1.1.1"},
+				"classlessStaticRoutes": []any{map[string]any{
+					"destinationDescriptor": "10.1.40.10/32",
+					"router":                "10.1.40.1",
+				}},
+			},
+		},
 		"netboot": map[string]any{"ipxe": map[string]any{"binary": "snp-x86_64.efi"}},
 	}
 	if !reflect.DeepEqual(iface, want) {
@@ -118,8 +120,13 @@ func TestMachineObjects_NewHardwareCarriesTheSeed(t *testing.T) {
 	}
 
 	spec, _, _ := unstructured.NestedMap(hw.Object, "spec")
-	if spec["agentID"] != "B8:AE:ED:7E:3F:6E" {
-		t.Errorf("agentID = %v", spec["agentID"])
+	if got, _, _ := unstructured.NestedString(spec, "agent", "id"); got != "B8:AE:ED:7E:3F:6E" {
+		t.Errorf("agent.id = %q", got)
+	}
+	for _, old := range []string{"agentID", "auto", "arch"} {
+		if _, ok := spec[old]; ok {
+			t.Errorf("spec.%s is the fork's earlier v1alpha2 shape", old)
+		}
 	}
 	if got, _, _ := unstructured.NestedString(
 		hw.Object,
@@ -129,8 +136,10 @@ func TestMachineObjects_NewHardwareCarriesTheSeed(t *testing.T) {
 	); got != "B8:AE:ED:7E:3F:6E" {
 		t.Errorf("instance.lookupID = %q", got)
 	}
-	if got, _, _ := unstructured.NestedBool(hw.Object, "spec", "auto", "enrollmentEnabled"); !got {
-		t.Error("auto.enrollmentEnabled is not true")
+	if got, _, _ := unstructured.NestedBool(
+		hw.Object, "spec", "workflows", "enrollmentEnabled",
+	); !got {
+		t.Error("workflows.enrollmentEnabled is not true")
 	}
 	if got, _, _ := unstructured.NestedSlice(
 		hw.Object,
@@ -142,25 +151,29 @@ func TestMachineObjects_NewHardwareCarriesTheSeed(t *testing.T) {
 	) {
 		t.Errorf("storageDevices = %v", got)
 	}
-	conn, _, _ := unstructured.NestedMap(hw.Object, "spec", "bmc", "connection")
-	wantConn := map[string]any{
-		"host":        "10.0.147.7",
-		"port":        int64(443),
-		"insecureTLS": true,
-		"credentialsRef": map[string]any{
-			"name":      "talos-10-1-40-32-auth",
-			"namespace": "tinkerbell",
+	// Tinkerbell v0.29's v1alpha2 (upstream's types): the connection is
+	// spec.bmc itself, the port only the provider's, the credentials Secret
+	// in the Hardware's namespace by name, the boot mode the platform's.
+	bmc, _, _ := unstructured.NestedMap(hw.Object, "spec", "bmc")
+	wantBMC := map[string]any{
+		"host":                 "10.0.147.7",
+		"tls":                  map[string]any{"verificationDisabled": true},
+		"credentialsSecretRef": map[string]any{"name": "talos-10-1-40-32-auth"},
+		"providerSelection": map[string]any{
+			"policy":    "Prefer",
+			"providers": []any{"Redfish"},
 		},
 		"providerOptions": map[string]any{
-			"preferredOrder": []any{"gofish"},
-			"redfish":        map[string]any{"useBasicAuth": true, "port": int64(443)},
+			"redfish": map[string]any{"useBasicAuth": true, "port": int64(443)},
 		},
 	}
-	if !reflect.DeepEqual(conn, wantConn) {
-		t.Errorf("bmc.connection =\n%v\nwant\n%v", conn, wantConn)
+	if !reflect.DeepEqual(bmc, wantBMC) {
+		t.Errorf("bmc =\n%v\nwant\n%v", bmc, wantBMC)
 	}
-	if got, _, _ := unstructured.NestedString(hw.Object, "spec", "bmc", "bootMode"); got != "UEFI" {
-		t.Errorf("bmc.bootMode = %q", got)
+	if got, _, _ := unstructured.NestedString(
+		hw.Object, "spec", "platform", "firmware",
+	); got != "UEFI" {
+		t.Errorf("platform.firmware = %q", got)
 	}
 
 	secret := objectOfKind(t, objs, "Secret")
@@ -206,7 +219,7 @@ func TestMachineObjects_ExistingHardwareKeepsItsInterfaces(t *testing.T) {
 			t.Errorf("existing Hardware renders spec.%s", field)
 		}
 	}
-	if spec["bmc"] == nil || spec["agentID"] == nil {
+	if spec["bmc"] == nil || spec["agent"] == nil {
 		t.Error("existing Hardware lost the rest of its spec")
 	}
 }
@@ -220,16 +233,19 @@ func TestMachineObjects_IntelAMT(t *testing.T) {
 		t.Fatal(err)
 	}
 	hw := objectOfKind(t, objs, "Hardware")
-	opts, _, _ := unstructured.NestedMap(hw.Object, "spec", "bmc", "connection", "providerOptions")
+	opts, _, _ := unstructured.NestedMap(hw.Object, "spec", "bmc", "providerOptions")
 	// v6's hardware.tf merged the node's provider_options over the Redfish
 	// defaults key by key, so the live AMT Hardware keeps the redfish block.
 	want := map[string]any{
-		"preferredOrder": []any{"IntelAMT"},
-		"intelAMT":       map[string]any{"port": int64(16993), "hostScheme": "https"},
-		"redfish":        map[string]any{"useBasicAuth": true, "port": int64(16993)},
+		"intelAMT": map[string]any{"port": int64(16993), "hostScheme": "https"},
+		"redfish":  map[string]any{"useBasicAuth": true, "port": int64(16993)},
 	}
 	if !reflect.DeepEqual(opts, want) {
 		t.Errorf("providerOptions =\n%v\nwant\n%v", opts, want)
+	}
+	sel, _, _ := unstructured.NestedMap(hw.Object, "spec", "bmc", "providerSelection")
+	if !reflect.DeepEqual(sel, map[string]any{"policy": "Prefer", "providers": []any{"IntelAMT"}}) {
+		t.Errorf("providerSelection = %v, want IntelAMT preferred", sel)
 	}
 }
 
@@ -333,5 +349,33 @@ func TestApplyCredentials_PasswordUnderItsOwnManager(t *testing.T) {
 	}
 	if n := len(fake.Actions()); n != 0 {
 		t.Errorf("%d actions with no password to send", n)
+	}
+}
+
+// Legacy (BIOS) firmware is upstream's BIOS; a verified certificate is no
+// tls block (unset follows Rufio's --rufio-verify-bmc-tls).
+func TestMachineObjects_BIOSAndVerifiedTLS(t *testing.T) {
+	m := testStackMachine()
+	m.BMC.BootMode, m.BMC.InsecureTLS = "Legacy", false
+	objs, err := MachineObjects("tinkerbell", "talos", m, testSeed(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	hw := objectOfKind(t, objs, "Hardware")
+	if got, _, _ := unstructured.NestedString(
+		hw.Object, "spec", "platform", "firmware",
+	); got != "BIOS" {
+		t.Errorf("platform.firmware = %q, want BIOS", got)
+	}
+	if _, ok, _ := unstructured.NestedMap(hw.Object, "spec", "bmc", "tls"); ok {
+		t.Error("a verified certificate renders a tls block")
+	}
+}
+
+func TestMachineObjects_RefusesAnUnknownBootMode(t *testing.T) {
+	m := testStackMachine()
+	m.BMC.BootMode = "efi"
+	if _, err := MachineObjects("tinkerbell", "talos", m, testSeed(), nil); err == nil {
+		t.Error("an unknown boot mode renders")
 	}
 }

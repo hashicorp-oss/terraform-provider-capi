@@ -1,0 +1,84 @@
+# The live talos install Task (tinkerbell.org/v1alpha2 Task talos-install),
+# read with kubectl get on 2026-12-14 after Tinkerbell v0.29.0's storage
+# migration rewrote its template paths to upstream's v1alpha2. Server-set
+# metadata removed; nothing in it is secret.
+{
+  "apiVersion": "tinkerbell.org/v1alpha2",
+  "kind": "Task",
+  "metadata": {
+    "name": "talos-install",
+    "namespace": "tinkerbell"
+  },
+  "spec": {
+    "actions": [
+      {
+        "env": {
+          "COMPRESSED": "true",
+          "DEST_DISK": "{{ (index .hardware.spec.storageDevices 0).name }}",
+          "IMG_URL": "{{- $hw := .hardware -}} {{- $annotations := dig \"metadata\" \"annotations\" (dict) $hw -}} {{- $schematic := get $annotations \"tinkerbell.org/talos-schematic\" -}} {{- $version := get $annotations \"tinkerbell.org/talos-version\" -}} {{- $installer := regexFind `factory\\.talos\\.dev/(metal-)?installer/[0-9a-f]{64}:v[0-9][0-9A-Za-z.+-]*` (dig \"spec\" \"instance\" \"userData\" \"\" $hw) -}} {{- if $installer -}} {{- $ref := splitList \":\" ($installer | splitList \"/\" | last) -}} {{- $schematic = index $ref 0 -}} {{- $version = index $ref 1 -}} {{- end -}} {{- $arch := get $annotations \"tinkerbell.org/talos-arch\" | default (get (dict \"x86_64\" \"amd64\" \"aarch64\" \"arm64\") (dig \"spec\" \"platform\" \"arch\" \"\" $hw)) -}} https://factory.talos.dev/image/{{ $schematic }}/{{ $version }}/metal-{{ $arch }}.raw.zst",
+          "RETRY_DURATION_MINUTES": "10",
+          "RETRY_ENABLED": "true",
+          "TEXT_LOGGING": "true"
+        },
+        "image": "quay.io/tinkerbell/actions/image2disk:latest",
+        "name": "write-talos-image",
+        "namespaces": {
+          "network": "host"
+        },
+        "timeoutSeconds": 9600
+      },
+      {
+        "env": {
+          "DEST_DISK": "{{ (index .hardware.spec.storageDevices 0).name }}",
+          "KERNEL_ARGS": "net.ifnames=0 talos.config={{ .metadata_url }}/nocloud/{{ .hardware.spec.instance.lookupID }}/user-data"
+        },
+        "image": "ghcr.io/sidero-community/actions/taloscmdline:cc07c6e48b97d1fe4b3ae106875df4046d10d10f",
+        "name": "set-kernel-arguments",
+        "timeoutSeconds": 300
+      },
+      {
+        "env": {
+          "DEST_DISK": "{{ (index .hardware.spec.storageDevices 0).name }}",
+          "HARDWARE_SPEC": "{{ dict \"networkInterfaces\" (dig \"spec\" \"networkInterfaces\" (dict) .hardware) | toJson }}",
+          "LINK_NAMING": "index"
+        },
+        "image": "ghcr.io/sidero-community/actions/talosmeta:cc07c6e48b97d1fe4b3ae106875df4046d10d10f",
+        "name": "write-network-configuration",
+        "namespaces": {
+          "network": "host"
+        },
+        "timeoutSeconds": 120
+      },
+      {
+        "args": [
+          "reboot",
+          "-f"
+        ],
+        "env": {
+          "CONTAINER_RUNTIME": "nerdctl",
+          "IMAGE": "ghcr.io/jacobweinstock/waitdaemon:0.4.3",
+          "WAIT_SECONDS": "10"
+        },
+        "image": "ghcr.io/jacobweinstock/waitdaemon:0.4.3",
+        "name": "reboot",
+        "namespaces": {
+          "pid": "host"
+        },
+        "retries": 3,
+        "timeoutSeconds": 300,
+        "volumes": [
+          "/run/containerd/containerd.sock:/run/containerd/containerd.sock",
+          "/var/lib/containerd:/var/lib/containerd",
+          "/var/lib/nerdctl:/var/lib/nerdctl",
+          "/opt/cni/bin:/opt/cni/bin",
+          "/etc/cni/net.d:/etc/cni/net.d"
+        ]
+      }
+    ],
+    "volumes": [
+      "/dev:/dev",
+      "/dev/console:/dev/console",
+      "/lib/firmware:/lib/firmware:ro"
+    ]
+  }
+}

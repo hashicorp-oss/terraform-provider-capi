@@ -58,6 +58,15 @@ provider block names no cluster. Current design (v7, typed stacks and
   (`node_pool_move.go`: v1 is decoded with the v2 schema); Read of a pool
   imported before the token exists keeps state. Delete waits for the
   realised MD with background propagation.
+- **Tinkerbell v0.29.0's v1alpha2** (upstream's types; CAPT v0.12.0): the
+  stack's Hardware (`MachineObjects`, read back by `StackMachineFromLive`)
+  has `agent.id`, `workflows`, `platform.firmware` and `spec.bmc {host,
+  credentialsSecretRef, providerSelection, providerOptions, tls}` (no
+  connection port), the install Task reads `instance.userData` and
+  `platform.arch` (`testdata/live/talos/install-task.yaml` is the migrated
+  live Task), and the quiescer reads v1alpha2 Workflows' `Succeeded`
+  condition, v1alpha1 only where v1alpha2 is not served. Field map:
+  Tinkerbell's `docs/technical/v1alpha2/MIGRATION.md` "Fields that moved".
 - **BMC passwords** (write-only, sent when `credentials_version` changes)
   never ride in the machine's own apply: `capi.ApplyCredentials` sends them
   under `CredentialsFieldManager(<manager>)` (`<manager>/credentials`), so

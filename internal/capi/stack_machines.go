@@ -7,15 +7,15 @@ import (
 	"context"
 	"encoding/base64"
 	"fmt"
-	"strconv"
 	"strings"
 
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 )
 
-// The Tinkerbell Hardware a stack renders: v1alpha2, with the BMC connection
-// embedded (no rufio Machine) and the credentials in a <name>-auth Secret, the
-// shape cluster-bootstrap's modules/node rendered and talos carries.
+// The Tinkerbell Hardware a stack renders: v1alpha2 as Tinkerbell v0.29 stores
+// it (upstream's types, docs/technical/v1alpha2/MIGRATION.md "Fields that
+// moved"), with the BMC connection in spec.bmc (no rufio Machine) and the
+// credentials in a <name>-auth Secret in the Hardware's namespace.
 const (
 	stackHardwareAPIVersion = "tinkerbell.org/v1alpha2"
 	hardwareArchAnnotation  = "tinkerbell.org/talos-arch"
@@ -85,9 +85,9 @@ func MachineObjects(
 	}
 	var objs []unstructured.Unstructured
 	spec := map[string]any{
-		"agentID":  m.MAC,
-		"auto":     map[string]any{"enrollmentEnabled": true},
-		"instance": map[string]any{"lookupID": m.MAC},
+		"agent":     map[string]any{"id": m.MAC},
+		"workflows": map[string]any{"enrollmentEnabled": true},
+		"instance":  map[string]any{"lookupID": m.MAC},
 	}
 	if m.Disk != "" {
 		spec["storageDevices"] = []any{map[string]any{"name": m.Disk}}
@@ -97,11 +97,18 @@ func MachineObjects(
 		if hasSecret {
 			objs = append(objs, secret)
 		}
-		bmc, err := hardwareBMC(namespace, m, hasSecret)
+		bmc, err := hardwareBMC(m, hasSecret)
 		if err != nil {
 			return nil, fmt.Errorf("machine %s: %w", m.Name, err)
 		}
 		spec["bmc"] = bmc
+		if m.BMC.BootMode != "" {
+			firmware, err := platformFirmware(m.BMC.BootMode)
+			if err != nil {
+				return nil, fmt.Errorf("machine %s: %w", m.Name, err)
+			}
+			spec["platform"] = map[string]any{"firmware": firmware}
+		}
 	}
 	if live == nil {
 		spec["networkInterfaces"] = map[string]any{
@@ -205,17 +212,21 @@ func CredentialsSecrets(namespace string, machines []StackMachine) []unstructure
 // hardwareBMC renders spec.bmc: Redfish over gofish with basic auth by default
 // (KVM-class BMCs degrade under bmclib's full provider probe); Intel AMT
 // prefers the IntelAMT provider and keeps the Redfish block beside it, as the
-// v6 example's merge over those defaults did.
-func hardwareBMC(namespace string, m StackMachine, credentials bool) (map[string]any, error) {
+// v6 example's merge over those defaults did. The port is the providers'
+// (upstream has no connection port), and an unverified certificate is
+// tls.verificationDisabled; a verified one is no tls block, which follows
+// Rufio's --rufio-verify-bmc-tls.
+func hardwareBMC(m StackMachine, credentials bool) (map[string]any, error) {
 	b := m.BMC
 	redfish := map[string]any{"useBasicAuth": true}
 	if b.Port > 0 {
 		redfish["port"] = b.Port
 	}
 	options := map[string]any{"redfish": redfish}
+	var provider string
 	switch b.Protocol {
 	case "", BMCProtocolRedfish:
-		options["preferredOrder"] = []any{"gofish"}
+		provider = "Redfish"
 	case BMCProtocolIntelAMT:
 		port := b.Port
 		if port == 0 {
@@ -225,31 +236,39 @@ func hardwareBMC(namespace string, m StackMachine, credentials bool) (map[string
 		if port == amtPortTLS {
 			scheme = "https"
 		}
-		options["preferredOrder"] = []any{"IntelAMT"}
+		provider = "IntelAMT"
 		options["intelAMT"] = map[string]any{"port": port, "hostScheme": scheme}
 	default:
 		return nil, fmt.Errorf("bmc protocol %q is neither %q nor %q",
 			b.Protocol, BMCProtocolRedfish, BMCProtocolIntelAMT)
 	}
-	connection := map[string]any{
-		"host":            b.Host,
-		"insecureTLS":     b.InsecureTLS,
+	bmc := map[string]any{
+		"host": b.Host,
+		"providerSelection": map[string]any{
+			"policy":    "Prefer",
+			"providers": []any{provider},
+		},
 		"providerOptions": options,
 	}
-	if b.Port > 0 {
-		connection["port"] = b.Port
+	if b.InsecureTLS {
+		bmc["tls"] = map[string]any{"verificationDisabled": true}
 	}
 	if credentials {
-		connection["credentialsRef"] = map[string]any{
-			"name":      StackBMCSecretName(m.Name),
-			"namespace": namespace,
-		}
-	}
-	bmc := map[string]any{"connection": connection}
-	if b.BootMode != "" {
-		bmc["bootMode"] = b.BootMode
+		bmc["credentialsSecretRef"] = map[string]any{"name": StackBMCSecretName(m.Name)}
 	}
 	return bmc, nil
+}
+
+// platformFirmware is the Hardware's platform.firmware for a BMC boot mode:
+// UEFI, or BIOS (which Legacy names too).
+func platformFirmware(bootMode string) (string, error) {
+	switch strings.ToUpper(bootMode) {
+	case "UEFI":
+		return "UEFI", nil
+	case "BIOS", "LEGACY":
+		return "BIOS", nil
+	}
+	return "", fmt.Errorf("boot mode %q is neither UEFI nor BIOS (Legacy)", bootMode)
 }
 
 // seedInterface renders a new Hardware's interface. smee runs as ProxyDHCP
@@ -257,7 +276,7 @@ func hardwareBMC(namespace string, m StackMachine, credentials bool) (map[string
 // configuration by the install Task rather than served as DHCP options. Only
 // a pinned address is seeded; otherwise CAPT writes the one it claims.
 func seedInterface(m StackMachine, seed NetworkSeed) map[string]any {
-	ipv4 := map[string]any{"hostname": m.Name}
+	ipv4 := map[string]any{}
 	if len(seed.Nameservers) > 0 {
 		ipv4["nameservers"] = toAnySlice(seed.Nameservers)
 	}
@@ -277,12 +296,12 @@ func seedInterface(m StackMachine, seed NetworkSeed) map[string]any {
 			ipv4["gateway"] = seed.Gateway
 		}
 		if seed.Prefix > 0 {
-			ipv4["prefix"] = strconv.FormatInt(seed.Prefix, 10)
+			ipv4["prefix"] = seed.Prefix
 		}
 	}
 	iface := map[string]any{
 		"dhcp": map[string]any{"ipv4": map[string]any{"leaseTimeSeconds": defaultLeaseTime}},
-		"ipam": map[string]any{"ipv4": ipv4},
+		"ipam": map[string]any{"hostname": m.Name, "ipv4": ipv4},
 	}
 	if m.IPXEBinary != "" {
 		iface["netboot"] = map[string]any{"ipxe": map[string]any{"binary": m.IPXEBinary}}

@@ -205,7 +205,7 @@ func StackMachineFromLive(hw *unstructured.Unstructured) (StackMachine, string) 
 		Arch:    hw.GetAnnotations()[hardwareArchAnnotation],
 	}
 	spec, _, _ := unstructured.NestedMap(hw.Object, "spec")
-	m.MAC, _ = spec["agentID"].(string)
+	m.MAC, _, _ = unstructured.NestedString(spec, "agent", "id")
 	if devices, _ := spec["storageDevices"].([]any); len(devices) > 0 {
 		if d, ok := devices[0].(map[string]any); ok {
 			m.Disk, _ = d["name"].(string)
@@ -217,22 +217,31 @@ func StackMachineFromLive(hw *unstructured.Unstructured) (StackMachine, string) 
 		m.IP, _, _ = unstructured.NestedString(iface, "ipam", "ipv4", "address")
 		m.IPXEBinary, _, _ = unstructured.NestedString(iface, "netboot", "ipxe", "binary")
 	}
-	conn, ok, _ := unstructured.NestedMap(spec, "bmc", "connection")
+	bmc, ok, _ := unstructured.NestedMap(spec, "bmc")
 	if !ok {
 		return m, ""
 	}
 	b := &StackBMC{Protocol: BMCProtocolRedfish}
-	b.Host, _ = conn["host"].(string)
-	b.InsecureTLS, _ = conn["insecureTLS"].(bool)
-	b.Port = int64Of(conn["port"])
-	b.BootMode, _, _ = unstructured.NestedString(spec, "bmc", "bootMode")
-	order, _, _ := unstructured.NestedStringSlice(conn, "providerOptions", "preferredOrder")
-	if len(order) > 0 && order[0] == "IntelAMT" {
+	b.Host, _ = bmc["host"].(string)
+	b.InsecureTLS, _, _ = unstructured.NestedBool(bmc, "tls", "verificationDisabled")
+	b.BootMode, _, _ = unstructured.NestedString(spec, "platform", "firmware")
+	options, _, _ := unstructured.NestedMap(bmc, "providerOptions")
+	// The configured port is the Redfish block's, which an Intel AMT machine
+	// keeps beside its intelAMT one (hardwareBMC).
+	b.Port = int64Of(nestedValue(options, "redfish", "port"))
+	providers, _, _ := unstructured.NestedStringSlice(bmc, "providerSelection", "providers")
+	if len(providers) > 0 && providers[0] == "IntelAMT" {
 		b.Protocol = BMCProtocolIntelAMT
 	}
 	m.BMC = b
-	secret, _, _ := unstructured.NestedString(conn, "credentialsRef", "name")
+	secret, _, _ := unstructured.NestedString(bmc, "credentialsSecretRef", "name")
 	return m, secret
+}
+
+// nestedValue is the value at path in m, nil when any step is missing.
+func nestedValue(m map[string]any, path ...string) any {
+	v, _, _ := unstructured.NestedFieldNoCopy(m, path...)
+	return v
 }
 
 // int64Of reads an integer an object decoded from JSON carries: int64 from

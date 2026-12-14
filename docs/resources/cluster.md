@@ -208,7 +208,7 @@ Required:
 Optional:
 
 - `arch` (String) CPU architecture (`amd64`, `arm64`): the install Task reads it from the Hardware.
-- `bmc` (Attributes) Out-of-band management, embedded in the Hardware; the credentials go in a `<machine>-auth` Secret. (see [below for nested schema](#nestedatt--control_plane--machines--bmc))
+- `bmc` (Attributes) Out-of-band management: the Hardware's `spec.bmc` (Tinkerbell v0.29's v1alpha2), with the credentials in a `<machine>-auth` Secret in its namespace. (see [below for nested schema](#nestedatt--control_plane--machines--bmc))
 - `disk` (String) Install disk (`/dev/nvme0n1`).
 - `ip` (String) Pinned IPv4 address, seeded with `network.nodes` when the Hardware is created. Unset, the machine takes one from the address pool.
 - `ipxe_binary` (String) iPXE build smee offers this machine (`snp-x86_64.efi` where iPXE's own driver cannot take the NIC from the firmware).
@@ -223,11 +223,11 @@ Required:
 
 Optional:
 
-- `boot_mode` (String) Firmware boot mode (`UEFI`, `Legacy`).
+- `boot_mode` (String) Firmware boot mode: `UEFI` or `BIOS` (`Legacy` is BIOS), the Hardware's `platform.firmware`. Unset is UEFI.
 - `credentials_version` (Number) Change it to send `password_wo` again.
-- `insecure_tls` (Boolean) Accept the BMC's certificate without verifying it.
+- `insecure_tls` (Boolean) Accept the BMC's certificate without verifying it (`tls.verificationDisabled`). Unset or `false` leaves it to Rufio's `--rufio-verify-bmc-tls`, which does not verify by default.
 - `password_wo` (String, Sensitive, [Write-only](https://developer.hashicorp.com/terraform/language/resources/ephemeral#write-only-arguments)) BMC password, write-only: never in a plan or a state, sent when the machine is created and again when `credentials_version` changes. Terraform 1.11 or later.
-- `port` (Number) BMC port.
+- `port` (Number) BMC port: the Redfish provider's (`providerOptions.redfish.port`), and Intel AMT's too with `intel_amt`.
 - `protocol` (String) `redfish` (default: Redfish over gofish with basic auth) or `intel_amt`.
 - `username` (String) BMC user. Without one no Secret is rendered.
 
@@ -391,7 +391,7 @@ Required:
 Optional:
 
 - `arch` (String) CPU architecture (`amd64`, `arm64`): the install Task reads it from the Hardware.
-- `bmc` (Attributes) Out-of-band management, embedded in the Hardware; the credentials go in a `<machine>-auth` Secret. (see [below for nested schema](#nestedatt--bootstrap--coreos--machine--bmc))
+- `bmc` (Attributes) Out-of-band management: the Hardware's `spec.bmc` (Tinkerbell v0.29's v1alpha2), with the credentials in a `<machine>-auth` Secret in its namespace. (see [below for nested schema](#nestedatt--bootstrap--coreos--machine--bmc))
 - `disk` (String) Install disk (`/dev/nvme0n1`).
 - `ip` (String) Pinned IPv4 address, seeded with `network.nodes` when the Hardware is created. Unset, the machine takes one from the address pool.
 - `ipxe_binary` (String) iPXE build smee offers this machine (`snp-x86_64.efi` where iPXE's own driver cannot take the NIC from the firmware).
@@ -406,11 +406,11 @@ Required:
 
 Optional:
 
-- `boot_mode` (String) Firmware boot mode (`UEFI`, `Legacy`).
+- `boot_mode` (String) Firmware boot mode: `UEFI` or `BIOS` (`Legacy` is BIOS), the Hardware's `platform.firmware`. Unset is UEFI.
 - `credentials_version` (Number) Change it to send `password_wo` again.
-- `insecure_tls` (Boolean) Accept the BMC's certificate without verifying it.
+- `insecure_tls` (Boolean) Accept the BMC's certificate without verifying it (`tls.verificationDisabled`). Unset or `false` leaves it to Rufio's `--rufio-verify-bmc-tls`, which does not verify by default.
 - `password_wo` (String, Sensitive, [Write-only](https://developer.hashicorp.com/terraform/language/resources/ephemeral#write-only-arguments)) BMC password, write-only: never in a plan or a state, sent when the machine is created and again when `credentials_version` changes. Terraform 1.11 or later.
-- `port` (Number) BMC port.
+- `port` (Number) BMC port: the Redfish provider's (`providerOptions.redfish.port`), and Intel AMT's too with `intel_amt`.
 - `protocol` (String) `redfish` (default: Redfish over gofish with basic auth) or `intel_amt`.
 - `username` (String) BMC user. Without one no Secret is rendered.
 

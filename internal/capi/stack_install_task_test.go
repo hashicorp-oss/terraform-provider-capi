@@ -5,10 +5,12 @@ package capi
 
 import (
 	"encoding/json"
+	"os"
 	"strings"
 	"testing"
 
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"sigs.k8s.io/yaml"
 )
 
 func installTaskStack() TinkerbellTalosStack {
@@ -111,5 +113,39 @@ func TestInstallTask_NeedsTheActions(t *testing.T) {
 	); err == nil ||
 		!strings.Contains(err.Error(), "actions") {
 		t.Errorf("err = %v, want one naming the actions", err)
+	}
+}
+
+// The Task renders exactly as talos stores it since Tinkerbell v0.29.0's
+// migration rewrote its template paths (instance.userData,
+// platform.arch): an apply that sent the earlier paths would put them back,
+// and the strict CRDs leave them reading nothing.
+func TestInstallTask_MatchesTheMigratedLiveTask(t *testing.T) {
+	raw, err := os.ReadFile("testdata/live/talos/install-task.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var live map[string]any
+	if err := yaml.Unmarshal(raw, &live); err != nil {
+		t.Fatal(err)
+	}
+	s := talosStack()
+	s.InstallTask = "talos-install"
+	s.Actions = TinkerbellActions{
+		Repository: "ghcr.io/sidero-community/actions",
+		Tag:        "cc07c6e48b97d1fe4b3ae106875df4046d10d10f",
+	}
+	task, err := s.InstallTaskObject(StackCluster{Name: "talos", Namespace: "tinkerbell"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, _ := json.Marshal(task.Object["spec"])
+	want, _ := json.Marshal(live["spec"])
+	if string(got) != string(want) {
+		t.Errorf("rendered Task spec differs from the live one:\n got %s\nwant %s", got, want)
+	}
+	if strings.Contains(string(got), `"userdata"`) ||
+		strings.Contains(string(got), `"spec" "arch"`) {
+		t.Error("the Task reads the fork's earlier v1alpha2 paths")
 	}
 }

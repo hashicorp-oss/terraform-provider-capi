@@ -36,14 +36,15 @@ spec:
     # environment specific bits (talos.config, network) onto the disk.
     #
     # The schematic and Talos version come from the installer image in the
-    # machine configuration (instance.userdata), which CABPT renders from the
+    # machine configuration (instance.userData), which CABPT renders from the
     # class's spec.imageFactory: a variant's schematic carries extensions (the
     # GPU drivers) that the arch-level one does not. The talos-schematic and
     # talos-version annotations are the fallback when the configuration names
     # no Factory installer; this module does not set them (every class has an
     # imageFactory), and cluster-bootstrap's may still be on older Hardware.
-    # The architecture is the talos-arch annotation, else spec.arch in Talos's
-    # spelling.
+    # The architecture is the talos-arch annotation, else spec.platform.arch
+    # in Talos's spelling. These are Tinkerbell v0.29's v1alpha2 paths, the
+    # ones its migration rewrote the stored Task to.
     - name: write-talos-image
       image: quay.io/tinkerbell/actions/image2disk:latest
       timeoutSeconds: 9600
@@ -55,13 +56,13 @@ spec:
           {{- $annotations := dig "metadata" "annotations" (dict) $hw -}}
           {{- $schematic := get $annotations "tinkerbell.org/talos-schematic" -}}
           {{- $version := get $annotations "tinkerbell.org/talos-version" -}}
-          {{- $installer := regexFind `factory\.talos\.dev/(metal-)?installer/[0-9a-f]{64}:v[0-9][0-9A-Za-z.+-]*` (dig "spec" "instance" "userdata" "" $hw) -}}
+          {{- $installer := regexFind `factory\.talos\.dev/(metal-)?installer/[0-9a-f]{64}:v[0-9][0-9A-Za-z.+-]*` (dig "spec" "instance" "userData" "" $hw) -}}
           {{- if $installer -}}
           {{- $ref := splitList ":" ($installer | splitList "/" | last) -}}
           {{- $schematic = index $ref 0 -}}
           {{- $version = index $ref 1 -}}
           {{- end -}}
-          {{- $arch := get $annotations "tinkerbell.org/talos-arch" | default (get (dict "x86_64" "amd64" "aarch64" "arm64") (dig "spec" "arch" "" $hw)) -}}
+          {{- $arch := get $annotations "tinkerbell.org/talos-arch" | default (get (dict "x86_64" "amd64" "aarch64" "arm64") (dig "spec" "platform" "arch" "" $hw)) -}}
           https://factory.talos.dev/image/{{ $schematic }}/{{ $version }}/metal-{{ $arch }}.raw.zst
         DEST_DISK: "{{ (index .hardware.spec.storageDevices 0).name }}"
         COMPRESSED: "true"
@@ -93,7 +94,7 @@ spec:
     # address, gateway, DNS, NTP and routes in the Hardware's v1alpha2
     # networkInterfaces become Talos platform network configuration in META key
     # 0xa. Only networkInterfaces is passed, so the machine configuration in
-    # instance.userdata never leaves the Hardware object.
+    # instance.userData never leaves the Hardware object.
     #
     # Links are named eth<N>: talosmeta looks the interface carrying each MAC
     # up in the sysfs of the provisioning environment and takes its kernel

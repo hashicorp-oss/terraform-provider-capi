@@ -124,7 +124,7 @@ func machinesAttribute(desc string) schema.MapNestedAttribute {
 // bmcAttribute is a machine's BMC endpoint and credentials.
 func bmcAttribute() schema.SingleNestedAttribute {
 	return schema.SingleNestedAttribute{
-		MarkdownDescription: "Out-of-band management, embedded in the Hardware; the credentials go in a `<machine>-auth` Secret.",
+		MarkdownDescription: "Out-of-band management: the Hardware's `spec.bmc` (Tinkerbell v0.29's v1alpha2), with the credentials in a `<machine>-auth` Secret in its namespace.",
 		Optional:            true,
 		Attributes: map[string]schema.Attribute{
 			"host": schema.StringAttribute{
@@ -132,7 +132,7 @@ func bmcAttribute() schema.SingleNestedAttribute {
 				Required:            true,
 			},
 			"port": schema.Int64Attribute{
-				MarkdownDescription: "BMC port.",
+				MarkdownDescription: "BMC port: the Redfish provider's (`providerOptions.redfish.port`), and Intel AMT's too with `intel_amt`.",
 				Optional:            true,
 			},
 			"protocol": schema.StringAttribute{
@@ -143,11 +143,11 @@ func bmcAttribute() schema.SingleNestedAttribute {
 				},
 			},
 			"insecure_tls": schema.BoolAttribute{
-				MarkdownDescription: "Accept the BMC's certificate without verifying it.",
+				MarkdownDescription: "Accept the BMC's certificate without verifying it (`tls.verificationDisabled`). Unset or `false` leaves it to Rufio's `--rufio-verify-bmc-tls`, which does not verify by default.",
 				Optional:            true,
 			},
 			"boot_mode": schema.StringAttribute{
-				MarkdownDescription: "Firmware boot mode (`UEFI`, `Legacy`).",
+				MarkdownDescription: "Firmware boot mode: `UEFI` or `BIOS` (`Legacy` is BIOS), the Hardware's `platform.firmware`. Unset is UEFI.",
 				Optional:            true,
 			},
 			"username": schema.StringAttribute{

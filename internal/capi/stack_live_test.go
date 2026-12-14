@@ -219,3 +219,64 @@ func TestStackMachineFromLive_RoundTrip(t *testing.T) {
 		}
 	}
 }
+
+// A Hardware as Tinkerbell v0.29's migration stored it on talos (upstream's
+// v1alpha2): the machine reads back from spec.bmc itself, the port from the
+// provider's options, the boot mode from the platform.
+func TestStackMachineFromLive_TinkerbellV029Hardware(t *testing.T) {
+	hw := func(selection string, options map[string]any) *unstructured.Unstructured {
+		return &unstructured.Unstructured{Object: map[string]any{
+			"apiVersion": "tinkerbell.org/v1alpha2",
+			"kind":       "Hardware",
+			"metadata": map[string]any{
+				"name":   "talos-10-1-40-32",
+				"labels": map[string]any{"tinkerbell.org/role": "controlplane"},
+			},
+			"spec": map[string]any{
+				"agent":    map[string]any{"id": "88:a2:9e:87:76:6c"},
+				"instance": map[string]any{"lookupID": "88:a2:9e:87:76:6c"},
+				"bmc": map[string]any{
+					"host":                 "10.0.160.198",
+					"credentialsSecretRef": map[string]any{"name": "talos-10-1-40-32-auth"},
+					"tls":                  map[string]any{"verificationDisabled": true},
+					"providerSelection": map[string]any{
+						"policy":    "Prefer",
+						"providers": []any{selection},
+					},
+					"providerOptions": options,
+				},
+				"platform": map[string]any{"firmware": "UEFI"},
+				"networkInterfaces": map[string]any{"88:a2:9e:87:76:6c": map[string]any{
+					"ipam": map[string]any{
+						"hostname": "talos-10-1-40-32",
+						"ipv4":     map[string]any{"address": "10.1.40.32", "prefix": int64(16)},
+					},
+					"netboot": map[string]any{"disabled": true},
+				}},
+				"storageDevices": []any{map[string]any{"name": "/dev/nvme0n1"}},
+			},
+		}}
+	}
+	got, secret := StackMachineFromLive(hw("Redfish", map[string]any{
+		"redfish": map[string]any{"port": int64(443), "useBasicAuth": true},
+	}))
+	want := StackMachine{
+		Name: "talos-10-1-40-32", MAC: "88:a2:9e:87:76:6c", IP: "10.1.40.32",
+		Disk: "/dev/nvme0n1", Role: "controlplane",
+		BMC: &StackBMC{
+			Host: "10.0.160.198", Port: 443, Protocol: BMCProtocolRedfish,
+			InsecureTLS: true, BootMode: "UEFI",
+		},
+	}
+	if !reflect.DeepEqual(got, want) || secret != "talos-10-1-40-32-auth" {
+		t.Errorf("read back\n%+v (bmc %+v), %q\nwant\n%+v (bmc %+v)",
+			got, got.BMC, secret, want, want.BMC)
+	}
+	amt, _ := StackMachineFromLive(hw("IntelAMT", map[string]any{
+		"intelAMT": map[string]any{"port": int64(16993), "hostScheme": "https"},
+		"redfish":  map[string]any{"port": int64(16993), "useBasicAuth": true},
+	}))
+	if amt.BMC == nil || amt.BMC.Protocol != BMCProtocolIntelAMT || amt.BMC.Port != 16993 {
+		t.Errorf("an Intel AMT Hardware reads back as %+v", amt.BMC)
+	}
+}

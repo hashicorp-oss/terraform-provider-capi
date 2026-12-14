@@ -16,15 +16,21 @@ import (
 	"k8s.io/client-go/dynamic"
 )
 
-// workflowsGVR is the Tinkerbell Workflow resource tink-server executes.
+// workflowsGVR is the Tinkerbell Workflow resource tink-server executes, as
+// Tinkerbell v0.28 and later serve it (v0.29: upstream's v1alpha2).
 var workflowsGVR = schema.GroupVersionResource{
 	Group:    "tinkerbell.org",
-	Version:  "v1alpha1",
+	Version:  "v1alpha2",
 	Resource: "workflows",
 }
 
-// activeWorkflowStates are the Workflow states in which an agent is still
-// talking to the tink-server that booted it (upstream and legacy spellings).
+// legacyWorkflowsVersion is the only Workflow version Tinkerbell before v0.28
+// serves.
+const legacyWorkflowsVersion = "v1alpha1"
+
+// activeWorkflowStates are the v1alpha1 Workflow states in which an agent is
+// still talking to the tink-server that booted it (upstream and legacy
+// spellings).
 var activeWorkflowStates = map[string]bool{
 	"PREPARING": true, "PENDING": true, "RUNNING": true, "POST": true,
 	"STATE_PENDING": true, "STATE_RUNNING": true,
@@ -78,32 +84,65 @@ func (q *TinkerbellQuiescer) WaitForQuiescence(
 	}
 }
 
-// activeWorkflows lists the names of Workflows still running. A missing
-// Workflow CRD means there is no Tinkerbell here and nothing can be running.
+// activeWorkflows lists the names of Workflows still running: v1alpha2's,
+// else, where v1alpha2 is not served (Tinkerbell before v0.28), v1alpha1's.
+// A missing Workflow CRD means there is no Tinkerbell here and nothing can be
+// running.
 func activeWorkflows(
 	ctx context.Context,
 	dynClient dynamic.Interface,
 	namespace string,
 ) ([]string, error) {
-	list, err := dynClient.Resource(workflowsGVR).
-		Namespace(namespace).
-		List(ctx, meta_v1.ListOptions{})
-	if err != nil {
-		if apierrors.IsNotFound(err) {
-			return nil, nil
-		}
-		return nil, fmt.Errorf("listing Tinkerbell workflows in %s: %w", namespace, err)
+	active, err := listActive(ctx, dynClient, workflowsGVR, namespace, workflowUnfinished)
+	if apierrors.IsNotFound(err) {
+		legacy := workflowsGVR
+		legacy.Version = legacyWorkflowsVersion
+		active, err = listActive(ctx, dynClient, legacy, namespace, isActiveLegacyWorkflow)
 	}
-	var active []string
-	for _, wf := range list.Items {
-		if isActiveWorkflow(&wf) {
-			active = append(active, wf.GetName())
-		}
+	if apierrors.IsNotFound(err) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("listing Tinkerbell workflows in %s: %w", namespace, err)
 	}
 	return active, nil
 }
 
-func isActiveWorkflow(wf *unstructured.Unstructured) bool {
+func listActive(
+	ctx context.Context,
+	dynClient dynamic.Interface,
+	gvr schema.GroupVersionResource,
+	namespace string,
+	active func(*unstructured.Unstructured) bool,
+) ([]string, error) {
+	list, err := dynClient.Resource(gvr).Namespace(namespace).List(ctx, meta_v1.ListOptions{})
+	if err != nil {
+		return nil, err
+	}
+	var names []string
+	for i := range list.Items {
+		if active(&list.Items[i]) {
+			names = append(names, list.Items[i].GetName())
+		}
+	}
+	return names, nil
+}
+
+// workflowUnfinished reports a v1alpha2 Workflow that has not finished: its
+// Succeeded condition is neither True nor False (Pending or Running, or not
+// written yet).
+func workflowUnfinished(wf *unstructured.Unstructured) bool {
+	conditions, _, _ := unstructured.NestedSlice(wf.Object, "status", "conditions")
+	for _, c := range conditions {
+		cond, _ := c.(map[string]any)
+		if cond["type"] == "Succeeded" {
+			return cond["status"] != "True" && cond["status"] != "False"
+		}
+	}
+	return true
+}
+
+func isActiveLegacyWorkflow(wf *unstructured.Unstructured) bool {
 	state, _, _ := unstructured.NestedString(wf.Object, "status", "state")
 	return activeWorkflowStates[strings.ToUpper(state)]
 }
