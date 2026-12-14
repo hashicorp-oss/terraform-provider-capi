@@ -412,8 +412,12 @@ func TestValidateManagementBootstrap_CoreOSManualBoot(t *testing.T) {
 		p.iso.Output = types.StringValue("/tmp/bootstrap.iso")
 		p.c.Upload = types.BoolValue(true)
 	})
-	if diags := validateConfig(t, ctx, unused); diags.HasError() {
-		t.Errorf("a manual boot uses neither serve nor upload: %v", diags)
+	// The configuration converted from schema 6 misses what schema 7
+	// requires besides (actions, cni); only the delivery rule is at issue.
+	for _, d := range validateConfig(t, ctx, unused).Errors() {
+		if strings.Contains(d.Detail(), "exclusive") {
+			t.Errorf("a manual boot uses neither serve nor upload: %s", d.Detail())
+		}
 	}
 	cfg, diags := buildCoreOSBootstrapConfig(ctx, data)
 	if diags.HasError() || cfg.Boot.Method != bmc.BootMethodManual ||

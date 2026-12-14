@@ -6,10 +6,14 @@ package capi
 import (
 	"context"
 	"fmt"
+	"maps"
+	"net/netip"
+	"slices"
 	"strings"
 	"time"
 
 	"github.com/hashicorp/terraform-plugin-framework/diag"
+	"github.com/hashicorp/terraform-plugin-framework/path"
 	"github.com/hashicorp/terraform-plugin-framework/resource"
 	"github.com/hashicorp/terraform-plugin-framework/types"
 	"github.com/hashicorp/terraform-plugin-framework/types/basetypes"
@@ -19,9 +23,11 @@ import (
 
 // Plan-time rules for capi_cluster: ValidateConfig and what it checks.
 
-// ValidateConfig decodes the configuration; the cross-attribute rules of
-// schema 7 arrive with Task 20 of the build plan, and the apply checks the
-// rest (validateLifecycleConfig).
+// ValidateConfig checks what the schema cannot express on one attribute
+// (design §5.5): one stack, the install Task's actions, the CNI a pivot
+// needs, the address range against the machines and the endpoint, and the
+// bootstrap node against the rest of the configuration. The apply checks
+// the rest (validateLifecycleConfig). A value not known yet is not checked.
 func (r *clusterResource) ValidateConfig(
 	ctx context.Context,
 	req resource.ValidateConfigRequest,
@@ -29,6 +35,306 @@ func (r *clusterResource) ValidateConfig(
 ) {
 	var data clusterResourceModel
 	resp.Diagnostics.Append(req.Config.Get(ctx, &data)...)
+	if resp.Diagnostics.HasError() {
+		return
+	}
+	diags := &resp.Diagnostics
+	validateStack(&data, diags)
+	validateAddressRange(ctx, &data, diags)
+	validateBootstrapV7(ctx, &data, diags)
+}
+
+// validateStack checks that exactly one stack is set, and that a
+// tinkerbell_talos stack names its install Task's actions: there is no
+// default image repository.
+func validateStack(data *clusterResourceModel, diags *diag.Diagnostics) {
+	a := objectAttrs(data.Stack)
+	if a == nil {
+		return
+	}
+	set := 0
+	for _, v := range a {
+		if v.IsUnknown() {
+			return
+		}
+		if !v.IsNull() {
+			set++
+		}
+	}
+	if set != 1 {
+		diags.AddAttributeError(
+			path.Root("stack"),
+			"Invalid stack",
+			"Set exactly one of stack.tinkerbell_talos and stack.docker_kubeadm.",
+		)
+		return
+	}
+	tt, _ := a["tinkerbell_talos"].(types.Object)
+	if tt.IsNull() {
+		return
+	}
+	tb, _ := objectAttrs(tt)["tinkerbell"].(types.Object)
+	if tb.IsUnknown() {
+		return
+	}
+	actionsPath := path.Root("stack").
+		AtName("tinkerbell_talos").
+		AtName("tinkerbell").
+		AtName("actions")
+	var actions types.Object
+	if t := objectAttrs(tb); t != nil {
+		actions, _ = t["actions"].(types.Object)
+	}
+	if actions.IsUnknown() {
+		return
+	}
+	if aa := objectAttrs(actions); aa != nil {
+		for _, field := range []string{"repository", "tag"} {
+			if v, _ := aa[field].(types.String); v.IsUnknown() || v.ValueString() != "" {
+				continue
+			}
+			diags.AddAttributeError(actionsPath.AtName(field), "Invalid stack",
+				"stack.tinkerbell_talos.tinkerbell.actions."+field+" is required.")
+		}
+		return
+	}
+	diags.AddAttributeError(
+		actionsPath,
+		"Invalid stack",
+		"stack.tinkerbell_talos.tinkerbell.actions (repository and tag) is required: the install Task runs the Talos actions from those images, and there is no default repository.",
+	)
+}
+
+// validateAddressRange checks, with addresses.range, that every pinned
+// control-plane address is inside it and the API endpoint outside it: the
+// pool hands out the range, so an endpoint inside it could be handed to a
+// machine.
+func validateAddressRange(
+	ctx context.Context,
+	data *clusterResourceModel,
+	diags *diag.Diagnostics,
+) {
+	a := addresses(ctx, data, diags)
+	if a == nil || a.Range.IsNull() || a.Range.IsUnknown() {
+		return
+	}
+	var rng addressRangeModel
+	diags.Append(a.Range.As(ctx, &rng, basetypes.ObjectAsOptions{})...)
+	start, errStart := netip.ParseAddr(rng.Start.ValueString())
+	end, errEnd := netip.ParseAddr(rng.End.ValueString())
+	if errStart != nil || errEnd != nil {
+		return
+	}
+	span := rng.Start.ValueString() + "-" + rng.End.ValueString()
+	inside := func(s types.String) (netip.Addr, bool, bool) {
+		if s.IsNull() || s.IsUnknown() {
+			return netip.Addr{}, false, false
+		}
+		ip, err := netip.ParseAddr(s.ValueString())
+		if err != nil {
+			return ip, false, false
+		}
+		return ip, start.Compare(ip) <= 0 && ip.Compare(end) <= 0, true
+	}
+	machines, d := controlPlaneMachinesMap(ctx, data)
+	diags.Append(d...)
+	if !machines.IsNull() && !machines.IsUnknown() {
+		var m map[string]stackMachineModel
+		diags.Append(machines.ElementsAs(ctx, &m, false)...)
+		for _, name := range slices.Sorted(maps.Keys(m)) {
+			if ip, in, known := inside(m[name].IP); known && !in {
+				diags.AddAttributeError(
+					path.Root("control_plane").AtName("machines").AtMapKey(name).AtName("ip"),
+					"Invalid control-plane address",
+					fmt.Sprintf(
+						"control_plane.machines[%q].ip %s is outside addresses.range %s: the machines draw their addresses from that pool.",
+						name,
+						ip,
+						span,
+					),
+				)
+			}
+		}
+	}
+	if n := objectAttrs(data.Network); n != nil {
+		endpoint, _ := n["endpoint"].(types.Object)
+		if ep := objectAttrs(endpoint); ep != nil {
+			host, _ := ep["host"].(types.String)
+			if ip, in, known := inside(host); known && in {
+				diags.AddAttributeError(
+					path.Root("network").AtName("endpoint").AtName("host"),
+					"Invalid endpoint",
+					fmt.Sprintf(
+						"network.endpoint.host %s is inside addresses.range %s: the pool could hand the API endpoint to a machine.",
+						ip,
+						span,
+					),
+				)
+			}
+		}
+	}
+}
+
+// validateBootstrapV7 checks bootstrap against the rest of the
+// configuration: not with management, a CNI for the cluster it stands up,
+// a BMC to boot the node through unless the boot is manual, an address of
+// its own, a machine that is not the seed control plane (ruling 5), and
+// the CoreOS block's own rules.
+func validateBootstrapV7(
+	ctx context.Context,
+	data *clusterResourceModel,
+	diags *diag.Diagnostics,
+) {
+	if data.Bootstrap.IsNull() || data.Bootstrap.IsUnknown() {
+		return
+	}
+	if !data.Management.IsNull() {
+		diags.AddAttributeError(
+			path.Root("bootstrap"),
+			"Invalid bootstrap",
+			"bootstrap stands up a cluster that hosts itself, and management names the cluster that manages this one: set one of them.",
+		)
+	}
+	if data.CNI.IsNull() {
+		diags.AddAttributeError(
+			path.Root("cni"),
+			"Missing cni",
+			"cni is required with bootstrap: the cluster a pivot stands up needs its network plugin before its nodes are Ready. (An imported cluster may leave its CNI to another owner.)",
+		)
+	}
+	var bs bootstrapV7Model
+	diags.Append(data.Bootstrap.As(ctx, &bs, basetypes.ObjectAsOptions{})...)
+	if bs.CoreOS.IsNull() || bs.CoreOS.IsUnknown() {
+		return
+	}
+	coreosPath := path.Root("bootstrap").AtName("coreos")
+	var c bootstrapCoreOSModel
+	diags.Append(bs.CoreOS.As(ctx, &c, basetypes.ObjectAsOptions{})...)
+	if diags.HasError() {
+		return
+	}
+
+	manual, bootKnown := false, !c.Boot.IsUnknown()
+	if b := objectAttrs(c.Boot); b != nil {
+		method, _ := b["method"].(types.String)
+		bootKnown = !method.IsUnknown()
+		manual = method.ValueString() == "manual"
+	}
+	var machine namedStackMachineModel
+	if !c.Machine.IsNull() && !c.Machine.IsUnknown() {
+		diags.Append(c.Machine.As(ctx, &machine, basetypes.ObjectAsOptions{})...)
+		validateBootstrapBMC(ctx, machine, coreosPath, manual, bootKnown, diags)
+	}
+
+	if addr := c.Address; !addr.IsNull() && !addr.IsUnknown() {
+		if tinkerbell := tinkerbellAddress(data); tinkerbell == addr.ValueString() {
+			diags.AddAttributeError(
+				coreosPath.AtName("address"),
+				"Invalid bootstrap address",
+				fmt.Sprintf(
+					"bootstrap.coreos.address %s is stack.tinkerbell_talos.tinkerbell.address too: the bootstrap node and the cluster's Tinkerbell would answer on one address.",
+					tinkerbell,
+				),
+			)
+		}
+	}
+
+	if name := machine.Name; !name.IsNull() && !name.IsUnknown() {
+		machines, d := controlPlaneMachinesMap(ctx, data)
+		diags.Append(d...)
+		if !machines.IsNull() && !machines.IsUnknown() && len(machines.Elements()) > 0 {
+			seed := slices.Min(slices.Collect(maps.Keys(machines.Elements())))
+			if seed == name.ValueString() {
+				diags.AddAttributeError(
+					coreosPath.AtName("machine").AtName("name"),
+					"Invalid bootstrap machine",
+					fmt.Sprintf(
+						"bootstrap.coreos.machine %q is the seed control plane (the first of control_plane.machines by name), which the cluster is created on; the bootstrap node must be another machine.",
+						seed,
+					),
+				)
+			}
+		}
+	}
+
+	validateCoreOSBlockV7(ctx, data, coreosPath, manual, diags)
+}
+
+// validateBootstrapBMC checks that the bootstrap machine has a BMC with
+// credentials to boot it through, unless the boot is manual.
+func validateBootstrapBMC(
+	ctx context.Context,
+	machine namedStackMachineModel,
+	coreosPath path.Path,
+	manual, bootKnown bool,
+	diags *diag.Diagnostics,
+) {
+	if manual || !bootKnown || machine.BMC.IsUnknown() {
+		return
+	}
+	bmcPath := coreosPath.AtName("machine").AtName("bmc")
+	if machine.BMC.IsNull() {
+		diags.AddAttributeError(
+			bmcPath,
+			"Missing bootstrap BMC",
+			"bootstrap.coreos.machine.bmc is required unless boot.method = \"manual\": the provider powers the machine on and boots the live ISO through it.",
+		)
+		return
+	}
+	var bmc stackBMCModel
+	diags.Append(machine.BMC.As(ctx, &bmc, basetypes.ObjectAsOptions{})...)
+	var missing []string
+	if !bmc.Username.IsUnknown() && bmc.Username.ValueString() == "" {
+		missing = append(missing, "username")
+	}
+	if !bmc.PasswordWO.IsUnknown() && bmc.PasswordWO.ValueString() == "" {
+		missing = append(missing, "password_wo")
+	}
+	if len(missing) > 0 {
+		diags.AddAttributeError(bmcPath, "Missing bootstrap BMC credentials",
+			fmt.Sprintf(
+				"bootstrap.coreos.machine.bmc needs %s unless boot.method = \"manual\": the provider powers the machine on and boots the live ISO through it.",
+				strings.Join(missing, " and "),
+			))
+	}
+}
+
+// tinkerbellAddress is stack.tinkerbell_talos.tinkerbell.address, "" when
+// it is not set or not known.
+func tinkerbellAddress(data *clusterResourceModel) string {
+	tt, _ := objectAttrs(data.Stack)["tinkerbell_talos"].(types.Object)
+	tb, _ := objectAttrs(tt)["tinkerbell"].(types.Object)
+	addr, _ := objectAttrs(tb)["address"].(types.String)
+	return addr.ValueString()
+}
+
+// validateCoreOSBlockV7 runs the CoreOS block's own rules
+// (validateCoreOSBlock) on bootstrap.coreos, reported there and under
+// schema 7's names.
+func validateCoreOSBlockV7(
+	ctx context.Context,
+	data *clusterResourceModel,
+	coreosPath path.Path,
+	manual bool,
+	diags *diag.Diagnostics,
+) {
+	v6, d := v6Bootstrap(data)
+	diags.Append(d...)
+	if v6.IsNull() || v6.IsUnknown() || d.HasError() {
+		return
+	}
+	var bs managementBootstrapModel
+	diags.Append(v6.As(ctx, &bs, basetypes.ObjectAsOptions{})...)
+	var block diag.Diagnostics
+	validateCoreOSBlock(ctx, &bs, manual, &block)
+	for _, e := range block {
+		detail := strings.ReplaceAll(e.Detail(), "management.bootstrap.", "bootstrap.")
+		if e.Severity() == diag.SeverityError {
+			diags.AddAttributeError(coreosPath, e.Summary(), detail)
+		} else {
+			diags.AddAttributeWarning(coreosPath, e.Summary(), detail)
+		}
+	}
 }
 
 // supportedInfrastructure lists the infrastructure providers the resource
