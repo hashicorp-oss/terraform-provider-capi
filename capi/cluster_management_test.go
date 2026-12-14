@@ -286,3 +286,34 @@ func TestRefValue_ManagedBySelfManagedCluster(t *testing.T) {
 		t.Errorf("edge's ref = %+v, want edge on kairos's endpoint with its token", ref)
 	}
 }
+
+// A managed cluster is replaced when it moves to another manager (its name
+// or namespace) or starts or stops being managed, never when the manager's
+// credentials change: a rotated token must not destroy the clusters it
+// manages.
+func TestClusterResource_ManagementCredentialsChangeInPlace(t *testing.T) {
+	ctx := context.Background()
+	managed := func(name, token string) *clusterV6Model {
+		data := baseModel(t, ctx)
+		data.Management = managementWith(t, ctx, managementModel{
+			Cluster: clusterRefValue(t, name, "default", token),
+		})
+		return data
+	}
+	replaced := func(state, config *clusterV6Model) bool {
+		t.Helper()
+		if diags := planViaServer(t, state, config, nil); hasError(diags) {
+			t.Fatalf("plan: %+v", diags)
+		}
+		return len(lastPlanReplaces) > 0
+	}
+	if replaced(managed("mgmt", "a"), managed("mgmt", "rotated")) {
+		t.Errorf("a rotated management token replaces the cluster: %v", lastPlanReplaces)
+	}
+	if !replaced(managed("mgmt", "a"), managed("other", "a")) {
+		t.Error("another manager does not replace the cluster")
+	}
+	if !replaced(managed("mgmt", "a"), baseModel(t, ctx)) {
+		t.Error("a managed cluster that starts hosting itself is not replaced")
+	}
+}

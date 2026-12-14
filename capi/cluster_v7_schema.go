@@ -349,9 +349,9 @@ func clusterSchemaV7(ctx context.Context) schema.Schema {
 				},
 			},
 			"management": schema.SingleNestedAttribute{
-				MarkdownDescription: "The cluster that manages this one. Absent, the cluster hosts itself. A change replaces the cluster.",
+				MarkdownDescription: "The cluster that manages this one. Absent, the cluster hosts itself. Adding or removing it, or naming another cluster, replaces the cluster; a change of the managing cluster's endpoint, CA certificate or token is applied in place.",
 				Optional:            true,
-				PlanModifiers:       []planmodifier.Object{objectplanmodifier.RequiresReplace()},
+				PlanModifiers:       []planmodifier.Object{managementPresenceReplace()},
 				Attributes: map[string]schema.Attribute{
 					"cluster": managementClusterAttribute(),
 				},

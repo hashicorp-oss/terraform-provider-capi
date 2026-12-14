@@ -16,6 +16,7 @@ import (
 	"github.com/hashicorp/terraform-plugin-framework/diag"
 	"github.com/hashicorp/terraform-plugin-framework/path"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema"
+	"github.com/hashicorp/terraform-plugin-framework/resource/schema/objectplanmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/planmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/types"
 	"github.com/hashicorp/terraform-plugin-framework/types/basetypes"
@@ -464,11 +465,29 @@ func expandHome(p string) (string, error) {
 func managementClusterAttribute() schema.SingleNestedAttribute {
 	a := clusterRefInputAttribute("")
 	a.MarkdownDescription = "A `capi_cluster` that manages this one: `management = { cluster = capi_cluster.<management>.ref }`." +
-		clusterRefUsage + " A change is applied in place."
+		clusterRefUsage + " Another cluster (its name or namespace) replaces this one; " +
+		"a change of its endpoint, CA certificate or token is applied in place."
 	a.Required = false
 	a.Optional = true
-	a.PlanModifiers = nil
 	return a
+}
+
+// managementPresenceReplace replaces the cluster when `management` is added
+// or removed (a self-hosted cluster becoming managed, or the reverse); what
+// it names is management.cluster's to decide (clusterRefRequiresReplace),
+// so a rotated management token is no replacement.
+func managementPresenceReplace() planmodifier.Object {
+	return objectplanmodifier.RequiresReplaceIf(
+		func(
+			_ context.Context,
+			req planmodifier.ObjectRequest,
+			resp *objectplanmodifier.RequiresReplaceIfFuncResponse,
+		) {
+			resp.RequiresReplace = req.StateValue.IsNull() != req.PlanValue.IsNull()
+		},
+		"Replaces the cluster when management is added or removed.",
+		"Replaces the cluster when `management` is added or removed.",
+	)
 }
 
 // secretsOwner is the cluster the connection's root secrets belong to.

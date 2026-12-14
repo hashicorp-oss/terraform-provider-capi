@@ -71,8 +71,12 @@ func planViaServer(
 	if err != nil {
 		t.Fatal(err)
 	}
+	lastPlanReplaces = resp.RequiresReplace
 	return resp.Diagnostics
 }
+
+// lastPlanReplaces are the paths the last planViaServer said replace.
+var lastPlanReplaces []*tftypes.AttributePath
 
 // diagnostic returns the first diagnostic of the severity whose summary is
 // summary, or nil.
