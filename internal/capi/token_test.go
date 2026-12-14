@@ -230,8 +230,13 @@ func tokenClusterClient(
 	sc StackCluster,
 ) (*ObjectClient, *[]string) {
 	t.Helper()
-	pc, err := RenderPoolClass(context.Background(), catalog, s, sc, placeholderPool(), nil,
-		PoolTemplateOverrides{})
+	rendered, err := stackRenderedKinds(
+		context.Background(),
+		catalog,
+		&Cluster{Name: "talos"},
+		s,
+		sc,
+	)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -243,9 +248,7 @@ func tokenClusterClient(
 		{Group: "rbac.authorization.k8s.io", Version: "v1", Kind: "ClusterRole"},
 		{Group: "rbac.authorization.k8s.io", Version: "v1", Kind: "ClusterRoleBinding"},
 	}
-	for _, tmpl := range pc.Templates {
-		gvks = append(gvks, tmpl.GroupVersionKind())
-	}
+	gvks = append(gvks, rendered...)
 	var versions []schema.GroupVersion
 	for _, g := range gvks {
 		versions = append(versions, g.GroupVersion())
@@ -284,11 +287,45 @@ func tokenClusterClient(
 	return client, &applied
 }
 
+// tokenTalosStack is a complete tinkerbell_talos stack: its install Task
+// needs the actions.
+func tokenTalosStack() TinkerbellTalosStack {
+	s := talosStack()
+	s.Actions = TinkerbellActions{Repository: "ghcr.io/example/actions", Tag: "v1.0.0"}
+	return s
+}
+
+// The Role writes every kind the stack renders (design §7): the cluster's
+// own templates and objects as well as its pools', so a cluster managed
+// through another cluster's ref can apply its stack with that token.
+func TestEnsureToken_RoleCoversTheClusterTemplates(t *testing.T) {
+	ctx := context.Background()
+	sc := StackCluster{Name: "talos", Namespace: "tinkerbell", KubernetesVersion: "v1.37.0"}
+	client, _ := tokenClusterClient(t, talosLiveCatalog(t), tokenTalosStack(), sc)
+	if _, err := client.EnsureToken(ctx, tokenTalosStack(), sc); err != nil {
+		t.Fatal(err)
+	}
+	role, err := client.Get(ctx,
+		schema.GroupVersionKind{Group: "rbac.authorization.k8s.io", Version: "v1", Kind: "Role"},
+		"tinkerbell", "talos-capi")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []struct{ group, resource string }{
+		{"infrastructure.cluster.x-k8s.io", "tinkerbellclustertemplates"},
+		{"controlplane.cluster.x-k8s.io", "taloscontrolplanetemplates"},
+	} {
+		if !roleGrants(*role, want.group, want.resource, "create") {
+			t.Errorf("the Role does not write %s/%s", want.group, want.resource)
+		}
+	}
+}
+
 func TestEnsureToken_RoleCoversThePoolTemplates(t *testing.T) {
 	ctx := context.Background()
 	sc := StackCluster{Name: "talos", Namespace: "tinkerbell", KubernetesVersion: "v1.37.0"}
-	client, applied := tokenClusterClient(t, talosLiveCatalog(t), talosStack(), sc)
-	token, err := client.EnsureToken(ctx, talosStack(), sc)
+	client, applied := tokenClusterClient(t, talosLiveCatalog(t), tokenTalosStack(), sc)
+	token, err := client.EnsureToken(ctx, tokenTalosStack(), sc)
 	if err != nil {
 		t.Fatal(err)
 	}

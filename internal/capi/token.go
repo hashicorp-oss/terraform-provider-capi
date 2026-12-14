@@ -212,9 +212,8 @@ func (c *ObjectClient) EnsureToken(ctx context.Context, s Stack, sc StackCluster
 	return token, err
 }
 
-// stackTokenResources are the resources stack s's pools write: the
-// templates of a worker class it renders, resolved on c, and a Tinkerbell
-// stack's machines.
+// stackTokenResources are the resources stack s renders (stackRenderedKinds),
+// resolved on c, and a Tinkerbell stack's machines.
 func (c *ObjectClient) stackTokenResources(
 	ctx context.Context,
 	s Stack,
@@ -224,13 +223,12 @@ func (c *ObjectClient) stackTokenResources(
 	if err != nil {
 		return nil, err
 	}
-	pc, err := RenderPoolClass(ctx, kinds, s, sc, placeholderPool(), nil, PoolTemplateOverrides{})
+	gvks, err := stackRenderedKinds(ctx, kinds, c.cluster, s, sc)
 	if err != nil {
 		return nil, err
 	}
 	var out []schema.GroupVersionResource
-	for _, t := range pc.Templates {
-		gvk := t.GroupVersionKind()
+	for _, gvk := range gvks {
 		m, err := c.mapper.RESTMapping(gvk.GroupKind(), gvk.Version)
 		if err != nil {
 			return nil, fmt.Errorf("resolving %s: %w", gvk.Kind, err)
@@ -239,6 +237,62 @@ func (c *ObjectClient) stackTokenResources(
 	}
 	if _, ok := s.(TinkerbellTalosStack); ok {
 		out = append(out, TinkerbellMachineResources...)
+	}
+	return out, nil
+}
+
+// stackRenderedKinds are the kinds stack s renders for cluster sc beside
+// the core Cluster and ClusterClass (which the Role always carries): the
+// cluster's templates, the stack's own objects (an install Task, the CNI's
+// proxy) and a worker class's templates, each kind once, in render order.
+func stackRenderedKinds(
+	ctx context.Context,
+	kinds *KindCatalog,
+	mgmt *Cluster,
+	s Stack,
+	sc StackCluster,
+) ([]schema.GroupVersionKind, error) {
+	var objs []unstructured.Unstructured
+	opts, err := s.Options(sc, kinds)
+	if err != nil {
+		return nil, err
+	}
+	gen, err := NewManifestGenerator(staticKinds{kinds}).Render(ctx, mgmt, opts)
+	if err != nil {
+		return nil, err
+	}
+	decoded, err := DecodeDocuments(gen.Manifest)
+	if err != nil {
+		return nil, err
+	}
+	for _, o := range decoded {
+		objs = append(objs, *o)
+	}
+	if o, ok := s.(stackObjecter); ok {
+		own, err := o.Objects(sc)
+		if err != nil {
+			return nil, err
+		}
+		objs = append(objs, own...)
+	}
+	pc, err := RenderPoolClass(ctx, kinds, s, sc, placeholderPool(), nil, PoolTemplateOverrides{})
+	if err != nil {
+		return nil, err
+	}
+	objs = append(objs, pc.Templates...)
+
+	seen := map[schema.GroupKind]bool{
+		{Group: clusterAPIGroup, Kind: "Cluster"}:      true,
+		{Group: clusterAPIGroup, Kind: "ClusterClass"}: true,
+	}
+	var out []schema.GroupVersionKind
+	for _, o := range objs {
+		gvk := o.GroupVersionKind()
+		if seen[gvk.GroupKind()] {
+			continue
+		}
+		seen[gvk.GroupKind()] = true
+		out = append(out, gvk)
 	}
 	return out, nil
 }
