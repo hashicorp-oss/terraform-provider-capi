@@ -1,10 +1,7 @@
-# A cluster's kubeconfig for the run, never stored: read from the
-# <cluster>-kubeconfig Secret on its management cluster, or, for a
-# self-managed cluster whose ref carries its endpoint and root secrets,
-# derived as a short-lived admin credential.
+# A cluster's kubeconfig for the run, never stored: the <cluster>-kubeconfig
+# Secret Cluster API writes, read through the ref's scoped token.
 ephemeral "capi_kubeconfig" "prod" {
   cluster = capi_cluster.prod.ref
-  ttl     = "8h"
 }
 
 provider "kubernetes" {

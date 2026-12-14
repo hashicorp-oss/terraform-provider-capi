@@ -31,17 +31,18 @@ through clusterctl's own libraries. Everything builds from the cluster:
 
 ## Reaching a cluster
 
-A `capi_cluster`'s `ref` carries the stable inputs of a connection to the
-cluster that manages it: the configured management connection, or, once a
-self-managed cluster has pivoted, its endpoint and root secrets, from which
-each operation derives a short-lived admin credential. For the `kubernetes`
-or `helm` providers, take a kubeconfig from the ephemeral resource, so it
-never enters state:
+A `capi_cluster`'s `ref` names the cluster and how to reach the cluster
+holding its objects (the cluster itself once it manages itself, else its
+management cluster): the API `endpoint`, its `ca_certificate`, and a
+ServiceAccount `token` scoped to that cluster's objects, which `capi_cluster`
+creates in `<namespace>/<name>-capi-token`. Deleting that Secret revokes the
+token; applying `capi_cluster` creates it again. For the `kubernetes` or
+`helm` providers, take the workload cluster's kubeconfig from the ephemeral
+resource, so it never enters state:
 
 ```terraform
 ephemeral "capi_kubeconfig" "self" {
   cluster = capi_cluster.mgmt.ref
-  ttl     = "8h"
 }
 
 provider "kubernetes" {

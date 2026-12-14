@@ -205,3 +205,28 @@ func TestClusterSecretEphemeral_PurposeValidation(t *testing.T) {
 		}
 	}
 }
+
+// The Secret is read with the reference's scoped token, on every call.
+func TestClusterSecretEphemeral_ThroughTheToken(t *testing.T) {
+	s := newTokenServer(t)
+	s.serve("/api/v1/namespaces/tinkerbell/secrets/talos-talosconfig", `{"kind":"Secret",`+
+		`"apiVersion":"v1","metadata":{"name":"talos-talosconfig","namespace":"tinkerbell"},`+
+		`"type":"Opaque","data":{"talosconfig":"`+
+		base64.StdEncoding.EncodeToString([]byte("context: talos"))+`"}}`)
+	out, d := openClusterSecret(t, s.Server, "talosconfig")
+	if d.HasError() {
+		t.Fatal(d)
+	}
+	if out.Name.ValueString() != "talos-talosconfig" {
+		t.Errorf("name = %v", out.Name)
+	}
+	auth := s.authorizations()
+	if len(auth) == 0 {
+		t.Fatal("the API server saw no request")
+	}
+	for _, a := range auth {
+		if a != "Bearer test" {
+			t.Errorf("Authorization = %q, want the reference's token", a)
+		}
+	}
+}

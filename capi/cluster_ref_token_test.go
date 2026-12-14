@@ -46,15 +46,22 @@ type tokenServer struct {
 	mu      sync.Mutex
 	auth    []string
 	revoked bool
+	// objects are the JSON bodies served by URL path, the token Secret's
+	// among them.
+	objects map[string]string
 }
 
 func newTokenServer(t *testing.T) *tokenServer {
 	t.Helper()
-	s := &tokenServer{}
+	s := &tokenServer{objects: map[string]string{
+		"/api/v1/namespaces/tinkerbell/secrets/talos-capi-token": `{"kind":"Secret",` +
+			`"apiVersion":"v1","metadata":{"name":"talos-capi-token","namespace":"tinkerbell"}}`,
+	}}
 	s.Server = httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		s.mu.Lock()
 		s.auth = append(s.auth, r.Header.Get("Authorization"))
 		revoked := s.revoked
+		body, found := s.objects[r.URL.Path]
 		s.mu.Unlock()
 		w.Header().Set("Content-Type", "application/json")
 		if revoked {
@@ -63,9 +70,8 @@ func newTokenServer(t *testing.T) *tokenServer {
 				`"reason":"Unauthorized","code":401,"message":"Unauthorized"}`))
 			return
 		}
-		if r.URL.Path == "/api/v1/namespaces/tinkerbell/secrets/talos-capi-token" {
-			_, _ = w.Write([]byte(`{"kind":"Secret","apiVersion":"v1",` +
-				`"metadata":{"name":"talos-capi-token","namespace":"tinkerbell"}}`))
+		if found {
+			_, _ = w.Write([]byte(body))
 			return
 		}
 		w.WriteHeader(http.StatusNotFound)
@@ -74,6 +80,35 @@ func newTokenServer(t *testing.T) *tokenServer {
 	}))
 	t.Cleanup(s.Close)
 	return s
+}
+
+// serve adds an object at path.
+func (s *tokenServer) serve(path, body string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.objects[path] = body
+}
+
+// serveCAPIDiscovery serves the discovery documents that map
+// cluster.x-k8s.io/Cluster (v1beta2) and core Secrets.
+func (s *tokenServer) serveCAPIDiscovery() {
+	s.serve("/api", `{"kind":"APIVersions","versions":["v1"]}`)
+	s.serve("/api/v1", `{"kind":"APIResourceList","groupVersion":"v1","resources":[`+
+		`{"name":"secrets","namespaced":true,"kind":"Secret","verbs":["get"]}]}`)
+	s.serve("/apis", `{"kind":"APIGroupList","apiVersion":"v1","groups":[`+
+		`{"name":"cluster.x-k8s.io","versions":[{"groupVersion":"cluster.x-k8s.io/v1beta2",`+
+		`"version":"v1beta2"}],"preferredVersion":{"groupVersion":"cluster.x-k8s.io/v1beta2",`+
+		`"version":"v1beta2"}}]}`)
+	s.serve("/apis/cluster.x-k8s.io/v1beta2", `{"kind":"APIResourceList",`+
+		`"groupVersion":"cluster.x-k8s.io/v1beta2","resources":[`+
+		`{"name":"clusters","namespaced":true,"kind":"Cluster","verbs":["get"]}]}`)
+}
+
+// authorizations returns the Authorization headers received so far.
+func (s *tokenServer) authorizations() []string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return append([]string(nil), s.auth...)
 }
 
 // ca is the server's certificate, PEM encoded.

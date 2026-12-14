@@ -11,10 +11,10 @@ import (
 
 	"github.com/hashicorp/terraform-plugin-framework/ephemeral"
 	"github.com/hashicorp/terraform-plugin-framework/ephemeral/schema"
-	"github.com/hashicorp/terraform-plugin-framework/schema/validator"
 	"github.com/hashicorp/terraform-plugin-framework/types"
-	"github.com/tinkerbell-community/terraform-provider-capi/capi/validators"
 	"github.com/tinkerbell-community/terraform-provider-capi/internal/capi"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	k8sschema "k8s.io/apimachinery/pkg/runtime/schema"
 )
 
 var (
@@ -28,9 +28,8 @@ func NewKubeconfigEphemeralResource() ephemeral.EphemeralResource {
 }
 
 // kubeconfigEphemeralResource hands out a workload cluster's kubeconfig for
-// the life of a run, without it entering state: read from the management
-// cluster's `<name>-kubeconfig` Secret, or, for a self-managed cluster that
-// nothing else holds a credential for, derived from its root secrets.
+// the life of a run, without it entering state: the `<name>-kubeconfig`
+// Secret Cluster API writes, read through the reference's scoped token.
 type kubeconfigEphemeralResource struct {
 	pd *providerData
 }
@@ -38,7 +37,6 @@ type kubeconfigEphemeralResource struct {
 // kubeconfigEphemeralModel is the capi_kubeconfig model.
 type kubeconfigEphemeralModel struct {
 	Cluster              types.Object `tfsdk:"cluster"` // clusterRefModel
-	TTL                  types.String `tfsdk:"ttl"`
 	Raw                  types.String `tfsdk:"raw"`
 	Host                 types.String `tfsdk:"host"`
 	ClusterCACertificate types.String `tfsdk:"cluster_ca_certificate"`
@@ -61,14 +59,9 @@ func (e *kubeconfigEphemeralResource) Schema(
 	resp *ephemeral.SchemaResponse,
 ) {
 	resp.Schema = schema.Schema{
-		MarkdownDescription: "A cluster's kubeconfig for the life of a Terraform run, never written to state. `cluster` is a `capi_cluster`'s `ref`. For a cluster on an existing management cluster it is read from the `<cluster>-kubeconfig` Secret there, the way `clusterctl get kubeconfig` reads it. For a self-managed cluster (whose `ref` carries its endpoint and root `secrets`) it is derived instead: a client certificate for `system:masters`, valid for `ttl`, signed by the cluster CA. Feed `raw` to the `kubernetes` or `helm` provider blocks.",
+		MarkdownDescription: "A cluster's kubeconfig for the life of a Terraform run, never written to state. `cluster` is a `capi_cluster`'s `ref`. It is read through the reference's scoped token from the `<cluster>-kubeconfig` Secret Cluster API writes, the way `clusterctl get kubeconfig` reads it. Feed `raw` (or `host` and the credentials) to the `kubernetes` or `helm` provider blocks.",
 		Attributes: map[string]schema.Attribute{
 			"cluster": clusterRefEphemeralAttribute(clusterRefDescription),
-			"ttl": schema.StringAttribute{
-				MarkdownDescription: "Validity of a derived client certificate, as a Go duration. Default `8h`. Make it outlast the longest run that uses it: Terraform configures a provider block once per run and cannot hand it a renewed certificate, so one that expires mid-apply fails every call after.",
-				Optional:            true,
-				Validators:          []validator.String{validators.DurationValidator()},
-			},
 			"raw": schema.StringAttribute{
 				MarkdownDescription: "The kubeconfig.",
 				Computed:            true,
@@ -151,9 +144,10 @@ func (e *kubeconfigEphemeralResource) Open(
 			resp.Diagnostics.AddError(
 				"Kubeconfig not found",
 				fmt.Sprintf(
-					"Secret %s/%s-kubeconfig does not exist on the management cluster yet: the cluster's control plane has not initialized, or it lives in another namespace.",
+					"Secret %s/%s-kubeconfig does not exist yet: Cluster API writes it once the control plane has initialized. %s",
 					namespace,
 					name,
+					clusterPhaseNote(ctx, opened.Cluster, namespace, name),
 				),
 			)
 			return
@@ -189,4 +183,28 @@ func (e *kubeconfigEphemeralResource) Open(
 	data.ClientKey = stringOrNull(string(info.ClientKeyData))
 	data.Token = stringOrNull(info.Token)
 	resp.Diagnostics.Append(resp.Result.Set(ctx, &data)...)
+}
+
+// clusterPhaseNote says where the Cluster name in namespace is: its phase,
+// that it does not exist, or why that could not be read.
+func clusterPhaseNote(ctx context.Context, cluster *capi.Cluster, namespace, name string) string {
+	key := capi.ObjectKey(namespace, name)
+	client, err := capi.NewObjectClient(cluster, capi.DefaultFieldManager)
+	if err != nil {
+		return fmt.Sprintf("The phase of Cluster %s could not be read: %v.", key, err)
+	}
+	obj, err := client.GetByGroupKind(
+		ctx, k8sschema.GroupKind{Group: clusterCoreGroup, Kind: "Cluster"}, namespace, name,
+	)
+	switch {
+	case errors.Is(err, capi.ErrObjectNotFound):
+		return fmt.Sprintf("Cluster %s does not exist.", key)
+	case err != nil:
+		return fmt.Sprintf("The phase of Cluster %s could not be read: %v.", key, err)
+	}
+	phase, _, _ := unstructured.NestedString(obj.Object, "status", "phase")
+	if phase == "" {
+		phase = "not reported yet"
+	}
+	return fmt.Sprintf("Cluster %s is in phase %s.", key, phase)
 }
