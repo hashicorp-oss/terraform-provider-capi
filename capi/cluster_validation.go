@@ -42,6 +42,51 @@ func (r *clusterResource) ValidateConfig(
 	validateStack(&data, diags)
 	validateAddressRange(ctx, &data, diags)
 	validateBootstrapV7(ctx, &data, diags)
+	validateManagementV7(ctx, &data, diags)
+}
+
+// validateManagementV7 checks what a managed cluster needs: a docker_kubeadm
+// cluster is always managed (the stack renders no CNI, and CAPD cannot run
+// its controllers on the cluster it describes), and a managed cluster lives
+// in its manager's namespace, where the manager's token may write.
+func validateManagementV7(ctx context.Context, data *clusterResourceModel, diags *diag.Diagnostics) {
+	if data.Management.IsUnknown() {
+		return
+	}
+	if data.Management.IsNull() {
+		if stack := objectAttrs(data.Stack); stack != nil {
+			if d := stack["docker_kubeadm"]; d != nil && !d.IsNull() && !d.IsUnknown() {
+				diags.AddAttributeError(path.Root("management"), "Missing management",
+					"A docker_kubeadm cluster cannot host itself: the stack installs no CNI, and Cluster API's "+
+						"Docker provider cannot run on the cluster it describes. Set management = { cluster = <a ref> }.")
+			}
+		}
+		return
+	}
+	var mgmt managementV7Model
+	if d := data.Management.As(ctx, &mgmt, basetypes.ObjectAsOptions{}); d.HasError() {
+		return
+	}
+	ref := objectAttrs(mgmt.Cluster)
+	if ref == nil || data.Namespace.IsUnknown() {
+		return
+	}
+	theirs, ok := ref["namespace"].(types.String)
+	if !ok || theirs.IsUnknown() {
+		return
+	}
+	ns, managerNS := data.Namespace.ValueString(), theirs.ValueString()
+	if ns == "" {
+		ns = "default"
+	}
+	if managerNS == "" {
+		managerNS = "default"
+	}
+	if ns != managerNS {
+		diags.AddAttributeError(path.Root("namespace"), "Cluster outside its manager's namespace", fmt.Sprintf(
+			"The cluster is managed by a cluster in namespace %q, whose token writes only there: "+
+				"set namespace = %q.", managerNS, managerNS))
+	}
 }
 
 // validateStack checks that exactly one stack is set, and that a

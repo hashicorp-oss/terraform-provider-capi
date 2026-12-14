@@ -1,26 +1,30 @@
-# A CAPD management cluster that manages itself: it stands up on a kind
-# bootstrap cluster on the machine running Terraform and pivots into itself.
-resource "capi_cluster" "mgmt" {
-  name               = "mgmt"
-  kubernetes_version = "v1.31.0"
-
-  stack         = { docker_kubeadm = {} }
-  control_plane = { replicas = 1 }
-
-  timeouts = { create = "30m" }
+# A CAPD cluster on an existing management cluster. A docker_kubeadm
+# cluster is always managed: management names the cluster its objects live
+# on, here a reference passed in (another capi_cluster's `ref` in the same
+# configuration works the same way). The token must be one whose Role covers
+# the docker stack's kinds in that namespace.
+variable "management" {
+  type = object({
+    name           = string
+    namespace      = string
+    endpoint       = string
+    ca_certificate = string
+    token          = string
+  })
+  sensitive = true
 }
 
-# A cluster managed by it: its objects live on mgmt and are written with
-# mgmt's scoped token. Its own ref carries the same endpoint and token.
 resource "capi_cluster" "dev" {
   name               = "dev"
+  namespace          = var.management.namespace
   kubernetes_version = "v1.31.0"
 
   stack         = { docker_kubeadm = {} }
-  management    = { cluster = capi_cluster.mgmt.ref }
+  management    = { cluster = var.management }
   control_plane = { replicas = 1 }
 }
 
+# Workers built from the cluster's ref.
 resource "capi_node_pool" "dev_workers" {
   cluster  = capi_cluster.dev.ref
   name     = "workers"

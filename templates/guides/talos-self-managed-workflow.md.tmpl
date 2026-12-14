@@ -45,16 +45,17 @@ resource "capi_cluster" "prod" {
 
 ## The bootstrap cluster
 
-The stack decides what it is:
+Only a `tinkerbell_talos` cluster hosts itself; a `docker_kubeadm` cluster
+is always managed by another (`management.cluster`), since the docker stack
+installs no CNI and CAPD cannot run on the cluster it describes. The
+bootstrap of a `tinkerbell_talos` pivot is the machine
+`bootstrap.coreos.machine` describes, booted from the stock Fedora CoreOS
+live ISO, customized by the provider to run k3s from RAM; nothing touches
+its disk, and after the pivot it is powered off and provisioned as a cluster
+member. It suits bare metal with a BMC (Redfish, Intel AMT), where the
+provisioning stack must run on the hardware's own network.
 
-| Stack | What runs | When |
-| --- | --- | --- |
-| `docker_kubeadm` | A kind cluster on the machine running Terraform, named `<name>-bootstrap` (`<namespace>-<name>-bootstrap` outside the default namespace). | CAPD, for tests. |
-| `tinkerbell_talos` | The machine `bootstrap.coreos.machine` describes, booted from the stock Fedora CoreOS live ISO, customized by the provider to run k3s from RAM; nothing touches its disk, and after the pivot it is powered off and provisioned as a cluster member. | Bare metal with a BMC (Redfish, Intel AMT), where the provisioning stack must run on the hardware's own network. |
-
-A kind bootstrap exists only on the machine that created it: a resume or a
-destroy that needs it stops at plan time when run elsewhere. `bootstrap`
-matters only at create: a later change records the value and does nothing.
+`bootstrap` matters only at create: a later change records the value and does nothing.
 
 ## Phases
 

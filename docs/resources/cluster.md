@@ -12,29 +12,33 @@ A Cluster API cluster built from a typed `stack`, the way `aws_eks_cluster` is a
 ## Example Usage
 
 ```terraform
-# A CAPD management cluster that manages itself: it stands up on a kind
-# bootstrap cluster on the machine running Terraform and pivots into itself.
-resource "capi_cluster" "mgmt" {
-  name               = "mgmt"
-  kubernetes_version = "v1.31.0"
-
-  stack         = { docker_kubeadm = {} }
-  control_plane = { replicas = 1 }
-
-  timeouts = { create = "30m" }
+# A CAPD cluster on an existing management cluster. A docker_kubeadm
+# cluster is always managed: management names the cluster its objects live
+# on, here a reference passed in (another capi_cluster's `ref` in the same
+# configuration works the same way). The token must be one whose Role covers
+# the docker stack's kinds in that namespace.
+variable "management" {
+  type = object({
+    name           = string
+    namespace      = string
+    endpoint       = string
+    ca_certificate = string
+    token          = string
+  })
+  sensitive = true
 }
 
-# A cluster managed by it: its objects live on mgmt and are written with
-# mgmt's scoped token. Its own ref carries the same endpoint and token.
 resource "capi_cluster" "dev" {
   name               = "dev"
+  namespace          = var.management.namespace
   kubernetes_version = "v1.31.0"
 
   stack         = { docker_kubeadm = {} }
-  management    = { cluster = capi_cluster.mgmt.ref }
+  management    = { cluster = var.management }
   control_plane = { replicas = 1 }
 }
 
+# Workers built from the cluster's ref.
 resource "capi_node_pool" "dev_workers" {
   cluster  = capi_cluster.dev.ref
   name     = "workers"
@@ -137,7 +141,7 @@ variable "bmc_password" {
 - `cni` (Attributes) The CNI the stack installs. (see [below for nested schema](#nestedatt--cni))
 - `deletion_protection` (Boolean) Refuse to destroy or replace the cluster. Unset, a cluster that hosts itself is refused once it has finished its create.
 - `kubernetes_version` (String) Kubernetes version (`v1.35.0`). A change rolls the control plane, then every pool.
-- `management` (Attributes) The cluster that manages this one. Absent, the cluster hosts itself. A change replaces the cluster. (see [below for nested schema](#nestedatt--management))
+- `management` (Attributes) The cluster that manages this one. Absent, the cluster hosts itself. Adding or removing it, or naming another cluster, replaces the cluster; a change of the managing cluster's endpoint, CA certificate or token is applied in place. (see [below for nested schema](#nestedatt--management))
 - `manifests` (Attributes) Environment objects on the management cluster, owned for the cluster's life: applied before the cluster objects, carried by the pivot, pruned when removed. (see [below for nested schema](#nestedatt--manifests))
 - `namespace` (String) The Cluster's namespace on its management cluster. Default `default`.
 - `network` (Attributes) The cluster's network. `endpoint`, `pods` and `services` replace the cluster; `nodes` changes in place. (see [below for nested schema](#nestedatt--network))
@@ -479,7 +483,7 @@ Optional:
 
 Optional:
 
-- `cluster` (Attributes) A `capi_cluster` that manages this one: `management = { cluster = capi_cluster.<management>.ref }`. Set it to `capi_cluster.<name>.ref`, or write `{ name, namespace, endpoint, ca_certificate, token }` for a cluster outside the configuration. A change is applied in place. (see [below for nested schema](#nestedatt--management--cluster))
+- `cluster` (Attributes) A `capi_cluster` that manages this one: `management = { cluster = capi_cluster.<management>.ref }`. Set it to `capi_cluster.<name>.ref`, or write `{ name, namespace, endpoint, ca_certificate, token }` for a cluster outside the configuration. Another cluster (its name or namespace) replaces this one; a change of its endpoint, CA certificate or token is applied in place. (see [below for nested schema](#nestedatt--management--cluster))
 
 <a id="nestedatt--management--cluster"></a>
 ### Nested Schema for `management.cluster`

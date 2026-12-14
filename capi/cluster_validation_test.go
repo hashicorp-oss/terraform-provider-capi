@@ -276,3 +276,52 @@ func TestClusterValidate_NoMachinesNoSeed(t *testing.T) {
 		}
 	}
 }
+
+// dockerManaged is a docker_kubeadm cluster managed by the cluster the
+// reference names in managerNamespace.
+func dockerManaged(namespace, managerNamespace string) map[string]any {
+	m := map[string]any{
+		"name":               "dev",
+		"namespace":          namespace,
+		"kubernetes_version": "v1.31.0",
+		"stack":              map[string]any{"docker_kubeadm": map[string]any{}},
+		"control_plane":      map[string]any{"replicas": 1},
+	}
+	if managerNamespace != "" {
+		m["management"] = map[string]any{"cluster": map[string]any{
+			"name":           "mgmt",
+			"namespace":      managerNamespace,
+			"endpoint":       "https://mgmt.test:6443",
+			"ca_certificate": "ca",
+			"token":          "t",
+		}}
+	}
+	return m
+}
+
+// The docker stack renders no CNI and a CAPD cluster cannot run its own
+// controllers: it is always managed by another cluster.
+func TestClusterValidate_DockerKubeadmNeedsManagement(t *testing.T) {
+	assertErrorAt(t, validateV7(t, dockerManaged("default", "")),
+		path.Root("management"), "docker_kubeadm")
+	if diags := validateV7(t, dockerManaged("default", "default")); diags.HasError() {
+		t.Errorf("a managed docker cluster is refused: %v", diags)
+	}
+}
+
+// A managed cluster's objects are written with its manager's token, whose
+// Role is in the manager's namespace: another namespace would be refused
+// at apply with a 403.
+func TestClusterValidate_ManagedInTheManagersNamespace(t *testing.T) {
+	assertErrorAt(t, validateV7(t, dockerManaged("dev", "mgmt")),
+		path.Root("namespace"), "mgmt")
+	if diags := validateV7(t, dockerManaged("mgmt", "mgmt")); diags.HasError() {
+		t.Errorf("a cluster in its manager's namespace is refused: %v", diags)
+	}
+	// An unset namespace is "default".
+	m := dockerManaged("", "default")
+	delete(m, "namespace")
+	if diags := validateV7(t, m); diags.HasError() {
+		t.Errorf("the default namespace is refused: %v", diags)
+	}
+}
