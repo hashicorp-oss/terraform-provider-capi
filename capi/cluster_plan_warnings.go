@@ -135,6 +135,13 @@ func (r *clusterResource) planWarnings(
 	if err != nil {
 		return skip("rendering the objects", err)
 	}
+	// The scoped token an apply of a cluster that manages itself creates
+	// after its run (ensureToken): listed while it does not exist yet.
+	if a := objectAttrs(plan.Management); (a == nil || a["cluster"].IsNull()) &&
+		opts.Stack != nil && opts.Stack.Stack != nil {
+		rendered = append(rendered,
+			capi.TokenObjects(plan.Namespace.ValueString(), plan.Name.ValueString(), nil)...)
+	}
 	takeOver, _ := importPending(ctx, req.Private)
 	return clusterPlanWarnings(ctx, client, rendered, takeOver)
 }

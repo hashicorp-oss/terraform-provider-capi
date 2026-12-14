@@ -254,3 +254,47 @@ func TestClusterResource_ModifyPlan_WarnsObjectChanges(t *testing.T) {
 		t.Errorf("an update plan did not warn: %v", update.Diagnostics)
 	}
 }
+
+// The token objects the apply creates after its run (design §7) are listed
+// by the plan that leads to it, though the stack does not render them (B3).
+func TestClusterResource_ModifyPlan_WarnsTheTokenObjects(t *testing.T) {
+	ctx := context.Background()
+	client, rendered, m, private := talosFirstApplyImported(t)
+	var stackOnly []unstructured.Unstructured
+	for _, o := range rendered {
+		if o.GetName() != "talos-capi-token" {
+			stackOnly = append(stackOnly, o)
+		}
+	}
+	prev := planObjectChanges
+	planObjectChanges = func(
+		context.Context,
+		capi.CreateClusterOptions,
+	) (*capi.ObjectClient, []unstructured.Unstructured, error) {
+		return client, stackOnly, nil
+	}
+	t.Cleanup(func() { planObjectChanges = prev })
+
+	s := schemaOf(t, NewClusterResource())
+	prior := tfsdk.State{Schema: s}
+	if d := prior.Set(ctx, &m); d.HasError() {
+		t.Fatal(d)
+	}
+	changed := setAt(t, ctx, prior, path.Root("kubernetes_version"), types.StringValue("v1.37.1"))
+	update := planThroughServer(t, ctx, prior, changed, changed, private)
+	var text string
+	for _, d := range update.Diagnostics {
+		if d.Summary == "Object changes the plan does not show" {
+			text = d.Detail
+		}
+	}
+	for _, want := range []string{
+		"ServiceAccount tinkerbell/" + capi.TokenAccount("talos"),
+		"Secret tinkerbell/" + capi.TokenSecretName("talos"),
+		"Role tinkerbell/" + capi.TokenAccount("talos"),
+	} {
+		if !strings.Contains(text, want) {
+			t.Errorf("warning does not name %q:\n%s", want, text)
+		}
+	}
+}
