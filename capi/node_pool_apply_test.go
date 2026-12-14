@@ -451,8 +451,16 @@ func TestNodePoolApply_MachinesUnderThePoolManager(t *testing.T) {
 	if n := len(poolAppliesOf(*applies, "Hardware")); n != 1 {
 		t.Errorf("Hardware applies = %d", n)
 	}
-	if n := len(poolAppliesOf(*applies, "Secret")); n != 1 {
-		t.Errorf("Secret applies = %d", n)
+	// The Secret, then its password under the pool's credentials manager.
+	secrets := poolAppliesOf(*applies, "Secret")
+	if len(secrets) != 2 {
+		t.Fatalf("Secret applies = %d, want the Secret and its password", len(secrets))
+	}
+	if _, has, _ := unstructured.NestedString(secrets[0].Object.Object, "data", "password"); has {
+		t.Errorf("the pool manager (%s) applies the password", secrets[0].Manager)
+	}
+	if want := capi.CredentialsFieldManager(secrets[0].Manager); secrets[1].Manager != want {
+		t.Errorf("password applied by %q, want %q", secrets[1].Manager, want)
 	}
 }
 

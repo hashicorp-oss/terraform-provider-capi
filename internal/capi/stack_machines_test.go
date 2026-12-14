@@ -4,11 +4,14 @@
 package capi
 
 import (
+	"context"
 	"encoding/base64"
+	"encoding/json"
 	"reflect"
 	"testing"
 
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	k8stesting "k8s.io/client-go/testing"
 )
 
 func testStackMachine() StackMachine {
@@ -168,9 +171,8 @@ func TestMachineObjects_NewHardwareCarriesTheSeed(t *testing.T) {
 		t.Errorf("secret type = %v", secret.Object["type"])
 	}
 	data, _, _ := unstructured.NestedStringMap(secret.Object, "data")
-	if data["username"] != base64.StdEncoding.EncodeToString([]byte("admin")) ||
-		data["password"] != base64.StdEncoding.EncodeToString([]byte("secret")) {
-		t.Error("secret data does not carry the username and password")
+	if data["username"] != base64.StdEncoding.EncodeToString([]byte("admin")) {
+		t.Error("secret data does not carry the username")
 	}
 	if objs[0].GetKind() != "Secret" {
 		t.Error("the Secret is not applied before the Hardware that names it")
@@ -269,5 +271,66 @@ func TestMachineObjects_RefusesAnUnknownProtocol(t *testing.T) {
 	m.BMC.Protocol = "ipmi"
 	if _, err := MachineObjects("tinkerbell", "talos", m, testSeed(), nil); err == nil {
 		t.Error("an unknown BMC protocol renders")
+	}
+}
+
+// The Secret the machine's own manager applies never carries the password:
+// a server-side apply deletes a field its manager stops sending, so the
+// next apply without a password (write-only, sent once) would remove it.
+func TestMachineObjects_PasswordNeverInTheMachineApply(t *testing.T) {
+	objs, err := MachineObjects("tinkerbell", "talos", testStackMachine(), testSeed(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, _, _ := unstructured.NestedStringMap(objectOfKind(t, objs, "Secret").Object, "data")
+	if _, ok := data["password"]; ok {
+		t.Error("the machine's Secret carries the password")
+	}
+}
+
+func TestApplyCredentials_PasswordUnderItsOwnManager(t *testing.T) {
+	ctx := context.Background()
+	client, fake := newFakeObjectClient(t)
+	pool := client.WithFieldManager("terraform-provider-capi/node-pool/workers")
+	m := testStackMachine()
+	objs, err := MachineObjects("tinkerbell", "talos", m, testSeed(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := range objs {
+		if _, err := pool.Apply(ctx, &objs[i], false); err != nil {
+			t.Fatal(err)
+		}
+	}
+	fake.ClearActions()
+	if err := ApplyCredentials(ctx, pool, "tinkerbell", []StackMachine{m}); err != nil {
+		t.Fatal(err)
+	}
+	var managers []string
+	var body map[string]any
+	for _, a := range fake.Actions() {
+		if p, ok := a.(k8stesting.PatchActionImpl); ok {
+			managers = append(managers, p.PatchOptions.FieldManager)
+			if err := json.Unmarshal(p.GetPatch(), &body); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	if len(managers) != 1 || managers[0] != "terraform-provider-capi/node-pool/workers/credentials" {
+		t.Fatalf("credential applies by %v, want one by the pool's /credentials manager", managers)
+	}
+	data, _, _ := unstructured.NestedStringMap(body, "data")
+	if data["password"] != base64.StdEncoding.EncodeToString([]byte("secret")) || len(data) != 1 {
+		t.Errorf("credential apply data = %v, want the password alone", data)
+	}
+
+	// No password to send: nothing is applied.
+	fake.ClearActions()
+	m.BMC.Password = ""
+	if err := ApplyCredentials(ctx, pool, "tinkerbell", []StackMachine{m}); err != nil {
+		t.Fatal(err)
+	}
+	if n := len(fake.Actions()); n != 0 {
+		t.Errorf("%d actions with no password to send", n)
 	}
 }

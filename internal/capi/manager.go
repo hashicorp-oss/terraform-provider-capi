@@ -430,6 +430,11 @@ func (m *Manager) CreateCluster(
 			return fail(fmt.Errorf("pre-template manifest %d: %w", i, err))
 		}
 	}
+	if err := m.applyCredentials(
+		ctx, mgmtCluster, opts.Machines, namespace, seedFirst(opts, pivot),
+	); err != nil {
+		return fail(err)
+	}
 
 	// Step 4: Apply the manifest to the management cluster
 	m.logger.Info(ctx, fmt.Sprintf("Applying cluster manifest for %s", opts.Name))
@@ -749,6 +754,9 @@ func (m *Manager) finishPivot(
 				fmt.Errorf("applying post-move manifest %d to the workload cluster: %w", i, err),
 			)
 		}
+	}
+	if err := m.applyCredentials(ctx, workload, opts.Machines, namespace, nil); err != nil {
+		return failed(err)
 	}
 
 	result.Cluster.KubeconfigPath = workload.KubeconfigPath
@@ -1148,6 +1156,9 @@ func (m *Manager) deleteSelfManaged(
 					err,
 				)
 			}
+		}
+		if err := m.applyCredentials(ctx, bootstrap, spec.Machines, namespace, nil); err != nil {
+			return err
 		}
 		if err := m.applier.Pause(ctx, workload, opts.Name, namespace); err != nil {
 			return fmt.Errorf("pausing cluster %s before the move: %w", opts.Name, err)

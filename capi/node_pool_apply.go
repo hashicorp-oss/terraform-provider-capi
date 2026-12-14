@@ -425,7 +425,7 @@ func applyPoolMachines(
 			}
 		}
 	}
-	return nil
+	return capi.ApplyCredentials(ctx, pool, in.Namespace, in.Machines)
 }
 
 // topologyInputs are the node-group inputs of the pool's topology entry.

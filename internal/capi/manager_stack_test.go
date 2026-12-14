@@ -13,6 +13,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
+	k8stesting "k8s.io/client-go/testing"
 )
 
 // stackMachines are three control planes, as a configuration's
@@ -143,5 +144,36 @@ func TestManager_DeleteCluster_DeletesTheStackObjects(t *testing.T) {
 	}).Namespace("tinkerbell").Get(context.Background(), "talos-install", metav1.GetOptions{})
 	if !apierrors.IsNotFound(err) {
 		t.Errorf("the install Task outlived the cluster: %v", err)
+	}
+}
+
+// The control plane's BMC passwords go under the credentials manager, after
+// the machines' own apply, so an apply that sends none leaves them in place.
+func TestManager_CreateCluster_SendsPasswordsUnderTheCredentialsManager(t *testing.T) {
+	client, fake := newFakeObjectClient(t)
+	mgr, _ := newPivotMocksWith(
+		WithObjectClients(func(*Cluster) (*ObjectClient, error) { return client, nil }),
+	)
+	opts := pivotOptions()
+	opts.SelfManaged = false
+	opts.ManagementKubeconfig = "/tmp/mgmt"
+	opts.Inventory = nil
+	opts.ManageInventory = false
+	opts.BootstrapMachine = ""
+	opts.Machines = stackMachines()
+	opts.Machines[1].BMC.Password = ""
+	if _, err := mgr.CreateCluster(context.Background(), opts); err != nil {
+		t.Fatal(err)
+	}
+	var sent []string
+	for _, a := range fake.Actions() {
+		p, ok := a.(k8stesting.PatchActionImpl)
+		if ok && p.PatchOptions.FieldManager == CredentialsFieldManager(client.FieldManager()) {
+			sent = append(sent, p.GetName())
+		}
+	}
+	slices.Sort(sent)
+	if !slices.Equal(sent, []string{"cp-a-auth", "cp-c-auth"}) {
+		t.Errorf("passwords sent = %v, want cp-a-auth and cp-c-auth", sent)
 	}
 }

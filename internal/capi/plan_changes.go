@@ -35,6 +35,12 @@ func ObjectChanges(
 	for i := range rendered {
 		obj := &rendered[i]
 		id := fmt.Sprintf("%s %s/%s", obj.GetKind(), obj.GetNamespace(), obj.GetName())
+		if isCredentials(obj) {
+			// The password sent under its own manager (ApplyCredentials)
+			// into the Secret listed beside it.
+			resent = append(resent, "re-sends the BMC password in "+id)
+			continue
+		}
 		live, err := client.Get(ctx, obj.GroupVersionKind(), obj.GetNamespace(), obj.GetName())
 		switch {
 		case errors.Is(err, ErrObjectNotFound):
@@ -53,11 +59,6 @@ func ObjectChanges(
 					"takes over fields of %s (%s)", id, strings.Join(managers, ", ")))
 			}
 		}
-		if obj.GetKind() == "Secret" {
-			if _, ok, _ := unstructured.NestedString(obj.Object, "data", "password"); ok {
-				resent = append(resent, "re-sends the BMC password in "+id)
-			}
-		}
 		if obj.GroupVersionKind() == stackTaskGVK {
 			forced = append(forced, updatedFields(id, obj, live)...)
 		}
@@ -67,6 +68,13 @@ func ObjectChanges(
 		out = append(out, group...)
 	}
 	return out
+}
+
+// isCredentials reports the password-only Secret CredentialsSecrets renders.
+func isCredentials(obj *unstructured.Unstructured) bool {
+	data, _, _ := unstructured.NestedMap(obj.Object, "data")
+	_, ok := data["password"]
+	return obj.GetKind() == "Secret" && ok && len(data) == 1
 }
 
 // classChanges are the worker classes rendered adds to the live class and

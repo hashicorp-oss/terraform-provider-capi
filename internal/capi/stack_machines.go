@@ -4,6 +4,7 @@
 package capi
 
 import (
+	"context"
 	"encoding/base64"
 	"fmt"
 	"strconv"
@@ -132,26 +133,69 @@ func MachineObjects(
 
 // bmcSecret renders the basic-auth Secret, false when there is no username to
 // put in it. `data`, not `stringData`: a server-side apply owns the keys it
-// sets, and stringData is never stored.
+// sets, and stringData is never stored. The password is never part of it:
+// it is write-only, sent only when its credentials version changes, and a
+// server-side apply deletes a field its manager stops sending, so it goes
+// under a manager of its own (ApplyCredentials).
 func bmcSecret(namespace string, m StackMachine) (unstructured.Unstructured, bool) {
 	if m.BMC.Username == "" {
 		return unstructured.Unstructured{}, false
 	}
-	data := map[string]any{
+	return basicAuthSecret(namespace, m.Name, map[string]any{
 		"username": base64.StdEncoding.EncodeToString([]byte(m.BMC.Username)),
-	}
-	if m.BMC.Password != "" {
-		data["password"] = base64.StdEncoding.EncodeToString([]byte(m.BMC.Password))
-	}
+	}), true
+}
+
+func basicAuthSecret(namespace, machine string, data map[string]any) unstructured.Unstructured {
 	secret := unstructured.Unstructured{Object: map[string]any{
 		"type": "kubernetes.io/basic-auth",
 		"data": data,
 	}}
 	secret.SetAPIVersion("v1")
 	secret.SetKind("Secret")
-	secret.SetName(StackBMCSecretName(m.Name))
+	secret.SetName(StackBMCSecretName(machine))
 	secret.SetNamespace(namespace)
-	return secret, true
+	return secret
+}
+
+// CredentialsFieldManager is the manager that owns the BMC passwords the
+// manager named applies: only an apply that sends a password writes through
+// it, so an apply that sends none leaves the password in place.
+func CredentialsFieldManager(manager string) string { return manager + "/credentials" }
+
+// ApplyCredentials applies the password of every machine that sends one
+// into its BMC Secret (which the machine's own apply wrote first) under
+// CredentialsFieldManager of client's manager, forced: the password is the
+// configuration's, whoever wrote it before.
+func ApplyCredentials(
+	ctx context.Context,
+	client *ObjectClient,
+	namespace string,
+	machines []StackMachine,
+) error {
+	creds := client.WithFieldManager(CredentialsFieldManager(client.FieldManager()))
+	secrets := CredentialsSecrets(namespace, machines)
+	for i := range secrets {
+		if _, err := creds.Apply(ctx, &secrets[i], true); err != nil {
+			return fmt.Errorf("applying the BMC password in Secret %s: %w", secrets[i].GetName(), err)
+		}
+	}
+	return nil
+}
+
+// CredentialsSecrets renders the password-only Secret of every machine that
+// sends a password (ApplyCredentials applies them).
+func CredentialsSecrets(namespace string, machines []StackMachine) []unstructured.Unstructured {
+	var out []unstructured.Unstructured
+	for _, m := range machines {
+		if m.BMC == nil || m.BMC.Username == "" || m.BMC.Password == "" {
+			continue
+		}
+		out = append(out, basicAuthSecret(namespace, m.Name, map[string]any{
+			"password": base64.StdEncoding.EncodeToString([]byte(m.BMC.Password)),
+		}))
+	}
+	return out
 }
 
 // hardwareBMC renders spec.bmc: Redfish over gofish with basic auth by default

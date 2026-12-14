@@ -156,6 +156,32 @@ func (m *Manager) machineManifests(
 	return [][]byte{manifest}, nil
 }
 
+// applyCredentials sends the BMC passwords of the machines keep admits (nil:
+// every one) to cluster, after their own apply wrote the Secrets
+// (ApplyCredentials).
+func (m *Manager) applyCredentials(
+	ctx context.Context,
+	cluster *Cluster,
+	machines []StackMachine,
+	namespace string,
+	keep func(string) bool,
+) error {
+	var send []StackMachine
+	for _, sm := range machines {
+		if (keep == nil || keep(sm.Name)) && sm.BMC != nil && sm.BMC.Password != "" {
+			send = append(send, sm)
+		}
+	}
+	if len(send) == 0 {
+		return nil
+	}
+	client, err := m.objects(cluster)
+	if err != nil {
+		return fmt.Errorf("connecting to %s: %w", cluster.Name, err)
+	}
+	return ApplyCredentials(ctx, client, namespace, send)
+}
+
 // seedFirst admits only the seed machine while a pivot has not moved
 // management (nil: every machine).
 func seedFirst(opts CreateClusterOptions, pivot bool) func(string) bool {
@@ -204,5 +230,5 @@ func (m *Manager) RenderObjects(
 	for _, o := range cluster {
 		out = append(out, *o)
 	}
-	return out, nil
+	return append(out, CredentialsSecrets(namespace, opts.Machines)...), nil
 }
