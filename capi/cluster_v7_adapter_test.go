@@ -11,6 +11,7 @@ import (
 	"github.com/hashicorp/terraform-plugin-framework/diag"
 	"github.com/hashicorp/terraform-plugin-framework/tfsdk"
 	"github.com/hashicorp/terraform-plugin-framework/types"
+	"github.com/hashicorp/terraform-plugin-framework/types/basetypes"
 	"github.com/hashicorp/terraform-plugin-go/tftypes"
 	"github.com/tinkerbell-community/terraform-provider-capi/internal/capi"
 )
@@ -219,5 +220,43 @@ func TestV6FromV7_RoundTrip(t *testing.T) {
 	}
 	if mgmt, _ := extractManagement(ctx, got); mgmt == nil || !mgmt.SelfManaged.ValueBool() {
 		t.Errorf("no management: self-managed, got %+v", mgmt)
+	}
+}
+
+// A docker_kubeadm cluster renders no CNI, so it never reports Available
+// (proof S5): it waits for its first control plane. tinkerbell_talos waits
+// for Available.
+func TestV6FromV7_WaitFollowsTheStack(t *testing.T) {
+	ctx := context.Background()
+	m := storedExternalCluster(t)
+	v7 := v7Model(t, ctx, &m)
+	waits := func(v7 *clusterResourceModel) []string {
+		t.Helper()
+		got, d := v6FromV7(ctx, v7)
+		if d.HasError() {
+			t.Fatal(d)
+		}
+		var w waitModel
+		if d := got.Wait.As(ctx, &w, basetypes.ObjectAsOptions{}); d.HasError() {
+			t.Fatal(d)
+		}
+		var conds []string
+		if d := w.Conditions.ElementsAs(ctx, &conds, false); d.HasError() {
+			t.Fatal(d)
+		}
+		return conds
+	}
+	if got := waits(v7); len(got) != 1 || got[0] != "ControlPlaneInitialized" {
+		t.Errorf("docker_kubeadm waits for %v, want [ControlPlaneInitialized]", got)
+	}
+	v7.Stack = mustObject(t, ctx, stackAttrTypes(), stackModel{
+		TinkerbellTalos: mustObject(t, ctx, tinkerbellTalosAttrTypes(), tinkerbellTalosModel{
+			Talos:      types.ObjectNull(stackTalosAttrTypes()),
+			Tinkerbell: types.ObjectNull(stackTinkerbellAttrTypes()),
+		}),
+		DockerKubeadm: types.ObjectNull(map[string]attr.Type{}),
+	})
+	if got := waits(v7); len(got) != 1 || got[0] != defaultWaitCondition {
+		t.Errorf("tinkerbell_talos waits for %v, want [%s]", got, defaultWaitCondition)
 	}
 }

@@ -54,13 +54,24 @@ func v6FromV7(ctx context.Context, m *clusterResourceModel) (*clusterV6Model, di
 	diags.Append(d...)
 	out.Wait, d = types.ObjectValue(waitAttrTypes(), map[string]attr.Value{
 		"conditions": types.ListValueMust(
-			types.StringType, []attr.Value{types.StringValue("Available")},
+			types.StringType, []attr.Value{types.StringValue(stackWaitCondition(m.Stack))},
 		),
 	})
 	diags.Append(d...)
 	out.Status, d = v6Status(m)
 	diags.Append(d...)
 	return out, diags
+}
+
+// stackWaitCondition is the Cluster condition a create or update waits for:
+// docker_kubeadm renders no CNI, so its nodes never turn Ready and the
+// Cluster never reports Available (proof S5); it waits for its first control
+// plane instead.
+func stackWaitCondition(stack types.Object) string {
+	if variant, _ := stackVariant(stack); variant == "docker_kubeadm" {
+		return "ControlPlaneInitialized"
+	}
+	return defaultWaitCondition
 }
 
 // v6Network maps network {endpoint, pods, services} onto the schema-6
