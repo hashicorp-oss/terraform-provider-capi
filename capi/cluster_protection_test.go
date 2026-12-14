@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	capi "github.com/tinkerbell-community/terraform-provider-capi/internal/capi"
 	"math/big"
 	"strings"
 	"testing"
@@ -156,22 +157,30 @@ func TestClusterResource_ModifyPlan_ReplacementRefusedForAClusterThatManagesItse
 	}
 }
 
-// A self-managed cluster's destroy is the reverse pivot: unset protection
-// does not refuse it, even recorded as managing itself.
-func TestDeletionRefusal_SelfManagedIsNotRefusedWhenUnset(t *testing.T) {
+// A cluster that hosts itself (no management: the v7 shape) is refused
+// once its create has finished, as the schema says; an unfinished create
+// is not (its destroy cleans the bootstrap up), and false refuses nothing.
+func TestDeletionRefusal_SelfHostedRefusedOnceFinished(t *testing.T) {
 	ctx := context.Background()
-	state := baseModel(t, ctx)
-	mgmt := nullManagement()
-	mgmt.SelfManaged = types.BoolValue(true)
-	state.Management = mustObject(t, ctx, managementAttrTypes(), mgmt)
-
-	refusal, diags := deletionRefusal(ctx, state, fakePrivate(managesItself()), "destroy", nil)
-	if diags.HasError() || refusal != "" {
-		t.Errorf("refusal = %q, %v; want none", refusal, diags)
+	ready := coreosState(t, ctx, capi.PhaseReady, false)
+	refusal, diags := deletionRefusal(ctx, ready, fakePrivate{}, "destroy", nil)
+	if diags.HasError() || !strings.Contains(refusal, "hosts itself") ||
+		!strings.Contains(refusal, "deletion_protection = false") {
+		t.Errorf("refusal = %q, %v; want the finished self-hosted cluster refused", refusal, diags)
 	}
-	state.DeletionProtection = types.BoolValue(true)
-	if refusal, _ := deletionRefusal(ctx, state, fakePrivate{}, "destroy", nil); refusal == "" {
-		t.Error("deletion_protection = true does not refuse a self-managed cluster")
+
+	unfinished := coreosState(t, ctx, capi.PhaseMoved, false)
+	if refusal, _ := deletionRefusal(ctx, unfinished, fakePrivate{}, "destroy", nil); refusal != "" {
+		t.Errorf("an unfinished create is refused: %q", refusal)
+	}
+
+	ready.DeletionProtection = types.BoolValue(false)
+	if refusal, _ := deletionRefusal(ctx, ready, fakePrivate{}, "destroy", nil); refusal != "" {
+		t.Errorf("deletion_protection = false still refuses: %q", refusal)
+	}
+	ready.DeletionProtection = types.BoolValue(true)
+	if refusal, _ := deletionRefusal(ctx, ready, fakePrivate{}, "destroy", nil); refusal == "" {
+		t.Error("deletion_protection = true does not refuse a self-hosted cluster")
 	}
 }
 

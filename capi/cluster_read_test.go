@@ -651,6 +651,8 @@ func TestClusterResource_DeleteWarnsWhenTheBootstrapIsLeft(t *testing.T) {
 	)
 	state := selfManagedCluster(t, capi.PhaseReady, "")
 	withRootSecrets(t, &state)
+	// A finished cluster that hosts itself is protected unless set false.
+	state.DeletionProtection = types.BoolValue(false)
 	server := newClusterServer(t)
 	resp := deleteCluster(t, server, &state, nil)
 	if errs := diagnosticsOf(resp.Diagnostics, tfprotov6.DiagnosticSeverityError); len(errs) != 0 {

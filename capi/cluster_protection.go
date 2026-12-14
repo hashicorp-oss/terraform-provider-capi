@@ -172,7 +172,20 @@ func deletionRefusal(
 		return "", nil
 	}
 	if mgmt, _ := extractManagement(ctx, state); mgmt != nil && mgmt.SelfManaged.ValueBool() {
-		return "", nil
+		// A cluster that hosts itself: its destroy is the reverse pivot.
+		// An unfinished create may go (it cleans its bootstrap up); a
+		// finished one holds its own nodes, as one that manages itself.
+		if !pivotComplete(extractStatus(ctx, state)) {
+			return "", nil
+		}
+		return fmt.Sprintf(
+			"Cluster %s hosts itself: its Cluster API objects live on the cluster they describe. "+
+				"This plan would %s it%s, which deletes every Machine, the nodes running its controllers among them, "+
+				"with whatever their disks hold. "+
+				"To stop managing it without deleting anything, use a removed block with destroy = false "+
+				"(or terraform state rm). To %s it anyway, apply deletion_protection = false first.",
+			subject, verb, reason, verb,
+		), nil
 	}
 	self, diags := recordedManagesItself(ctx, r)
 	if !self || diags.HasError() {
