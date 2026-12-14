@@ -311,7 +311,7 @@ run "cluster_takes_the_stack_inputs" {
       capi_cluster.this.stack.tinkerbell_talos.talos.version == "v1.13.10" &&
       capi_cluster.this.stack.tinkerbell_talos.talos.image.bootloader == "sd-boot" &&
       capi_cluster.this.stack.tinkerbell_talos.tinkerbell.address == "10.1.1.111" &&
-      capi_cluster.this.stack.tinkerbell_talos.tinkerbell.actions.tag == "5d5b43055654656b0b55efa19e0df2e299bbbce9"
+      capi_cluster.this.stack.tinkerbell_talos.tinkerbell.actions.tag == "cc07c6e48b97d1fe4b3ae106875df4046d10d10f"
     )
     error_message = "the stack takes the pinned Talos version, the control planes' schematic, the Tinkerbell address and the pinned actions"
   }
@@ -673,13 +673,18 @@ run "pivot_stands_up_through_a_coreos_node" {
   }
 
   assert {
-    condition     = capi_cluster.this.providers.infrastructure["tinkerbell"].version == "v0.10.1" && capi_cluster.this.providers.control_plane["talos"].version == "v0.11.1" && capi_cluster.this.providers.ipam["unifi"].version == "v0.5.2"
+    condition     = capi_cluster.this.providers.infrastructure["tinkerbell"].version == "v0.12.0" && capi_cluster.this.providers.control_plane["talos"].version == "v0.11.1" && capi_cluster.this.providers.ipam["unifi"].version == "v0.5.2"
     error_message = "clusterctl installs the providers talos runs"
   }
 
   assert {
     condition     = length(capi_cluster.this.manifests.management) == 3 && yamldecode(capi_cluster.this.manifests.management[2]).kind == "HelmChartProxy" && yamldecode(capi_cluster.this.manifests.management[2]).spec.chartName == "tinkerbell"
     error_message = "the cluster's own Tinkerbell comes up through CAAPH before the move; the seed's Hardware is the stack's"
+  }
+
+  assert {
+    condition     = yamldecode(capi_cluster.this.manifests.management[2]).spec.version == "v0.29.0"
+    error_message = "the cluster's Tinkerbell is v0.29.0, the release whose v1alpha2 the stack renders and CAPT v0.12.0 needs"
   }
 
   assert {

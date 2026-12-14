@@ -129,8 +129,10 @@ locals {
     }
     infrastructure = {
       tinkerbell = {
-        version      = "v0.10.1"
-        fetch_config = { url = "https://github.com/tinkerbell-community/cluster-api-provider-tinkerbell/releases/v0.10.1/infrastructure-components.yaml" }
+        # v0.12.0 is built on Tinkerbell v0.29.0's API and works with nothing
+        # earlier; v0.11 and before cannot write v0.29's Hardware or Workflows.
+        version      = "v0.12.0"
+        fetch_config = { url = "https://github.com/tinkerbell-community/cluster-api-provider-tinkerbell/releases/v0.12.0/infrastructure-components.yaml" }
         manager      = { feature_gates = { ClusterTopology = true } }
       }
     }
@@ -186,8 +188,10 @@ locals {
 # Tinkerbell: the tinkerbell-community chart talos runs (cluster-bootstrap's
 # core module), on host networking. Every address it hands out is
 # tinkerbell_ip, so a machine finds the same stack before and after the pivot.
+# v0.29.0 stores upstream's v1alpha2, the shape the stack renders its Hardware
+# and install Task in; a fresh install has nothing to migrate.
 locals {
-  tinkerbell_chart_version = "v0.28.8"
+  tinkerbell_chart_version = "v0.29.0"
   tink_server_port         = 42113
 
   tinkerbell_deployment = {

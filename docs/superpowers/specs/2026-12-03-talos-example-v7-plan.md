@@ -168,6 +168,18 @@ What the plan shows beyond §3, none of which changes a live object:
   address CAPT claimed; the configuration pins none. `ip` seeds only a new
   Hardware, so the existing one is not touched.
 
+### 3.2 Talos on Tinkerbell v0.29.0 (2026-12-14)
+
+Talos was upgraded to Tinkerbell v0.29.0 and CAPT v0.12.0 after §3.1 ran.
+Tinkerbell's startup migration rewrote every Hardware, Workflow and the
+install Task to upstream's v1alpha2 and pruned the fork's earlier paths, which
+the build rendered. The stack now renders the new shape (branch
+`feat/tinkerbell-v0.29`), checked read-only against talos: each of the 8
+Hardware reads back and re-renders to the values stored, and the install Task
+renders byte for byte as stored (`internal/capi/testdata/live/talos/install-task.yaml`).
+The example pins `talosmeta` cc07c6e, Tinkerbell v0.29.0 and CAPT v0.12.0.
+§3.1's plan has not been run again since.
+
 ## 4. What the example passes, against live talos
 
 The same, value for value:

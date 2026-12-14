@@ -222,7 +222,7 @@ Cilium peers with the router directly, cluster-bootstrap's
 | install `Task` (`templates/task-talos-install.yaml`) | rendered by the stack (`stack.tinkerbell_talos.tinkerbell.actions`); the template moved into the provider (`internal/capi/templates/`) |
 | UniFi `Secret` | `capi_cluster.this` `manifests.secrets` (`local.unifi_credentials`) |
 | UniFi `Instance`, `IPPool` | `capi_cluster.this` `manifests.management` (`local.unifi_instance`, `local.ip_pool`) |
-| `module.node`: v1alpha2 `Hardware` with its BMC connection | rendered from `machines`: the control planes' by `capi_cluster.this`, the workers' by their pool |
+| `module.node`: v1alpha2 `Hardware` with its BMC connection | rendered from `machines` in Tinkerbell v0.29's v1alpha2 (`spec.bmc`, `platform.firmware`, `agent.id`): the control planes' by `capi_cluster.this`, the workers' by their pool |
 | `module.node`: BMC `<node>-auth` `Secret` | rendered from each machine's `bmc` (the password write-only, re-sent when `bmc_credentials_version` changes) |
 | `module.node`: the network seed (`networkInterfaces`, written once at create) | rendered from `network.nodes` and each machine's `ip` and `ipxe_binary`, once, when the provider creates the Hardware |
 | `module.node`: the `talos-schematic` and `talos-version` annotations | not rendered: the Task takes both from the installer CABPT renders |
@@ -297,6 +297,19 @@ Cilium peers with the router directly, cluster-bootstrap's
   and the next apply of the cluster creates it again. The pools cannot
   refresh until then, so apply the cluster on its own first:
   `terraform apply -target=module.talos.capi_cluster.this`, then a full apply.
+- **Tinkerbell v0.29.0 and CAPT v0.12.0, together.** Tinkerbell v0.29.0
+  stores upstream's v1alpha2, and the provider renders every Hardware and the
+  install Task in that shape: the BMC connection is `spec.bmc` (`host`,
+  `credentialsSecretRef`, `providerSelection`, `tls`), a machine's `port` goes
+  into the Redfish (and Intel AMT) provider options because upstream has no
+  connection port, `boot_mode` is `platform.firmware` (`UEFI`, or `BIOS` for
+  `Legacy`), and `insecure_tls = false` leaves verification to Rufio's
+  `--rufio-verify-bmc-tls`, off by default. The install Task reads
+  `instance.userData` and `platform.arch`, and its `talosmeta` must be a build
+  that parses v0.29's Hardware (`var.actions`, cc07c6e or later). CAPT v0.12.0
+  needs Tinkerbell v0.29.0, and Tinkerbell v0.28 cannot read either shape's
+  objects back: upgrade a cluster in the order Tinkerbell's release notes give
+  (writers to zero, Tinkerbell, then CAPT) before applying this module.
 - **`talos_version` is required and must be pinned.** This is checked on the
   variable instead of by a precondition on the Cluster. There is no `latest`
   default.
@@ -375,7 +388,7 @@ The sequence:
    and after the pivot. Tootles finds a machine's user data by its Hardware's
    lookupID (`instanceEndpoint`), whatever address the request comes from.
 2. **Providers.** Once k3s answers, `clusterctl init` installs the releases
-   talos runs: CAPI v1.14.4, CAPT v0.10.1, CABPT v0.10.4, CACPPT v0.11.1,
+   talos runs: CAPI v1.14.4, CAPT v0.12.0, CABPT v0.10.4, CACPPT v0.11.1,
    UniFi IPAM v0.5.2 and CAAPH v0.6.4. The provider then waits for the node's
    Tinkerbell (`bootstrap.coreos.workloads`).
 3. **One machine.** The management manifests go on next: the UniFi
@@ -515,6 +528,14 @@ operations reach the cluster through that.
   managers at the same API version), and `terraform`'s `spec.paused` on the
   Cluster. Stop applying cluster-bootstrap's modules for these objects first:
   their next run would take their share back.
+- **Tinkerbell v0.29.0's migration** (talos upgraded 2026-12-14) rewrote
+  every Hardware, Workflow and the install Task to upstream's v1alpha2 under
+  `tinkerbell-storage-migration`, an update manager, and pruned the earlier
+  fork paths (`spec.bmc.connection`, `agentID`, `auto`, ...) this provider's
+  manager owned. The first apply sends the same values in the new shape:
+  each of the 8 Hardware read back and re-rendered unchanged, and the install
+  Task renders byte for byte as stored (2026-12-14), so the apply shares
+  those fields with the migration's manager and changes nothing.
 
 ### From state the v6 example wrote
 

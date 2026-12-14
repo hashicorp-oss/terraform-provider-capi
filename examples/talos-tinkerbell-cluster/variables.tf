@@ -1,8 +1,8 @@
 variable "actions" {
-  description = "Registry and tag of the sidero-community actions (taloscmdline, talosmeta) the install Task runs after image2disk. The SHA is pinned so the rendered Task is reproducible."
+  description = "Registry and tag of the sidero-community actions (taloscmdline, talosmeta) the install Task runs after image2disk. The SHA is pinned so the rendered Task is reproducible; talosmeta at cc07c6e reads Tinkerbell v0.29's v1alpha2 Hardware (integer prefix, ipam.vlanID), which earlier builds cannot parse."
   type = object({
     repository = optional(string, "ghcr.io/sidero-community/actions")
-    tag        = optional(string, "5d5b43055654656b0b55efa19e0df2e299bbbce9")
+    tag        = optional(string, "cc07c6e48b97d1fe4b3ae106875df4046d10d10f")
   })
   default  = {}
   nullable = false
