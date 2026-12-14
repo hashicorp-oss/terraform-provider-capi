@@ -205,3 +205,38 @@ func TestClusterApply_LeavesPoolEntriesToPools(t *testing.T) {
 		t.Error("an unclaimed entry is kept")
 	}
 }
+
+// The first update after an import renders the cluster as CreateCluster
+// does: the live class's unclaimed worker classes stay, so neither the
+// adoption check nor the re-apply drops them.
+func TestRenderCluster_KeepsUnclaimedWorkerEntries(t *testing.T) {
+	live := liveTalosClassOwned(t, map[string][]string{
+		"amd64":       {DefaultFieldManager},
+		"amd64_amd":   {DefaultFieldManager},
+		"amd64_intel": {DefaultFieldManager, "terraform-provider-capi/node-pool/amd64-intel"},
+	})
+	mgr, _ := classManager(t, live)
+	objs, err := mgr.RenderCluster(context.Background(), CreateClusterOptions{
+		Name:                 "talos",
+		Namespace:            "tinkerbell",
+		ManagementKubeconfig: "/tmp/mgmt",
+		Providers:            tinkerbellProviders(),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got map[string]any
+	for _, o := range objs {
+		if o.GetKind() == "ClusterClass" {
+			got = liveWorkerEntries(t, o)
+		}
+	}
+	for _, class := range []string{PlaceholderWorkerClass, "amd64", "amd64_amd"} {
+		if _, ok := got[class]; !ok {
+			t.Errorf("rendered class has no worker class %s", class)
+		}
+	}
+	if _, ok := got["amd64_intel"]; ok {
+		t.Error("the rendered class carries a pool's worker class")
+	}
+}

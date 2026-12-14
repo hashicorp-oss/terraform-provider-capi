@@ -122,31 +122,6 @@ func TestLiveTalosFixture_CarriesNoValues(t *testing.T) {
 	}
 }
 
-// normalizeWorkerSelectors returns a copy of a ClusterClass with every patch
-// definition's selector.matchResources.machineDeploymentClass.names set to
-// ["*"], and nothing else changed: how the live class, which names its
-// worker classes, compares with the stack's, which selects them all.
-func normalizeWorkerSelectors(class *unstructured.Unstructured) *unstructured.Unstructured {
-	out := class.DeepCopy()
-	patches, _, _ := unstructured.NestedSlice(out.Object, "spec", "patches")
-	for _, p := range patches {
-		patch, _ := p.(map[string]any)
-		defs, _, _ := unstructured.NestedSlice(patch, "definitions")
-		for _, d := range defs {
-			def, _ := d.(map[string]any)
-			if _, found, _ := unstructured.NestedSlice(
-				def, "selector", "matchResources", "machineDeploymentClass", "names",
-			); found {
-				_ = unstructured.SetNestedSlice(def,
-					[]any{"*"}, "selector", "matchResources", "machineDeploymentClass", "names")
-			}
-		}
-		_ = unstructured.SetNestedSlice(patch, defs, "definitions")
-	}
-	_ = unstructured.SetNestedSlice(out.Object, patches, "spec", "patches")
-	return out
-}
-
 func testClassWithPatch(path string, names ...any) *unstructured.Unstructured {
 	worker := map[string]any{
 		"selector": map[string]any{
@@ -175,7 +150,7 @@ func testClassWithPatch(path string, names ...any) *unstructured.Unstructured {
 
 func TestNormalizeWorkerSelectors_OnlyNames(t *testing.T) {
 	live := testClassWithPatch("/spec/template/spec/b", "a", "b")
-	got := normalizeWorkerSelectors(live)
+	got := everyWorkerSelector(live)
 	want := testClassWithPatch("/spec/template/spec/b", "*")
 	if !reflect.DeepEqual(got.Object, want.Object) {
 		t.Errorf("normalised =\n%v\nwant\n%v", got.Object, want.Object)
@@ -184,7 +159,7 @@ func TestNormalizeWorkerSelectors_OnlyNames(t *testing.T) {
 		t.Fatal("the input lost its patch")
 	}
 	// A difference other than the names survives the normalisation.
-	other := normalizeWorkerSelectors(testClassWithPatch("/spec/template/spec/c", "a", "b"))
+	other := everyWorkerSelector(testClassWithPatch("/spec/template/spec/c", "a", "b"))
 	if reflect.DeepEqual(other.Object, want.Object) {
 		t.Error("a different jsonPatches path compared equal after normalisation")
 	}
@@ -457,7 +432,7 @@ func TestTinkerbellTalosStack_RendersLiveClass(t *testing.T) {
 			continue
 		}
 		if liveObj.GetKind() == "ClusterClass" {
-			liveObj = normalizeWorkerSelectors(liveObj)
+			liveObj = everyWorkerSelector(liveObj)
 		}
 		got, ok := byName[key]
 		if !ok {

@@ -302,6 +302,12 @@ func liveClass(cluster *unstructured.Unstructured) *ClassRef {
 	return class
 }
 
+// ReadNetwork reads a Cluster's network: spec.clusterNetwork and
+// controlPlaneEndpoint.
+func ReadNetwork(cluster *unstructured.Unstructured) NetworkConfig {
+	return readNetwork(cluster.Object)
+}
+
 // readNetwork reads Cluster.spec.clusterNetwork and controlPlaneEndpoint.
 func readNetwork(obj map[string]any) NetworkConfig {
 	var net NetworkConfig

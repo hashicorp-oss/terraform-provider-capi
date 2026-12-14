@@ -408,7 +408,7 @@ func (r *clusterResource) Update(
 		rec, d := loadTemplateRecord(ctx, req.Private)
 		resp.Diagnostics.Append(d...)
 		resp.Diagnostics.Append(
-			r.adoptImported(ctx, &plan, &state, cp, rec.Current, takeOver)...)
+			r.adoptImported(ctx, &plan, &state, planned, prior, cp, rec.Current, takeOver)...)
 		if resp.Diagnostics.HasError() {
 			return
 		}

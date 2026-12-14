@@ -8,8 +8,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"reflect"
 	"strings"
-	"time"
 
 	"github.com/hashicorp/terraform-plugin-framework/attr"
 	"github.com/hashicorp/terraform-plugin-framework/diag"
@@ -18,8 +18,8 @@ import (
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/planmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/stringplanmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/types"
-	"github.com/hashicorp/terraform-plugin-log/tflog"
 	"github.com/tinkerbell-community/terraform-provider-capi/internal/capi"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 )
 
 // Importing a cluster (docs/superpowers/specs/2026-11-06-cluster-import-design.md):
@@ -39,25 +39,36 @@ type importMarker struct {
 	Version int `json:"v"`
 }
 
-// importedCluster reads what an import puts in state: the live cluster's
-// inputs, and whether it manages itself. A variable so tests import without
-// a cluster.
+// importedLive is what an import reads from the live cluster: its version
+// and network, the stack it was rendered from with the control planes'
+// machines, the record of its own templates and their kinds, and the
+// connection its root credential gives (endpoint and secrets, proven).
+type importedLive struct {
+	KubernetesVersion string
+	Network           capi.NetworkConfig
+	Stack             capi.TinkerbellTalosStack
+	Machines          []capi.StackMachine
+	Recorded          map[string]capi.RecordedTemplate
+	Kinds             map[string]string
+	Hosted            connectionModel
+}
+
+// importedCluster reads what an import puts in state from the cluster conn
+// reaches: the stack the live class reads back as, checked by a re-render
+// of the cluster's own objects (design §5.4), and the root credential that
+// reaches it as its own management cluster. A variable so tests import
+// without a cluster.
 var importedCluster = func(
 	ctx context.Context,
 	conn connectionModel,
 	namespace, name string,
-) (*capi.ClusterInputs, bool, diag.Diagnostics) {
+) (*importedLive, diag.Diagnostics) {
 	var diags diag.Diagnostics
-	opened, cleanup, err := conn.open(ctx, name, time.Hour)
+	client, cleanup, d := openImportClient(ctx, conn, name)
 	defer cleanup()
-	if err != nil {
-		diags.AddError("Management cluster connection", err.Error())
-		return nil, false, diags
-	}
-	client, err := capi.NewObjectClient(opened.Cluster, capi.DefaultFieldManager)
-	if err != nil {
-		diags.AddError("Management cluster connection", err.Error())
-		return nil, false, diags
+	diags.Append(d...)
+	if diags.HasError() {
+		return nil, diags
 	}
 	live, err := capi.ReadLiveCluster(ctx, client, namespace, name)
 	if errors.Is(err, capi.ErrClusterNotFound) {
@@ -69,25 +80,58 @@ var importedCluster = func(
 				name,
 			),
 		)
-		return nil, false, diags
+		return nil, diags
 	}
 	if err != nil {
 		diags.AddError("Reading the cluster", err.Error())
-		return nil, false, diags
+		return nil, diags
 	}
-	in, err := live.Inputs()
+	stack, machines, err := live.TinkerbellTalosInputs(ctx, client)
 	if err != nil {
 		diags.AddError("Reading the cluster", err.Error())
-		return nil, false, diags
+		return nil, diags
 	}
-	self, err := capi.ManagesItself(ctx, client, namespace, name)
+	recorded, kinds, err := live.StackRecord(stack)
 	if err != nil {
-		tflog.Debug(ctx, "Could not tell whether the cluster manages itself", map[string]any{
-			"error": err.Error(),
-		})
+		diags.AddError(
+			"Imported cluster does not match its stack",
+			err.Error()+"\n\nThe first apply would render these objects otherwise. "+
+				"Bring the live objects back to what the stack renders, or leave the cluster unmanaged.",
+		)
+		return nil, diags
 	}
-	return in, self, diags
+	hosted, err := importedHosted(ctx, conn, namespace, name)
+	if err != nil {
+		diags.AddError(
+			"Cluster is not self-hosted",
+			fmt.Sprintf(
+				"Cluster %s/%s cannot be imported: %s. "+
+					"Schema 7 imports a cluster that holds its own Cluster object, reached through its root credential "+
+					"(the <name>-talos bundle or the <name>-ca key pair); "+
+					"name a kubeconfig context of the cluster itself in the import ID.",
+				namespace, name, err,
+			),
+		)
+		return nil, diags
+	}
+	in := &importedLive{
+		Network:  capi.ReadNetwork(live.Cluster),
+		Stack:    stack,
+		Machines: machines,
+		Recorded: recorded,
+		Kinds:    kinds,
+		Hosted:   hosted,
+	}
+	in.KubernetesVersion, _, _ = unstructured.NestedString(
+		live.Cluster.Object, "spec", "topology", "version",
+	)
+	return in, diags
 }
+
+// importedHosted is the root-credential connection of a cluster that
+// manages itself, found through conn and proven; an error says why there
+// is none. A variable so tests import without a cluster.
+var importedHosted = provenSelfHosted
 
 // liveClusterFor reads the live cluster the first update after an import
 // checks against. A variable so tests run without a cluster.
@@ -105,10 +149,13 @@ var liveClusterFor = func(
 	return capi.ReadLiveCluster(ctx, client, namespace, name)
 }
 
-// ImportState imports a cluster by `[namespace/]name[@<context>]` from the
-// management cluster the kubeconfig context names (KUBE_CONFIG_PATH, else
-// ~/.kube/config), reading the inputs the live cluster states. A cluster
-// that cannot be read is an import error.
+// ImportState imports a cluster by `[namespace/]name[@<context>]` through
+// the kubeconfig context the ID names (KUBE_CONFIG_PATH, else
+// ~/.kube/config), as self-hosted (design §5.4): the stack its class reads
+// back as, its control planes' machines, no management and no bootstrap,
+// phase ready, and the root credential that reaches it. A cluster that
+// cannot be read, that a re-render would change, or that does not manage
+// itself is an import error.
 func (r *clusterResource) ImportState(
 	ctx context.Context,
 	req resource.ImportStateRequest,
@@ -140,53 +187,26 @@ func (r *clusterResource) ImportState(
 		namespace = "default"
 	}
 
-	in, self, d := importedCluster(ctx, conn, namespace, name)
+	in, d := importedCluster(ctx, conn, namespace, name)
 	resp.Diagnostics.Append(d...)
 	if resp.Diagnostics.HasError() {
 		return
 	}
-	data, d := importedModel(ctx, namespace, name, in)
+	data, d := importedStackModel(ctx, namespace, name, in)
 	resp.Diagnostics.Append(d...)
-	if len(in.Recorded) > 0 || len(in.Kinds) > 0 {
-		// The class's templates keep their live names until their specs
-		// change, and the objects their kinds until the configuration names
-		// another.
-		resp.Diagnostics.Append(saveTemplateRecord(
-			ctx,
-			resp.Private,
-			&templateRecord{Current: in.Recorded, Kinds: in.Kinds},
-		)...)
-	}
-	mgmt := nullManagement()
-	mgmt.Kubernetes = conn.Kubernetes
-	data.Management, d = types.ObjectValueFrom(ctx, managementAttrTypes(), mgmt)
-	resp.Diagnostics.Append(d...)
-	resp.Diagnostics.Append(setRef(ctx, &data)...)
 	if resp.Diagnostics.HasError() {
 		return
 	}
-	// Schema 7 imports a cluster as self-hosted (design §5.4).
-	imported := nullClusterModel()
-	imported.Name, imported.Namespace = data.Name, data.Namespace
-	resp.Diagnostics.Append(setV7(ctx, &resp.State, &imported, &data)...)
+	// The cluster's templates keep their live names until their specs
+	// change, and its objects their kinds.
+	resp.Diagnostics.Append(saveTemplateRecord(
+		ctx,
+		resp.Private,
+		&templateRecord{Current: in.Recorded, Kinds: in.Kinds},
+	)...)
+	resp.Diagnostics.Append(resp.State.Set(ctx, &data)...)
 	resp.Diagnostics.Append(markImported(ctx, resp.Private)...)
-	resp.Diagnostics.Append(saveManagesItself(ctx, resp.Private, self)...)
-	if self {
-		resp.Diagnostics.AddWarning(
-			"Cluster manages itself",
-			fmt.Sprintf(
-				"Cluster %s/%s holds its own Cluster object: the import's kubeconfig context and the Cluster's kubeconfig Secret reach the same cluster. "+
-					"It is imported as externally managed, since importing a self-managed cluster is not supported yet; "+
-					"its root credential is captured into provider_secrets, so later runs and the resources built from its ref "+
-					"reach it without this kubeconfig. "+
-					"Destroying it through this resource would delete the Cluster object on the cluster itself, "+
-					"which tears down the nodes running its controllers, so a plan that destroys or replaces it is refused "+
-					"unless deletion_protection is false. A removed block with destroy = false (or terraform state rm) stops managing it.",
-				namespace,
-				name,
-			),
-		)
-	}
+	resp.Diagnostics.Append(saveManagesItself(ctx, resp.Private, true)...)
 	resp.Diagnostics.Append(
 		setIdentity(
 			ctx,
@@ -195,159 +215,201 @@ func (r *clusterResource) ImportState(
 		)...)
 }
 
-// importedModel is the state an import writes: what Create would have
-// stored for the cluster's canonical configuration. What the cluster cannot
-// state (specs, manifests, inventory, management, timeouts) is null; wait
-// is its default; status is completed by the Read that follows.
-func importedModel(
+// importedStackModel is the state an import writes: what the canonical
+// configuration of the cluster states (design §6), with the stack's
+// defaults left out, and what a finished create computes (phase ready, the
+// endpoint, the root credential, the ref).
+func importedStackModel(
 	ctx context.Context,
 	namespace, name string,
-	in *capi.ClusterInputs,
-) (clusterV6Model, diag.Diagnostics) {
+	in *importedLive,
+) (clusterResourceModel, diag.Diagnostics) {
 	var diags diag.Diagnostics
-	data := clusterV6Model{
-		Name:              types.StringValue(name),
-		Namespace:         types.StringValue(namespace),
-		Id:                types.StringValue(name),
-		KubernetesVersion: stringOrNull(in.KubernetesVersion),
-		ProviderSecrets:   types.DynamicNull(),
-		Infrastructure:    types.ObjectNull(infrastructureSpecAttrTypes()),
-		ControlPlane:      types.ObjectNull(controlPlaneSpecAttrTypes()),
-		Class:             types.ObjectNull(classAttrTypes()),
-		Variables:         types.DynamicNull(),
-		Management:        types.ObjectNull(managementAttrTypes()),
-		Ref:               types.ObjectNull(clusterRefAttrTypes()),
-		Manifests:         types.ObjectNull(manifestsAttrTypes()),
-		Inventory:         types.ObjectNull(inventoryAttrTypes()),
-		LastOperation:     lastOperationNull(),
-		Timeouts:          timeoutsNullValue(),
-	}
+	m := nullClusterModel()
+	m.ID = types.StringValue(name)
+	m.Name, m.Namespace = types.StringValue(name), types.StringValue(namespace)
+	m.KubernetesVersion = stringOrNull(in.KubernetesVersion)
+	m.Phase = types.StringValue(string(capi.PhaseReady))
+	m.Endpoint = in.Hosted.Endpoint
+	m.Timeouts = timeoutsNullValue()
 
 	var d diag.Diagnostics
-	data.Network, d = networkFromLive(ctx, in.Network)
+	s := in.Stack
+	m.Stack, d = importedStackValue(ctx, s)
+	diags.Append(d...)
+	m.Network, d = importedNetworkValue(in.Network)
+	diags.Append(d...)
+	m.Addresses, d = types.ObjectValue(addressesAttrTypes(), map[string]attr.Value{
+		"pool": types.ObjectValueMust(addressPoolAttrTypes(), map[string]attr.Value{
+			"api_group": types.StringValue(s.Addresses.APIGroup),
+			"kind":      types.StringValue(s.Addresses.Kind),
+			"name":      types.StringValue(s.Addresses.Name),
+		}),
+		"range": types.ObjectNull(addressRangeAttrTypes()),
+	})
+	diags.Append(d...)
+	m.ControlPlane, d = importedControlPlaneValue(ctx, s.ControlPlane, in.Machines)
 	diags.Append(d...)
 
-	switch {
-	case in.ClassSpec != nil:
-		data.Class, d = importedClass(ctx, in.ClassSpec)
+	secrets := map[string]string{}
+	diags.Append(in.Hosted.Secrets.ElementsAs(ctx, &secrets, false)...)
+	m.ProviderSecrets, d = providerSecretsToDynamic(ctx, secrets)
+	diags.Append(d...)
+	if diags.HasError() {
+		return m, diags
+	}
+	v6, d := v6FromV7(ctx, &m)
+	diags.Append(d...)
+	diags.Append(setRef(ctx, v6)...)
+	m.Ref = v6.Ref
+	return m, diags
+}
+
+// importedStackValue is stack.tinkerbell_talos for s: the Talos settings
+// and the install Task's actions (null when the Task names none).
+func importedStackValue(
+	ctx context.Context,
+	s capi.TinkerbellTalosStack,
+) (types.Object, diag.Diagnostics) {
+	var diags diag.Diagnostics
+	image := types.ObjectNull(talosImageAttrTypes())
+	if !reflect.DeepEqual(s.Talos.Image, capi.TalosImage{}) {
+		v, d := talosImageValue(ctx, &s.Talos.Image)
 		diags.Append(d...)
-		data.Variables, d = dynamicFromGo(mapOrNil(in.TopologyVariables))
+		image = v
+	}
+	patches := types.ListNull(types.StringType)
+	if len(s.Talos.ConfigPatches) > 0 {
+		v, d := types.ListValueFrom(ctx, types.StringType, s.Talos.ConfigPatches)
 		diags.Append(d...)
-	case in.Class != nil:
-		// A class that was not read: its name only.
-		data.Class, d = types.ObjectValueFrom(ctx, classAttrTypes(), classModel{
-			Name:         stringOrNull(in.Class.Name),
-			Variables:    types.DynamicNull(),
-			Patches:      types.DynamicNull(),
-			Workers:      types.DynamicNull(),
-			Bootstrap:    types.ObjectNull(classBootstrapAttrTypes()),
-			ControlPlane: types.ObjectNull(classControlPlaneAttrTypes()),
+		patches = v
+	}
+	talos, d := types.ObjectValue(stackTalosAttrTypes(), map[string]attr.Value{
+		"version":        stringOrNull(s.Talos.Version),
+		"image":          image,
+		"config_patches": patches,
+	})
+	diags.Append(d...)
+	actions := types.ObjectNull(tinkerbellActionsAttrTypes())
+	if s.Actions != (capi.TinkerbellActions{}) {
+		actions, d = types.ObjectValue(tinkerbellActionsAttrTypes(), map[string]attr.Value{
+			"repository": types.StringValue(s.Actions.Repository),
+			"tag":        types.StringValue(s.Actions.Tag),
 		})
 		diags.Append(d...)
 	}
-	if in.Infrastructure != "" {
-		infraSpec, d := dynamicFromGo(mapOrNil(in.InfrastructureSpec))
-		diags.Append(d...)
-		data.Infrastructure, d = types.ObjectValueFrom(
-			ctx,
-			infrastructureSpecAttrTypes(),
-			infrastructureSpecModel{
-				Provider: types.StringValue(in.Infrastructure),
-				Spec:     infraSpec,
-			},
-		)
-		diags.Append(d...)
-	}
-
-	cp := controlPlaneSpecModel{
-		Provider:       stringOrNull(in.ControlPlane),
-		Replicas:       types.Int64Null(),
-		Infrastructure: types.ObjectNull(templateRefAttrTypes()),
-		MachineSpec:    types.DynamicNull(),
-		Spec:           types.DynamicNull(),
-	}
-	if in.ControlPlaneReplicas != nil {
-		cp.Replicas = types.Int64Value(*in.ControlPlaneReplicas)
-	}
-	if in.Template != nil {
-		cp.Infrastructure = templateRefValue(in.Template.GVK, namespace, in.Template.Name)
-	}
-	if in.MachineSpec != nil {
-		cp.MachineSpec, d = dynamicFromMap(in.MachineSpec)
-		diags.Append(d...)
-	}
-	if len(in.ControlPlaneSpec) > 0 {
-		cp.Spec, d = dynamicFromMap(in.ControlPlaneSpec)
-		diags.Append(d...)
-	}
-	if !cp.Provider.IsNull() || !cp.Replicas.IsNull() || !cp.Infrastructure.IsNull() ||
-		!cp.MachineSpec.IsNull() {
-		data.ControlPlane, d = types.ObjectValueFrom(ctx, controlPlaneSpecAttrTypes(), cp)
-		diags.Append(d...)
-	}
-
-	data.Wait, d = types.ObjectValueFrom(ctx, waitAttrTypes(), waitModel{
-		Conditions: types.ListValueMust(
-			types.StringType,
-			[]attr.Value{types.StringValue(defaultWaitCondition)},
-		),
+	tinkerbell, d := types.ObjectValue(stackTinkerbellAttrTypes(), map[string]attr.Value{
+		"address": types.StringNull(),
+		"actions": actions,
 	})
 	diags.Append(d...)
-	data.Status = types.ObjectValueMust(statusAttrTypes(), map[string]attr.Value{
-		"phase":             types.StringValue(string(capi.PhaseReady)),
-		"error":             types.StringNull(),
-		"endpoint":          types.StringNull(),
-		"ca_certificate":    types.StringNull(),
-		"description":       types.StringNull(),
-		"bootstrap_cluster": types.StringNull(),
-		"conditions":        types.ListNull(types.ObjectType{AttrTypes: conditionAttrTypes()}),
+	tt, d := types.ObjectValue(tinkerbellTalosAttrTypes(), map[string]attr.Value{
+		"talos":      talos,
+		"tinkerbell": tinkerbell,
 	})
-	return data, diags
+	diags.Append(d...)
+	stack, d := types.ObjectValue(stackAttrTypes(), map[string]attr.Value{
+		"tinkerbell_talos": tt,
+		"docker_kubeadm":   types.ObjectNull(map[string]attr.Type{}),
+	})
+	diags.Append(d...)
+	return stack, diags
 }
 
-// networkFromLive is the network attribute for a live cluster's network, null
-// when the cluster sets none of it.
-func networkFromLive(ctx context.Context, net capi.NetworkConfig) (types.Object, diag.Diagnostics) {
-	var diags diag.Diagnostics
-	if net.ControlPlaneEndpoint == nil && len(net.PodCIDRs) == 0 && len(net.ServiceCIDRs) == 0 &&
-		net.ServiceDomain == "" {
-		return types.ObjectNull(clusterNetworkAttrTypes()), diags
+// importedNetworkValue is network for a live cluster's: its endpoint, pod
+// and service ranges; network.nodes is create-only and never read (B2).
+func importedNetworkValue(net capi.NetworkConfig) (types.Object, diag.Diagnostics) {
+	if net.ControlPlaneEndpoint == nil && len(net.PodCIDRs) == 0 && len(net.ServiceCIDRs) == 0 {
+		return types.ObjectNull(clusterNetworkV7AttrTypes()), nil
 	}
-	m := clusterNetworkModel{
-		ControlPlaneEndpoint: types.ObjectNull(endpointAttrTypes()),
-		Pods:                 types.ObjectNull(networkRangesAttrTypes()),
-		Services:             types.ObjectNull(networkRangesAttrTypes()),
-		ServiceDomain:        stringOrNull(net.ServiceDomain),
-	}
-	var d diag.Diagnostics
+	endpoint := types.ObjectNull(endpointAttrTypes())
 	if ep := net.ControlPlaneEndpoint; ep != nil {
 		port := types.Int64Null()
 		if ep.Port != 0 {
 			port = types.Int64Value(int64(ep.Port))
 		}
-		m.ControlPlaneEndpoint, d = types.ObjectValueFrom(ctx, endpointAttrTypes(), endpointModel{
-			Host: types.StringValue(ep.Host),
-			Port: port,
+		endpoint = types.ObjectValueMust(endpointAttrTypes(), map[string]attr.Value{
+			"host": types.StringValue(ep.Host),
+			"port": port,
+		})
+	}
+	ranges := func(cidrs []string) types.List {
+		if len(cidrs) == 0 {
+			return types.ListNull(types.StringType)
+		}
+		return cidrList(cidrs)
+	}
+	return types.ObjectValue(clusterNetworkV7AttrTypes(), map[string]attr.Value{
+		"endpoint": endpoint,
+		"pods":     ranges(net.PodCIDRs),
+		"services": ranges(net.ServiceCIDRs),
+		"nodes":    types.ObjectNull(nodeNetworkAttrTypes()),
+	})
+}
+
+// importedControlPlaneValue is control_plane for the live control plane:
+// its machines and size, and its rollout, health check and deletion bounds
+// where they are not the stack's defaults.
+func importedControlPlaneValue(
+	ctx context.Context,
+	cp capi.TinkerbellTalosControlPlane,
+	machines []capi.StackMachine,
+) (types.Object, diag.Diagnostics) {
+	var diags diag.Diagnostics
+	machinesValue, d := stackMachinesValue(ctx, machines)
+	diags.Append(d...)
+	rollout := types.ObjectNull(controlPlaneRolloutAttrTypes())
+	if cp.RolloutStrategy != defaultRolloutStrategy {
+		rollout, d = types.ObjectValue(controlPlaneRolloutAttrTypes(), map[string]attr.Value{
+			"strategy": types.StringValue(cp.RolloutStrategy),
 		})
 		diags.Append(d...)
 	}
-	ranges := func(cidrs []string) types.Object {
-		if len(cidrs) == 0 {
-			return types.ObjectNull(networkRangesAttrTypes())
-		}
-		list, d := types.ListValueFrom(ctx, types.StringType, cidrs)
+	healthCheck := types.ObjectNull(stackHealthCheckAttrTypes())
+	if !reflect.DeepEqual(cp.HealthCheck, capi.DefaultControlPlaneHealthCheck()) {
+		healthCheck, d = healthCheckValue(ctx, cp.HealthCheck)
 		diags.Append(d...)
-		obj, d := types.ObjectValueFrom(
-			ctx,
-			networkRangesAttrTypes(),
-			networkRangesModel{CIDRBlocks: list},
-		)
-		diags.Append(d...)
-		return obj
 	}
-	m.Pods = ranges(net.PodCIDRs)
-	m.Services = ranges(net.ServiceCIDRs)
-	obj, d := types.ObjectValueFrom(ctx, clusterNetworkAttrTypes(), m)
+	deletion := types.ObjectNull(stackDeletionAttrTypes())
+	if cp.Deletion != capi.DefaultDeletion() {
+		deletion, d = types.ObjectValueFrom(ctx, stackDeletionAttrTypes(), stackDeletionModel{
+			DrainTimeout:        durationValueOf(cp.Deletion.DrainTimeout.String()),
+			VolumeDetachTimeout: durationValueOf(cp.Deletion.VolumeDetachTimeout.String()),
+		})
+		diags.Append(d...)
+	}
+	obj, d := types.ObjectValue(controlPlaneV7AttrTypes(), map[string]attr.Value{
+		"machines":     machinesValue,
+		"replicas":     types.Int64Value(cp.Replicas),
+		"rollout":      rollout,
+		"health_check": healthCheck,
+		"deletion":     deletion,
+	})
+	diags.Append(d...)
+	return obj, diags
+}
+
+// healthCheckValue is a health_check attribute for hc, as readHealthCheck
+// reads it back.
+func healthCheckValue(ctx context.Context, hc capi.HealthCheck) (types.Object, diag.Diagnostics) {
+	var diags diag.Diagnostics
+	optional := func(v *int64) types.Int64 {
+		if v == nil {
+			return types.Int64Null()
+		}
+		return types.Int64Value(*v)
+	}
+	remediation, d := types.ObjectValueFrom(ctx, stackRemediationAttrTypes(), stackRemediationModel{
+		Enabled:      types.BoolValue(hc.Remediation.Enabled),
+		MaxUnhealthy: optional(hc.Remediation.MaxUnhealthy),
+		MaxInFlight:  optional(hc.Remediation.MaxInFlight),
+	})
+	diags.Append(d...)
+	obj, d := types.ObjectValueFrom(ctx, stackHealthCheckAttrTypes(), stackHealthCheckModel{
+		NodeStartupTimeout: durationValueOf(hc.NodeStartupTimeout.String()),
+		UnhealthyTimeout:   durationValueOf(hc.UnhealthyTimeout.String()),
+		Remediation:        remediation,
+	})
 	diags.Append(d...)
 	return obj, diags
 }
@@ -380,10 +442,13 @@ func clearImportMarker(ctx context.Context, w privateWriter) diag.Diagnostics {
 // is applied: render what the update would apply and refuse when it would
 // re-point the live Cluster at other objects; then re-apply the cluster as
 // the import read it (state) and take its fields over from the managers
-// that applied it before, so what the update drops is removed.
+// that applied it before, so what the update drops is removed. planned and
+// prior, the schema-7 models of plan and state, render through the stack
+// (nil: the schema-6 inputs alone).
 func (r *clusterResource) adoptImported(
 	ctx context.Context,
 	plan, state *clusterV6Model,
+	planned, prior *clusterResourceModel,
 	cp *capi.Checkpoint,
 	recorded map[string]capi.RecordedTemplate,
 	takeOver *capi.TakeOverReport,
@@ -401,6 +466,9 @@ func (r *clusterResource) adoptImported(
 	diags.Append(d...)
 	if opts != nil {
 		opts.Recorded = recorded
+		if planned != nil {
+			diags.Append(applyStackOptions(ctx, opts, planned, nil, nil)...)
+		}
 	}
 	if diags.HasError() {
 		return diags
@@ -432,6 +500,9 @@ func (r *clusterResource) adoptImported(
 	}
 	imported, d := buildCreateOptions(ctx, state)
 	diags.Append(d...)
+	if imported != nil && prior != nil {
+		diags.Append(applyStackOptions(ctx, imported, prior, nil, nil)...)
+	}
 	if diags.HasError() {
 		return diags
 	}
@@ -477,92 +548,4 @@ func boolRequiresReplaceIfRecorded() planmodifier.Bool {
 		desc,
 		desc,
 	)
-}
-
-// mapOrNil is nil for an empty map: an empty spec renders as a null one.
-func mapOrNil(m map[string]any) any {
-	if len(m) == 0 {
-		return nil
-	}
-	return m
-}
-
-// importedClass is the class block a live ClusterClass reads back as.
-func importedClass(ctx context.Context, spec *capi.ClassSpec) (types.Object, diag.Diagnostics) {
-	var diags diag.Diagnostics
-	list := func(l []any) types.Dynamic {
-		if l == nil {
-			return types.DynamicNull()
-		}
-		v, d := dynamicFromGo(l)
-		diags.Append(d...)
-		return v
-	}
-	m := classModel{
-		Name:         stringOrNull(spec.Name),
-		Variables:    list(spec.Variables),
-		Patches:      list(spec.Patches),
-		Workers:      types.DynamicNull(),
-		Bootstrap:    types.ObjectNull(classBootstrapAttrTypes()),
-		ControlPlane: types.ObjectNull(classControlPlaneAttrTypes()),
-	}
-	if spec.ControlPlaneDeletion != nil || spec.ControlPlaneHealthCheck != nil {
-		del, d := dynamicFromGo(mapOrNil(spec.ControlPlaneDeletion))
-		diags.Append(d...)
-		hc, d := dynamicFromGo(mapOrNil(spec.ControlPlaneHealthCheck))
-		diags.Append(d...)
-		cp, d := types.ObjectValue(classControlPlaneAttrTypes(), map[string]attr.Value{
-			"deletion":     del,
-			"health_check": hc,
-		})
-		diags.Append(d...)
-		m.ControlPlane = cp
-	}
-	if len(spec.Workers) > 0 {
-		workers := map[string]any{}
-		for name, w := range spec.Workers {
-			entry := map[string]any{
-				"machine_spec":   w.MachineSpec,
-				"bootstrap_spec": w.BootstrapSpec,
-			}
-			if w.FailureDomain != "" {
-				entry["failure_domain"] = w.FailureDomain
-			}
-			if len(w.Labels) > 0 {
-				entry["labels"] = toAnyMap(w.Labels)
-			}
-			if len(w.Annotations) > 0 {
-				entry["annotations"] = toAnyMap(w.Annotations)
-			}
-			if len(w.Deletion) > 0 {
-				entry["deletion"] = w.Deletion
-			}
-			if len(w.HealthCheck) > 0 {
-				entry["health_check"] = w.HealthCheck
-			}
-			workers[name] = entry
-		}
-		v, d := dynamicFromGo(workers)
-		diags.Append(d...)
-		m.Workers = v
-	}
-	if spec.BootstrapProvider != "" {
-		b, d := types.ObjectValueFrom(ctx, classBootstrapAttrTypes(), classBootstrapModel{
-			Provider: types.StringValue(spec.BootstrapProvider),
-		})
-		diags.Append(d...)
-		m.Bootstrap = b
-	}
-	obj, d := types.ObjectValueFrom(ctx, classAttrTypes(), m)
-	diags.Append(d...)
-	return obj, diags
-}
-
-// toAnyMap widens a string map.
-func toAnyMap(in map[string]string) map[string]any {
-	out := make(map[string]any, len(in))
-	for k, v := range in {
-		out[k] = v
-	}
-	return out
 }

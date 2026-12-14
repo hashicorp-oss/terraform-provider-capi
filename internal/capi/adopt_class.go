@@ -347,13 +347,8 @@ func (l *LiveCluster) recordTemplates(in *ClusterInputs) error {
 			)
 			continue
 		}
-		if keys := differingKeys(templateSpecOf(rendered), templateSpecOf(live)); len(keys) > 0 {
-			problems = append(problems, fmt.Sprintf(
-				"%s %s: re-rendering it from the imported inputs changes %s; adopting it would roll its machines",
-				live.GetKind(),
-				live.GetName(),
-				strings.Join(keys, ", "),
-			))
+		if p := templateDiffers(live, rendered); p != "" {
+			problems = append(problems, p)
 			continue
 		}
 		in.Recorded[role] = RecordedTemplate{

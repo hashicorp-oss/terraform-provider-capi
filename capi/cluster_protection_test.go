@@ -224,10 +224,10 @@ func TestImportState_RecordsThatTheClusterManagesItself(t *testing.T) {
 		t.Errorf("private state %v does not record that the cluster manages itself", private)
 	}
 
+	// Schema 7 imports self-hosted clusters only (design §5.4).
 	stubImportedCluster(t, talosTopology(), false)
-	private = importViaServer(t, "tinkerbell/talos")
-	if _, ok := private[privateKeyManagesItself]; ok {
-		t.Error("a cluster that does not manage itself is recorded as one")
+	if _, _, diags := importClusterViaServer(t); !hasError(diags) {
+		t.Error("a cluster that does not manage itself was imported")
 	}
 }
 

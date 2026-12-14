@@ -206,8 +206,11 @@ func TestClusterResource_ModifyPlan_DestroyNeedsTheBootstrapHost(t *testing.T) {
 	imported := &resource.ImportStateResponse{
 		State: tfsdk.State{Schema: schemaResp.Schema, Raw: tftypes.NewValue(typ, nil)},
 	}
-	stubImportedCluster(t, talosTopology(), false)
+	stubImportedCluster(t, talosTopology(), true)
 	r.ImportState(ctx, resource.ImportStateRequest{ID: "tinkerbell/prod"}, imported)
+	if imported.Diagnostics.HasError() {
+		t.Fatalf("import failed: %v", imported.Diagnostics)
+	}
 	// An import is self-hosted (no management); the create it stands for
 	// stopped before the move.
 	st := imported.State

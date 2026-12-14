@@ -5,6 +5,8 @@ package capi
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"sync"
 
 	"github.com/hashicorp/terraform-plugin-framework/types"
@@ -194,32 +196,52 @@ var importedConnection = func(
 }
 
 // selfHostedConnection is the endpoint-and-secrets connection to a cluster
-// that manages itself, found through conn and proven before it is returned.
+// that manages itself, found through conn and proven before it is returned
+// (provenSelfHosted); why there is none is logged.
 func selfHostedConnection(
 	ctx context.Context,
 	conn connectionModel,
 	namespace, name string,
 ) (connectionModel, bool) {
+	hosted, err := provenSelfHosted(ctx, conn, namespace, name)
+	if err != nil {
+		tflog.Debug(ctx, "Import records the connection it ran on", map[string]any{
+			"cluster": namespace + "/" + name,
+			"reason":  err.Error(),
+		})
+		return connectionModel{}, false
+	}
+	return hosted, true
+}
+
+// provenSelfHosted is the endpoint-and-secrets connection to a cluster that
+// manages itself, found through conn: its root credential and endpoint,
+// returned only once a certificate derived from them reached the cluster
+// and found it managing itself. The error says why there is none.
+func provenSelfHosted(
+	ctx context.Context,
+	conn connectionModel,
+	namespace, name string,
+) (connectionModel, error) {
 	var none connectionModel
-	skip := func(why string, err error) (connectionModel, bool) {
-		fields := map[string]any{"cluster": namespace + "/" + name, "reason": why}
+	because := func(why string, err error) (connectionModel, error) {
 		if err != nil {
-			fields["error"] = err.Error()
+			return none, fmt.Errorf("%s: %w", why, err)
 		}
-		tflog.Debug(ctx, "Import records the connection it ran on", fields)
-		return none, false
+		return none, errors.New(why)
 	}
 	if !conn.Endpoint.IsNull() {
-		return skip("it is already an endpoint with secrets", nil)
+		return because("it is already an endpoint with secrets", nil)
 	}
 	opened, cleanup, err := conn.open(ctx, name, managesItselfTimeout)
 	defer cleanup()
 	if err != nil {
-		return skip("opening it failed", err)
+		return because("opening the connection failed", err)
 	}
-	if self, err := managesItselfAt(ctx, opened.KubeconfigPath, namespace, name); err != nil ||
-		!self {
-		return skip("the cluster does not manage itself through it", err)
+	if self, err := managesItselfAt(ctx, opened.KubeconfigPath, namespace, name); err != nil {
+		return because("telling whether the cluster manages itself failed", err)
+	} else if !self {
+		return because("the cluster does not manage itself through this connection", nil)
 	}
 	secrets, err := readRootSecretsAt(
 		ctx,
@@ -229,18 +251,21 @@ func selfHostedConnection(
 		namespace,
 	)
 	if err != nil {
-		return skip("reading the root credential failed", err)
+		return because("reading the root credential failed", err)
 	}
 	if secrets = rootSecrets(secrets); len(secrets) == 0 {
-		return skip("the cluster's providers keep no root credential", nil)
+		return because("the cluster's providers keep no root credential", nil)
 	}
 	endpoint, err := clusterEndpointAt(ctx, opened.KubeconfigPath, namespace, name)
-	if err != nil || endpoint == "" {
-		return skip("the cluster declares no endpoint", err)
+	if err != nil {
+		return because("reading the cluster's endpoint failed", err)
+	}
+	if endpoint == "" {
+		return because("the cluster declares no endpoint", nil)
 	}
 	m, d := types.MapValueFrom(ctx, types.StringType, secrets)
 	if d.HasError() {
-		return skip("encoding the root credential failed", diagsError("secrets", d))
+		return because("encoding the root credential failed", diagsError("secrets", d))
 	}
 	hosted := connectionModel{
 		Kubeconfig:     types.StringNull(),
@@ -252,11 +277,15 @@ func selfHostedConnection(
 	derived, cleanupDerived, err := hosted.open(ctx, name, managesItselfTimeout)
 	defer cleanupDerived()
 	if err != nil {
-		return skip("deriving a certificate from the root credential failed", err)
+		return because("deriving a certificate from the root credential failed", err)
 	}
-	if proven, err := managesItselfAt(ctx, derived.KubeconfigPath, namespace, name); err != nil ||
-		!proven {
-		return skip("a certificate derived from the root credential did not reach it", err)
+	if proven, err := managesItselfAt(ctx, derived.KubeconfigPath, namespace, name); err != nil {
+		return because("a certificate derived from the root credential did not reach it", err)
+	} else if !proven {
+		return because(
+			"a certificate derived from the root credential reaches another cluster",
+			nil,
+		)
 	}
-	return hosted, true
+	return hosted, nil
 }

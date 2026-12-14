@@ -2070,7 +2070,9 @@ func (m *Manager) AdoptCluster(ctx context.Context, opts CreateClusterOptions) e
 // RenderCluster renders the objects CreateCluster would apply for opts on
 // the management cluster opts.ManagementKubeconfig names, without applying
 // anything: what the first update after an import compares with the live
-// cluster (see CheckAdoption).
+// cluster (see CheckAdoption). As in CreateCluster, a stack renders through
+// the management cluster's kinds and the live class's unclaimed worker
+// classes stay (B1).
 func (m *Manager) RenderCluster(
 	ctx context.Context,
 	opts CreateClusterOptions,
@@ -2080,9 +2082,17 @@ func (m *Manager) RenderCluster(
 		namespace = "default"
 	}
 	mgmt := &Cluster{Name: "management", KubeconfigPath: opts.ManagementKubeconfig}
-	generated, err := m.generator.Render(ctx, mgmt, generateOptions(opts, namespace))
+	genOpts, err := m.renderOptions(ctx, mgmt, opts, namespace)
 	if err != nil {
 		return nil, fmt.Errorf("rendering cluster %s: %w", opts.Name, err)
 	}
-	return DecodeDocuments(generated.Manifest)
+	generated, err := m.generator.Render(ctx, mgmt, genOpts)
+	if err != nil {
+		return nil, fmt.Errorf("rendering cluster %s: %w", opts.Name, err)
+	}
+	manifest, err := m.keepWorkerEntries(ctx, mgmt, generated.Manifest)
+	if err != nil {
+		return nil, fmt.Errorf("keeping the class's worker classes: %w", err)
+	}
+	return DecodeDocuments(manifest)
 }

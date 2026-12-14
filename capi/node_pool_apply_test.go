@@ -52,6 +52,7 @@ var poolKinds = []schema.GroupVersionKind{
 	{Group: "bootstrap.cluster.x-k8s.io", Version: "v1beta1", Kind: "TalosConfigTemplate"},
 	{Group: "controlplane.cluster.x-k8s.io", Version: "v1beta1", Kind: "TalosControlPlaneTemplate"},
 	{Group: "tinkerbell.org", Version: "v1alpha2", Kind: "Hardware"},
+	{Group: "tinkerbell.org", Version: "v1alpha2", Kind: "Task"},
 	{Group: "", Version: "v1", Kind: "Secret"},
 }
 

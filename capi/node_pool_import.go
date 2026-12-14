@@ -5,15 +5,12 @@ package capi
 
 import (
 	"context"
-	"encoding/base64"
-	"errors"
 	"fmt"
 
 	"github.com/hashicorp/terraform-plugin-framework/diag"
 	"github.com/hashicorp/terraform-plugin-framework/resource"
 	"github.com/hashicorp/terraform-plugin-framework/types"
 	"github.com/tinkerbell-community/terraform-provider-capi/internal/capi"
-	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 )
 
 // ImportState imports a pool by namespace/cluster/<topology entry>, on the
@@ -151,18 +148,31 @@ func importedMachines(
 	client *capi.ObjectClient,
 	namespace, variant string,
 ) (types.Map, error) {
-	elem := types.ObjectType{AttrTypes: stackMachineAttrTypes()}
-	list, err := client.List(ctx, hardwareV1alpha2, namespace, fmt.Sprintf(
+	machines, err := capi.ReadStackMachines(ctx, client, namespace, fmt.Sprintf(
 		"tinkerbell.org/role=worker,tinkerbell.org/variant=%s", variant))
 	if err != nil {
-		return types.MapNull(elem), fmt.Errorf("listing Hardware of variant %s: %w", variant, err)
+		return types.MapNull(types.ObjectType{AttrTypes: stackMachineAttrTypes()}), err
 	}
-	if len(list) == 0 {
-		return types.MapNull(elem), nil
+	m, d := stackMachinesValue(ctx, machines)
+	if d.HasError() {
+		return m, diagsError("machines", d)
+	}
+	return m, nil
+}
+
+// stackMachinesValue is a machines map for machines read back from their
+// Hardware (null for none): no password and no credentials_version.
+func stackMachinesValue(
+	ctx context.Context,
+	machines []capi.StackMachine,
+) (types.Map, diag.Diagnostics) {
+	var diags diag.Diagnostics
+	elem := types.ObjectType{AttrTypes: stackMachineAttrTypes()}
+	if len(machines) == 0 {
+		return types.MapNull(elem), diags
 	}
 	out := map[string]stackMachineModel{}
-	for i := range list {
-		sm, secret := capi.StackMachineFromLive(&list[i])
+	for _, sm := range machines {
 		model := stackMachineModel{
 			MAC:        stringOrNull(sm.MAC),
 			IP:         stringOrNull(sm.IP),
@@ -173,10 +183,6 @@ func importedMachines(
 			BMC:        types.ObjectNull(stackBMCAttrTypes()),
 		}
 		if sm.BMC != nil {
-			username, err := bmcUsername(ctx, client, namespace, secret)
-			if err != nil {
-				return types.MapNull(elem), err
-			}
 			port := types.Int64Null()
 			if sm.BMC.Port > 0 {
 				port = types.Int64Value(sm.BMC.Port)
@@ -187,47 +193,18 @@ func importedMachines(
 				Protocol:           types.StringValue(sm.BMC.Protocol),
 				InsecureTLS:        types.BoolValue(sm.BMC.InsecureTLS),
 				BootMode:           stringOrNull(sm.BMC.BootMode),
-				Username:           stringOrNull(username),
+				Username:           stringOrNull(sm.BMC.Username),
 				PasswordWO:         types.StringNull(),
 				CredentialsVersion: types.Int64Null(),
 			})
-			if d.HasError() {
-				return types.MapNull(elem), diagsError("machines", d)
-			}
+			diags.Append(d...)
 			model.BMC = bmc
 		}
 		out[sm.Name] = model
 	}
-	v, d := types.MapValueFrom(ctx, elem, out)
-	if d.HasError() {
-		return types.MapNull(elem), diagsError("machines", d)
-	}
-	return v, nil
-}
-
-// bmcUsername reads the username out of a machine's BMC Secret; "" when it
-// has none or the Secret is gone. The password is never read.
-func bmcUsername(
-	ctx context.Context,
-	client *capi.ObjectClient,
-	namespace, secret string,
-) (string, error) {
-	if secret == "" {
-		return "", nil
-	}
-	obj, err := client.Get(ctx, secretV1, namespace, secret)
-	if errors.Is(err, capi.ErrObjectNotFound) {
-		return "", nil
-	}
-	if err != nil {
-		return "", fmt.Errorf("reading Secret %s/%s: %w", namespace, secret, err)
-	}
-	encoded, _, _ := unstructured.NestedString(obj.Object, "data", "username")
-	raw, err := base64.StdEncoding.DecodeString(encoded)
-	if err != nil {
-		return "", fmt.Errorf("the username in Secret %s/%s is not base64", namespace, secret)
-	}
-	return string(raw), nil
+	m, d := types.MapValueFrom(ctx, elem, out)
+	diags.Append(d...)
+	return m, diags
 }
 
 // poolTalosValue is the talos attribute of a pool's overrides; null when
