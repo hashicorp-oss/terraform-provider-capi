@@ -155,19 +155,19 @@ func TestTimeoutsOnlyPlan(t *testing.T) {
 }
 
 // capi_cluster too: a finished cluster whose `timeouts` alone change plans
-// nothing else, provider_secrets (null on an external cluster, so unknown
-// by its own plan modifier) and last_operation included, and the update
+// nothing else, provider_secrets included (null on an external cluster, so
+// unknown by its own plan modifier), and the update
 // that follows is the one that applies nothing (tuningOnlyUpdate).
 func TestTimeoutsOnly_Cluster(t *testing.T) {
 	ctx := context.Background()
 	stored := storedExternalCluster(t)
-	// As an apply stores it: the schema's default, not the fixture's null.
+	// As an apply stores it: replicas planned from the machines (none: 1).
 	prior := setAt(
 		t,
 		ctx,
 		clusterState(t, ctx, &stored),
-		path.Root("management").AtName("self_managed"),
-		types.BoolValue(false),
+		path.Root("control_plane").AtName("replicas"),
+		types.Int64Value(1),
 	)
 	s := schemaOf(t, NewClusterResource())
 	config := withTimeouts(t, s, configOf(t, s, prior.Raw), "90m", false)

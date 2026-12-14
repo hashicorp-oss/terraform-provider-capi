@@ -30,7 +30,7 @@ import (
 // with. Only a cluster whose create finished (phase ready) is the truth.
 func refreshInputs(
 	ctx context.Context,
-	data *clusterResourceModel,
+	data *clusterV6Model,
 	live *capi.LiveInputs,
 ) diag.Diagnostics {
 	var diags diag.Diagnostics
@@ -51,7 +51,7 @@ func refreshInputs(
 // control plane disagrees with; an unset one is the controller's default.
 func refreshControlPlaneReplicas(
 	ctx context.Context,
-	data *clusterResourceModel,
+	data *clusterV6Model,
 	live *capi.LiveInputs,
 ) diag.Diagnostics {
 	var diags diag.Diagnostics
@@ -79,7 +79,7 @@ func refreshControlPlaneReplicas(
 // null stay null.
 func refreshNetwork(
 	ctx context.Context,
-	data *clusterResourceModel,
+	data *clusterV6Model,
 	live capi.NetworkConfig,
 ) diag.Diagnostics {
 	var diags diag.Diagnostics
@@ -146,7 +146,7 @@ func stringOf(v attr.Value) types.String {
 // disagrees with, projected onto the configured names: a variable the class
 // defaulted into spec.topology.variables is not drift, one the
 // configuration sets and the Cluster lost or changed is.
-func refreshVariables(data *clusterResourceModel, live *capi.LiveInputs) diag.Diagnostics {
+func refreshVariables(data *clusterV6Model, live *capi.LiveInputs) diag.Diagnostics {
 	var diags diag.Diagnostics
 	if !live.Topology || data.Variables.IsNull() || data.Variables.IsUnknown() {
 		return diags

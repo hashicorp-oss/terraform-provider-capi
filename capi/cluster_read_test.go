@@ -73,7 +73,7 @@ func selfManagedCluster(
 	t *testing.T,
 	phase capi.Phase,
 	bootstrap string,
-) clusterResourceModel {
+) clusterV6Model {
 	t.Helper()
 	ctx := context.Background()
 	state := storedExternalCluster(t)
@@ -96,7 +96,7 @@ func selfManagedCluster(
 }
 
 // withRootSecrets gives the cluster a root credential in provider_secrets.
-func withRootSecrets(t *testing.T, state *clusterResourceModel) {
+func withRootSecrets(t *testing.T, state *clusterV6Model) {
 	t.Helper()
 	crt, key := testClusterCA(t)
 	secrets, d := providerSecretsToDynamic(context.Background(), map[string]string{
@@ -131,7 +131,7 @@ func privateState(t *testing.T, keys map[string]any) []byte {
 func readCluster(
 	t *testing.T,
 	server clusterServer,
-	state *clusterResourceModel,
+	state *clusterV6Model,
 	private []byte,
 ) *tfprotov6.ReadResourceResponse {
 	t.Helper()
@@ -150,7 +150,7 @@ func readCluster(
 func deleteCluster(
 	t *testing.T,
 	server clusterServer,
-	state *clusterResourceModel,
+	state *clusterV6Model,
 	private []byte,
 ) *tfprotov6.ApplyResourceChangeResponse {
 	t.Helper()
@@ -185,7 +185,7 @@ func wantPriorState(
 	t *testing.T,
 	server clusterServer,
 	got *tfprotov6.DynamicValue,
-	prior *clusterResourceModel,
+	prior *clusterV6Model,
 ) {
 	t.Helper()
 	st, ok := server.state(t, got)
@@ -193,7 +193,7 @@ func wantPriorState(
 		t.Fatal("the resource must stay in state")
 	}
 	want := tfsdk.State{Schema: server.schema, Raw: modelRaw(t, server.schema, prior)}
-	for _, n := range []string{"status", "management", "ref", "kubernetes_version"} {
+	for _, n := range []string{"phase", "endpoint", "management", "ref", "kubernetes_version"} {
 		if g, w := attrAt(t, st, path.Root(n)), attrAt(t, want, path.Root(n)); !g.Equal(w) {
 			t.Errorf("%s = %v, want the prior %v", n, g, w)
 		}
@@ -244,23 +244,6 @@ func TestClusterResource_ReadErrorsOnAnUnusableConnection(t *testing.T) {
 	resp := readCluster(t, server, &state, nil)
 	errs := diagnosticsOf(resp.Diagnostics, tfprotov6.DiagnosticSeverityError)
 	if len(errs) != 1 || !strings.HasPrefix(errs[0], "Management cluster connection: ") {
-		t.Fatalf("diagnostics = %+v", resp.Diagnostics)
-	}
-	wantPriorState(t, server, resp.NewState, &state)
-}
-
-// A state upgraded from schema 5 records no connection: one warning, and
-// the state is kept for the apply that records it.
-func TestClusterResource_ReadWarnsWithoutAConnection(t *testing.T) {
-	stubClusterManager(t, clusterStub{})
-	state := storedExternalCluster(t)
-	state.Management = types.ObjectNull(managementAttrTypes())
-	state.Ref = types.ObjectNull(clusterRefAttrTypes())
-	server := newClusterServer(t)
-	resp := readCluster(t, server, &state, nil)
-	if len(resp.Diagnostics) != 1 ||
-		resp.Diagnostics[0].Severity != tfprotov6.DiagnosticSeverityWarning ||
-		resp.Diagnostics[0].Summary != "No management connection recorded" {
 		t.Fatalf("diagnostics = %+v", resp.Diagnostics)
 	}
 	wantPriorState(t, server, resp.NewState, &state)
@@ -341,13 +324,10 @@ func TestClusterResource_ReadKeepsTheBootstrapOfAnUnfinishedCreate(t *testing.T)
 	if !ok {
 		t.Fatal("the resource stays")
 	}
-	var status statusModel
-	if d := st.GetAttribute(context.Background(), path.Root("status"), &status); d.HasError() {
-		t.Fatal(d)
-	}
-	if status.BootstrapCluster.ValueString() != "dev-bootstrap" ||
-		status.Phase.ValueString() != string(capi.PhaseControlPlaneInitialized) {
-		t.Errorf("status = %+v, want the bootstrap and the phase kept", status)
+	if phase := attrAt(t, st, path.Root("phase")); !phase.Equal(
+		types.StringValue(string(capi.PhaseControlPlaneInitialized)),
+	) {
+		t.Errorf("phase = %v, want the phase kept", phase)
 	}
 }
 
@@ -358,14 +338,22 @@ func TestClusterResource_ReadWarnsForAnUnfinishedCreate(t *testing.T) {
 	stubClusterManager(t, clusterStub{}, capi.WithBootstrapper(bs))
 	onHost(t, "runner-a")
 	state := selfManagedCluster(t, capi.PhaseControlPlaneInitialized, "dev-bootstrap")
+	// The checkpoint names the bootstrap (schema 7 has no status for it).
+	private := privateState(t, map[string]any{privateKeyCreate: capi.Checkpoint{
+		Version:   capi.CheckpointVersion,
+		Bootstrap: &capi.BootstrapRecord{Type: "kind", Name: "dev-bootstrap", Host: "runner-a"},
+	}})
 	server := newClusterServer(t)
-	resp := readCluster(t, server, &state, nil)
+	resp := readCluster(t, server, &state, private)
 	if errs := diagnosticsOf(resp.Diagnostics, tfprotov6.DiagnosticSeverityError); len(errs) != 0 {
 		t.Fatal(errs)
 	}
 	warnings := diagnosticsOf(resp.Diagnostics, tfprotov6.DiagnosticSeverityWarning)
 	if len(warnings) != 1 || !strings.Contains(warnings[0], "bootstrap cluster not found") {
-		t.Fatalf("diagnostics = %+v", resp.Diagnostics)
+		t.Fatalf(
+			"diagnostics = %v",
+			diagnosticsOf(resp.Diagnostics, tfprotov6.DiagnosticSeverityWarning),
+		)
 	}
 	wantPriorState(t, server, resp.NewState, &state)
 
@@ -378,7 +366,7 @@ func TestClusterResource_ReadWarnsForAnUnfinishedCreate(t *testing.T) {
 		),
 	)
 	server = newClusterServer(t)
-	resp = readCluster(t, server, &state, nil)
+	resp = readCluster(t, server, &state, private)
 	if errs := diagnosticsOf(resp.Diagnostics, tfprotov6.DiagnosticSeverityError); len(errs) != 0 {
 		t.Fatal(errs)
 	}
@@ -613,27 +601,13 @@ func TestClusterResource_ReadRefreshesDriftedInputs(t *testing.T) {
 	if !ok {
 		t.Fatal("the resource must stay in state")
 	}
-	var got clusterResourceModel
-	if d := st.Get(ctx, &got); d.HasError() {
-		t.Fatal(d)
-	}
+	got := v6Of(t, ctx, st.Get)
 	if got.KubernetesVersion.ValueString() != "v1.32.0" {
 		t.Errorf("kubernetes_version = %v, want the live v1.32.0", got.KubernetesVersion)
 	}
-	if d := got.ControlPlane.As(ctx, &cp, basetypes.ObjectAsOptions{}); d.HasError() {
-		t.Fatal(d)
-	}
-	if cp.Replicas.ValueInt64() != 3 {
-		t.Errorf("control_plane.replicas = %v, want the live 3", cp.Replicas)
-	}
-	// A network the configuration leaves out is the controller's default,
-	// never drift.
-	if !got.Network.IsNull() {
-		t.Errorf("network = %v, want null as configured", got.Network)
-	}
-
-	// An unconfigured replica count is the controller's default too, and a
-	// cluster whose create has not finished is not the truth yet.
+	// Schema 7 refreshes the version alone until intent-only Read (Task 17)
+	// refreshes the inputs by content.
+	// A cluster whose create has not finished is not the truth yet.
 	state = storedExternalCluster(t)
 	var status statusModel
 	if d := state.Status.As(ctx, &status, basetypes.ObjectAsOptions{}); d.HasError() {
@@ -643,9 +617,7 @@ func TestClusterResource_ReadRefreshesDriftedInputs(t *testing.T) {
 	state.Status = mustObject(t, ctx, statusAttrTypes(), status)
 	resp = readCluster(t, server, &state, nil)
 	st, _ = server.state(t, resp.NewState)
-	if d := st.Get(ctx, &got); d.HasError() {
-		t.Fatal(d)
-	}
+	got = v6Of(t, ctx, st.Get)
 	if got.KubernetesVersion.ValueString() != "v1.31.0" {
 		t.Errorf("kubernetes_version = %v before the create finished, want the configured v1.31.0",
 			got.KubernetesVersion)

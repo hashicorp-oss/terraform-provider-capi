@@ -99,7 +99,7 @@ func saveManagesItself(ctx context.Context, w privateWriter, self bool) diag.Dia
 func recordManagesItself(
 	ctx context.Context,
 	w privateWriter,
-	data *clusterResourceModel,
+	data *clusterV6Model,
 	kubeconfig string,
 ) (self, known bool, diags diag.Diagnostics) {
 	if mgmt, _ := extractManagement(ctx, data); mgmt != nil && mgmt.SelfManaged.ValueBool() {
@@ -147,7 +147,7 @@ func recordedManagesItself(ctx context.Context, r privateReader) (bool, diag.Dia
 // because change), or returns "" when it may.
 func deletionRefusal(
 	ctx context.Context,
-	state *clusterResourceModel,
+	state *clusterV6Model,
 	r privateReader,
 	verb string,
 	because path.Paths,
@@ -419,19 +419,14 @@ func listReplace(
 }
 
 // controlPlaneInputs are the attributes the control plane's machines are
-// built from: the version, the machine template and control-plane template
-// specs (or the referenced template), the class variables and patches that
-// patch them, the topology variables, and the control-plane provider's
-// resource_config, which merges under control_plane.spec.
+// built from: the version, the stack's Talos, the rollout, the overrides
+// that merge into the templates, and the control-plane provider entry.
 var controlPlaneInputs = []path.Path{
 	path.Root("kubernetes_version"),
-	path.Root("control_plane").AtName("machine_spec"),
-	path.Root("control_plane").AtName("spec"),
-	path.Root("control_plane").AtName("infrastructure"),
-	path.Root("class").AtName("variables"),
-	path.Root("class").AtName("patches"),
-	path.Root("variables"),
-	path.Root("management").AtName("providers").AtName("control_plane"),
+	path.Root("stack").AtName("tinkerbell_talos").AtName("talos"),
+	path.Root("control_plane").AtName("rollout"),
+	path.Root("overrides"),
+	path.Root("providers").AtName("control_plane"),
 }
 
 // changedControlPlaneInputs names the control-plane inputs an update

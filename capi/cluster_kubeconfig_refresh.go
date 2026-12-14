@@ -32,7 +32,7 @@ const kubeconfigExpiryWarning = 30 * 24 * time.Hour
 func refreshCheckpointKubeconfig(
 	ctx context.Context,
 	w privateWriter,
-	data *clusterResourceModel,
+	data *clusterV6Model,
 	cp *capi.Checkpoint,
 	kubeconfigPath string,
 	selfManaged bool,

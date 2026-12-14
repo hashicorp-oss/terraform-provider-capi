@@ -5,8 +5,6 @@ package capi
 
 import (
 	"context"
-	"encoding/json"
-	"strings"
 	"testing"
 
 	"github.com/hashicorp/terraform-plugin-framework/types"
@@ -125,19 +123,5 @@ func TestParseImportID(t *testing.T) {
 		if k != want[0] || ns != want[1] || name != want[2] {
 			t.Errorf("%q → %q %q %q, want %v", id, k, ns, name, want)
 		}
-	}
-}
-
-func TestUpgradeInventoryAndAddonsJSON_AddsUninstall(t *testing.T) {
-	raw := []byte(`{"name":"x","management":{"kubeconfig":null,"bootstrap":null,"addons":null}}`)
-	var state map[string]json.RawMessage
-	if err := json.Unmarshal(raw, &state); err != nil {
-		t.Fatal(err)
-	}
-	if err := upgradeInventoryAndAddonsJSON(state); err != nil {
-		t.Fatal(err)
-	}
-	if !strings.Contains(string(state["management"]), `"uninstall":false`) {
-		t.Errorf("management.uninstall must default to false: %s", state["management"])
 	}
 }

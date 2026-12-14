@@ -111,7 +111,7 @@ func TestValidateAddonsModel_RejectsBadEntries(t *testing.T) {
 }
 
 // runFullValidate runs the resource's lifecycle validation.
-func runFullValidate(t *testing.T, data *clusterResourceModel) (diags diag.Diagnostics) {
+func runFullValidate(t *testing.T, data *clusterV6Model) (diags diag.Diagnostics) {
 	t.Helper()
 	r := &clusterResource{}
 	r.validateLifecycleConfig(context.Background(), data, &diags)

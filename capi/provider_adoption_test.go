@@ -8,11 +8,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/hashicorp/terraform-plugin-framework/path"
-	"github.com/hashicorp/terraform-plugin-framework/resource/schema/planmodifier"
-	"github.com/hashicorp/terraform-plugin-framework/tfsdk"
 	"github.com/hashicorp/terraform-plugin-framework/types"
-	"github.com/hashicorp/terraform-plugin-go/tftypes"
 	"github.com/tinkerbell-community/terraform-provider-capi/internal/capi"
 )
 
@@ -100,7 +96,7 @@ func externalWith(
 	ctx context.Context,
 	uninstall bool,
 	entries map[string]map[string]providerModel,
-) *clusterResourceModel {
+) *clusterV6Model {
 	t.Helper()
 	data := baseModel(t, ctx)
 	m := managementModel{
@@ -128,7 +124,7 @@ func TestExternalProviderPlan(t *testing.T) {
 	ctx := context.Background()
 	helm := map[string]providerModel{"helm": versioned("v0.6.0")}
 	cases := map[string]struct {
-		state, plan *clusterResourceModel
+		state, plan *clusterV6Model
 		skip        bool
 		upgrade     []string
 		warning     string
@@ -259,50 +255,5 @@ func TestClusterResource_ExternalWithoutProviders_NeverTouchesInventory(t *testi
 	if fake.installedCalls != 0 || len(fake.inits)+len(fake.upgrades)+len(fake.uninstalls) != 0 {
 		t.Errorf("installer touched: installed %d, inits %d, upgrades %d, uninstalls %d",
 			fake.installedCalls, len(fake.inits), len(fake.upgrades), len(fake.uninstalls))
-	}
-}
-
-// A structural provider-map change replaces a self-managed cluster (its
-// providers are its own), never one on an existing management cluster.
-func TestProviderMapRequiresReplace_ExternalInPlace(t *testing.T) {
-	ctx := context.Background()
-	s := currentSchema(t, ctx)
-	tink := map[string]providerModel{"tinkerbell": nullProviderModel()}
-	docker := map[string]providerModel{"docker": nullProviderModel()}
-	run := func(data *clusterResourceModel) bool {
-		t.Helper()
-		st := tfsdk.State{Schema: s, Raw: tftypes.NewValue(s.Type().TerraformType(ctx), nil)}
-		if d := st.Set(ctx, data); d.HasError() {
-			t.Fatal(d)
-		}
-		req := planmodifier.MapRequest{
-			Path:       path.Root("management").AtName("providers").AtName("infrastructure"),
-			Plan:       tfsdk.Plan{Schema: s, Raw: st.Raw},
-			State:      tfsdk.State{Schema: s, Raw: st.Raw},
-			StateValue: mustProviderMap(t, ctx, tink),
-			PlanValue:  mustProviderMap(t, ctx, docker),
-		}
-		resp := &planmodifier.MapResponse{PlanValue: req.PlanValue}
-		providerMapRequiresReplace().PlanModifyMap(ctx, req, resp)
-		return resp.RequiresReplace
-	}
-	if run(
-		externalWith(t, ctx, false, map[string]map[string]providerModel{"infrastructure": docker}),
-	) {
-		t.Error("an external cluster's provider listing changes in place")
-	}
-	self := baseModel(t, ctx)
-	self.Management = selfManagedWith(
-		t,
-		ctx,
-		providersValue(
-			t,
-			ctx,
-			map[string]types.Map{"infrastructure": mustProviderMap(t, ctx, docker)},
-		),
-		types.ObjectNull(managementBootstrapAttrTypes()),
-	)
-	if !run(self) {
-		t.Error("a self-managed cluster's infrastructure change replaces it")
 	}
 }

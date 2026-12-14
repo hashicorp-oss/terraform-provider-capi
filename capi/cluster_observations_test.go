@@ -6,9 +6,9 @@ package capi
 import (
 	"context"
 	"errors"
-	"strings"
 	"testing"
 
+	"github.com/hashicorp/terraform-plugin-framework/attr"
 	"github.com/hashicorp/terraform-plugin-framework/path"
 	"github.com/hashicorp/terraform-plugin-framework/provider"
 	"github.com/hashicorp/terraform-plugin-framework/providerserver"
@@ -222,7 +222,7 @@ func stubClusterManager(t *testing.T, stub clusterStub, extra ...capi.ManagerOpt
 
 // storedExternalCluster is the state of a ready docker/kubeadm cluster on
 // an external management cluster (management.kubeconfig).
-func storedExternalCluster(t *testing.T) clusterResourceModel {
+func storedExternalCluster(t *testing.T) clusterV6Model {
 	t.Helper()
 	ctx := context.Background()
 	r := &clusterResource{}
@@ -246,11 +246,7 @@ func storedExternalCluster(t *testing.T) clusterResourceModel {
 			setting{path.Root("control_plane").AtName("infrastructure").AtName(k), v},
 		)
 	}
-	s := currentSchema(t, ctx)
-	var state clusterResourceModel
-	if d := (tfsdk.Plan{Schema: s, Raw: configValue(t, sets...)}).Get(ctx, &state); d.HasError() {
-		t.Fatal(d)
-	}
+	state := v6ConfigModel(t, sets...)
 	state.Id = types.StringValue("dev")
 	r.ensureManagementComputed(ctx, &state)
 	r.ensureWaitComputed(ctx, &state)
@@ -302,11 +298,11 @@ func newClusterServer(t *testing.T) clusterServer {
 	return clusterServer{ProviderServer: server, schema: s, typ: s.Type().TerraformType(ctx)}
 }
 
-func (c clusterServer) dv(t *testing.T, m *clusterResourceModel) *tfprotov6.DynamicValue {
+func (c clusterServer) dv(t *testing.T, m *clusterV6Model) *tfprotov6.DynamicValue {
 	t.Helper()
 	raw := tftypes.NewValue(c.typ, nil)
 	if m != nil {
-		raw = modelRaw(t, c.schema, m)
+		raw = modelRaw(t, c.schema, v7Model(t, context.Background(), m))
 	}
 	d, err := tfprotov6.NewDynamicValue(c.typ, raw)
 	if err != nil {
@@ -331,7 +327,7 @@ func (c clusterServer) state(t *testing.T, v *tfprotov6.DynamicValue) (tfsdk.Sta
 // updateCluster runs capi_cluster's Update through the provider server (so
 // private state is real), from a stored, ready external cluster to a
 // Kubernetes version change, on a stubbed manager.
-func updateCluster(t *testing.T, stub clusterStub) (clusterResourceModel, clusterUpdate) {
+func updateCluster(t *testing.T, stub clusterStub) (clusterV6Model, clusterUpdate) {
 	t.Helper()
 	ctx := context.Background()
 	stubClusterManager(t, stub)
@@ -339,7 +335,6 @@ func updateCluster(t *testing.T, stub clusterStub) (clusterResourceModel, cluste
 
 	plan := state
 	plan.KubernetesVersion = types.StringValue("v1.32.0")
-	plan.LastOperation = types.ObjectUnknown(lastOperationAttrTypes())
 
 	server := newClusterServer(t)
 	resp, err := server.ApplyResourceChange(ctx, &tfprotov6.ApplyResourceChangeRequest{
@@ -355,8 +350,8 @@ func updateCluster(t *testing.T, stub clusterStub) (clusterResourceModel, cluste
 	return state, clusterUpdate{State: st, Diagnostics: resp.Diagnostics}
 }
 
-// The planned (prior) status comes back exactly, the stale description
-// included, and the readiness wait is in last_operation.
+// The planned (prior) phase and endpoint come back exactly, with the ref
+// derived from them.
 func TestClusterResource_UpdateReturnsThePlannedStatus(t *testing.T) {
 	state, resp := updateCluster(t, clusterStub{})
 	if resp.hasError() {
@@ -365,31 +360,24 @@ func TestClusterResource_UpdateReturnsThePlannedStatus(t *testing.T) {
 		}
 		t.FailNow()
 	}
-	if got := attrAt(t, resp.State, path.Root("status")); !got.Equal(state.Status) {
-		t.Errorf("status = %v, want the planned %v", got, state.Status)
+	planned := v7Model(t, context.Background(), &state)
+	for name, want := range map[string]attr.Value{
+		"phase":    planned.Phase,
+		"endpoint": planned.Endpoint,
+		"ref":      planned.Ref,
+	} {
+		if got := attrAt(t, resp.State, path.Root(name)); !got.Equal(want) {
+			t.Errorf("%s = %v, want the planned %v", name, got, want)
+		}
 	}
 	if v := attrAt(t, resp.State, path.Root("kubernetes_version")); !v.Equal(
 		types.StringValue("v1.32.0"),
 	) {
 		t.Errorf("kubernetes_version = %v", v)
 	}
-	if v := attrAt(t, resp.State, path.Root("ref")); !v.Equal(state.Ref) {
-		t.Errorf("ref = %v, want the planned %v", v, state.Ref)
-	}
-	lo := lastOperationOf(t, resp.State)
-	if lo.Action.ValueString() != operationUpdate || lo.Outcome.ValueString() != outcomeSucceeded {
-		t.Errorf("last_operation = %v/%v", lo.Action, lo.Outcome)
-	}
-	var waits []operationWaitModel
-	lo.Waits.ElementsAs(context.Background(), &waits, false)
-	if len(waits) != 1 || waits[0].Target.ValueString() != "Cluster default/dev" ||
-		waits[0].Outcome.ValueString() != capi.WaitSucceeded {
-		t.Errorf("waits = %+v", waits)
-	}
 }
 
-// A failed update saves the prior state, its version included, with the
-// failure and the wait that failed in last_operation.
+// A failed update saves the prior state, its version included.
 func TestClusterResource_FailedUpdateKeepsThePriorState(t *testing.T) {
 	state, resp := updateCluster(t, clusterStub{
 		waitErr: capi.MarkTimedOut(errors.New("Cluster default/dev did not reach [Available]")),
@@ -402,23 +390,9 @@ func TestClusterResource_FailedUpdateKeepsThePriorState(t *testing.T) {
 	) {
 		t.Errorf("kubernetes_version = %v, want the prior %v", v, state.KubernetesVersion)
 	}
-	if v := attrAt(t, resp.State, path.Root("status")); !v.Equal(state.Status) {
-		t.Errorf("status = %v, want the prior", v)
-	}
-	lo := lastOperationOf(t, resp.State)
-	if lo.Outcome.ValueString() != outcomeFailed {
-		t.Errorf("outcome = %v", lo.Outcome)
-	}
-	ctx := context.Background()
-	var waits []operationWaitModel
-	lo.Waits.ElementsAs(ctx, &waits, false)
-	if len(waits) != 1 || waits[0].Outcome.ValueString() != capi.WaitTimedOut {
-		t.Errorf("waits = %+v", waits)
-	}
-	var failures []operationFailureModel
-	lo.Failures.ElementsAs(ctx, &failures, false)
-	if len(failures) != 1 || failures[0].Object.ValueString() != "Cluster default/dev" ||
-		!strings.HasPrefix(failures[0].Reason.ValueString(), "stopped at phase ") {
-		t.Errorf("failures = %+v", failures)
+	if v := attrAt(t, resp.State, path.Root("phase")); !v.Equal(
+		types.StringValue(string(capi.PhaseReady)),
+	) {
+		t.Errorf("phase = %v, want the prior", v)
 	}
 }

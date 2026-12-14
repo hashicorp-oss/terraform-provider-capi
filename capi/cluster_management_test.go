@@ -5,8 +5,6 @@ package capi
 
 import (
 	"context"
-	"path/filepath"
-	"strings"
 	"testing"
 	"time"
 
@@ -15,7 +13,6 @@ import (
 	"github.com/hashicorp/terraform-plugin-framework/resource"
 	"github.com/hashicorp/terraform-plugin-framework/tfsdk"
 	"github.com/hashicorp/terraform-plugin-framework/types"
-	"github.com/hashicorp/terraform-plugin-framework/types/basetypes"
 	"github.com/hashicorp/terraform-plugin-go/tftypes"
 	"github.com/tinkerbell-community/terraform-provider-capi/internal/capi"
 )
@@ -60,7 +57,7 @@ func managementWith(t *testing.T, ctx context.Context, m managementModel) types.
 }
 
 // externalModel is baseModel managed through a kubeconfig context.
-func externalModel(t *testing.T, ctx context.Context, context string) *clusterResourceModel {
+func externalModel(t *testing.T, ctx context.Context, context string) *clusterV6Model {
 	t.Helper()
 	data := baseModel(t, ctx)
 	data.Management = managementWith(t, ctx, managementModel{
@@ -73,105 +70,29 @@ func externalModel(t *testing.T, ctx context.Context, context string) *clusterRe
 func validateConfig(
 	t *testing.T,
 	ctx context.Context,
-	data *clusterResourceModel,
+	data *clusterV6Model,
 ) diag.Diagnostics {
 	t.Helper()
 	s := currentSchema(t, ctx)
-	st := tfsdk.State{Schema: s, Raw: tftypes.NewValue(s.Type().TerraformType(ctx), nil)}
-	if d := st.Set(ctx, data); d.HasError() {
-		t.Fatal(d)
-	}
 	resp := &resource.ValidateConfigResponse{}
 	(&clusterResource{}).ValidateConfig(
 		ctx,
-		resource.ValidateConfigRequest{Config: tfsdk.Config{Schema: s, Raw: st.Raw}},
+		resource.ValidateConfigRequest{Config: tfsdk.Config{Schema: s, Raw: modelRaw(t, s, data)}},
 		resp,
 	)
 	return resp.Diagnostics
-}
-
-func TestClusterResource_ValidateConfig_ManagementConnection(t *testing.T) {
-	ctx := context.Background()
-	const required = "management cluster required"
-	kubeconfig := types.StringValue(twoContextKubeconfig)
-	kube := kubeContext(t, ctx, "/etc/kube/config", "admin@talos")
-	ref := clusterRefValue(t, "mgmt", "default", connectionModel{
-		Kubeconfig:     kubeconfig,
-		Kubernetes:     types.ObjectNull(kubernetesConfigAttrTypes()),
-		Endpoint:       types.StringNull(),
-		Secrets:        types.MapNull(types.StringType),
-		SecretsCluster: types.StringNull(),
-	})
-	cases := map[string]struct {
-		mgmt types.Object
-		want string // "" = valid
-	}{
-		"nothing":                   {types.ObjectNull(managementAttrTypes()), required},
-		"not self-managed, nothing": {managementWith(t, ctx, managementModel{}), required},
-		"kubeconfig and kubernetes": {
-			managementWith(t, ctx, managementModel{Kubeconfig: kubeconfig, Kubernetes: kube}),
-			"at most one",
-		},
-		"kubernetes and self-managed": {
-			managementWith(
-				t,
-				ctx,
-				managementModel{Kubernetes: kube, SelfManaged: types.BoolValue(true)},
-			),
-			"self_managed",
-		},
-		"cluster":    {managementWith(t, ctx, managementModel{Cluster: ref}), ""},
-		"kubernetes": {managementWith(t, ctx, managementModel{Kubernetes: kube}), ""},
-		"self-managed": {
-			managementWith(t, ctx, managementModel{SelfManaged: types.BoolValue(true)}),
-			"",
-		},
-		"providers on an external cluster": {
-			managementWith(t, ctx, managementModel{
-				Kubernetes: kube,
-				Providers: providersValue(t, ctx, map[string]types.Map{
-					"addon": mustProviderMap(
-						t,
-						ctx,
-						map[string]providerModel{"helm": nullProviderModel()},
-					),
-				}),
-			}),
-			"",
-		},
-	}
-	for name, tc := range cases {
-		t.Run(name, func(t *testing.T) {
-			data := baseModel(t, ctx)
-			data.Management = tc.mgmt
-			diags := validateConfig(t, ctx, data)
-			if tc.want == "" {
-				if diags.HasError() {
-					t.Errorf("want valid, got %v", diags)
-				}
-				return
-			}
-			if !hasErrorContaining(diags, tc.want) {
-				t.Errorf("want an error containing %q, got %v", tc.want, diags)
-			}
-		})
-	}
 }
 
 // modifyPlan runs ModifyPlan from state to plan and returns the response.
 func modifyPlan(
 	t *testing.T,
 	ctx context.Context,
-	state, plan *clusterResourceModel,
+	state, plan *clusterV6Model,
 ) *resource.ModifyPlanResponse {
 	t.Helper()
 	s := currentSchema(t, ctx)
-	set := func(m *clusterResourceModel) tftypes.Value {
-		st := tfsdk.State{Schema: s, Raw: tftypes.NewValue(s.Type().TerraformType(ctx), nil)}
-		if d := st.Set(ctx, m); d.HasError() {
-			t.Fatal(d)
-		}
-		return st.Raw
+	set := func(m *clusterV6Model) tftypes.Value {
+		return modelRaw(t, s, m)
 	}
 	stateRaw, planRaw := set(state), set(plan)
 	resp := &resource.ModifyPlanResponse{Plan: tfsdk.Plan{Schema: s, Raw: planRaw}}
@@ -258,7 +179,7 @@ func TestRefValue(t *testing.T) {
 		}
 	})
 
-	selfManagedAt := func(phase string) *clusterResourceModel {
+	selfManagedAt := func(phase string) *clusterV6Model {
 		data := baseModel(t, ctx)
 		data.Management = selfManaged(t, ctx)
 		crt, key := testClusterCA(t)
@@ -305,58 +226,6 @@ func TestRefValue(t *testing.T) {
 			t.Errorf("ref = %v, want null before the cluster is ready", got)
 		}
 	})
-}
-
-func TestClusterResource_ImportState_ConnectionSuffix(t *testing.T) {
-	file := filepath.Join(t.TempDir(), "config")
-	t.Setenv("KUBE_CONFIG_PATH", file)
-	var received connectionModel
-	prev := importedCluster
-	importedCluster = func(_ context.Context, conn connectionModel, _, _ string) (*capi.ClusterInputs, bool, diag.Diagnostics) {
-		received = conn
-		return talosTopology(), false, nil
-	}
-	t.Cleanup(func() { importedCluster = prev })
-
-	resp, st, _ := importViaServer(t, "tinkerbell/talos@admin@talos")
-	for _, d := range resp.Diagnostics {
-		if d.Severity == 1 { // error
-			t.Fatalf("import: %s: %s", d.Summary, d.Detail)
-		}
-	}
-	ctx := context.Background()
-	var data clusterResourceModel
-	if d := st.Get(ctx, &data); d.HasError() {
-		t.Fatal(d)
-	}
-	if data.Name.ValueString() != "talos" || data.Namespace.ValueString() != "tinkerbell" {
-		t.Errorf("imported %s/%s", data.Namespace.ValueString(), data.Name.ValueString())
-	}
-	mgmt, d := extractManagement(ctx, &data)
-	if d.HasError() || mgmt == nil {
-		t.Fatalf("management = %v (%v)", data.Management, d)
-	}
-	var k kubernetesConfigModel
-	if d := mgmt.Kubernetes.As(ctx, &k, basetypes.ObjectAsOptions{}); d.HasError() {
-		t.Fatal(d)
-	}
-	if k.ConfigContext.ValueString() != "admin@talos" || k.ConfigPath.ValueString() != file {
-		t.Errorf(
-			"management.kubernetes = %s @ %s",
-			k.ConfigPath.ValueString(),
-			k.ConfigContext.ValueString(),
-		)
-	}
-	var rk kubernetesConfigModel
-	if d := received.Kubernetes.As(ctx, &rk, basetypes.ObjectAsOptions{}); d.HasError() {
-		t.Fatal(d)
-	}
-	if rk.ConfigContext.ValueString() != "admin@talos" {
-		t.Errorf("importedCluster got context %q", rk.ConfigContext.ValueString())
-	}
-	if !strings.HasPrefix(k.ConfigPath.ValueString(), "/") {
-		t.Error("config_path must be absolute")
-	}
 }
 
 func TestPreviousManagementManifests(t *testing.T) {

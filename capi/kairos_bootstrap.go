@@ -22,7 +22,7 @@ import (
 // names: "coreos" or "kairos".
 func (r *clusterResource) managerFor(
 	ctx context.Context,
-	data *clusterResourceModel,
+	data *clusterV6Model,
 ) (*capi.Manager, diag.Diagnostics) {
 	logger := newEngineLogger()
 	var bootstrapper capi.Bootstrapper
@@ -91,7 +91,7 @@ func bootConfigFromModel(
 // validateManagementBootstrap, which runs first.
 func buildKairosBootstrapConfig(
 	ctx context.Context,
-	data *clusterResourceModel,
+	data *clusterV6Model,
 ) (*kairos.Config, diag.Diagnostics) {
 	const summary = "Invalid bootstrap configuration"
 	var diags diag.Diagnostics

@@ -31,7 +31,7 @@ func managesItself() map[string][]byte {
 // diagnostics.
 func planViaServer(
 	t *testing.T,
-	prior, config *clusterResourceModel,
+	prior, config *clusterV6Model,
 	private map[string][]byte,
 ) []*tfprotov6.Diagnostic {
 	t.Helper()
@@ -219,13 +219,13 @@ func TestClusterResource_Delete_RefusedForAClusterThatManagesItself(t *testing.T
 
 func TestImportState_RecordsThatTheClusterManagesItself(t *testing.T) {
 	stubImportedCluster(t, talosTopology(), true)
-	_, _, private := importViaServer(t, "tinkerbell/talos")
+	private := importViaServer(t, "tinkerbell/talos")
 	if _, ok := private[privateKeyManagesItself]; !ok {
 		t.Errorf("private state %v does not record that the cluster manages itself", private)
 	}
 
 	stubImportedCluster(t, talosTopology(), false)
-	_, _, private = importViaServer(t, "tinkerbell/talos")
+	private = importViaServer(t, "tinkerbell/talos")
 	if _, ok := private[privateKeyManagesItself]; ok {
 		t.Error("a cluster that does not manage itself is recorded as one")
 	}

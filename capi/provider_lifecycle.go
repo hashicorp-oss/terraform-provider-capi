@@ -21,7 +21,7 @@ import (
 // which clusterctl init installs).
 func providerChanges(
 	ctx context.Context,
-	state, plan *clusterResourceModel,
+	state, plan *clusterV6Model,
 ) (upgrade []capi.ProviderKey, removed capi.ProviderSet, added bool, diags diag.Diagnostics) {
 	removed = capi.ProviderSet{}
 	stateMaps := state.providerMaps(ctx)

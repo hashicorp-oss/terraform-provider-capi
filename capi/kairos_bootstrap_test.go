@@ -5,14 +5,11 @@ package capi
 
 import (
 	"context"
-	"encoding/json"
 	"reflect"
 	"strings"
 	"testing"
 
 	"github.com/hashicorp/terraform-plugin-framework/diag"
-	"github.com/hashicorp/terraform-plugin-framework/resource"
-	"github.com/hashicorp/terraform-plugin-framework/resource/schema"
 	"github.com/hashicorp/terraform-plugin-framework/types"
 	"github.com/tinkerbell-community/terraform-provider-capi/internal/capi"
 	"github.com/tinkerbell-community/terraform-provider-capi/internal/capi/bmc"
@@ -40,7 +37,7 @@ func kairosData(
 	t *testing.T,
 	withKairos bool,
 	mutate func(bs *managementBootstrapModel, k *kairosModel, s *kairosSSHModel),
-) *clusterResourceModel {
+) *clusterV6Model {
 	t.Helper()
 	s := kairosSSHModel{
 		User: types.StringValue("kairos"),
@@ -81,43 +78,6 @@ func kairosData(
 		mustObject(t, ctx, managementBootstrapAttrTypes(), bs),
 		kairosMachines,
 	)
-}
-
-func TestClusterResource_Schema_Kairos(t *testing.T) {
-	resp := &resource.SchemaResponse{}
-	NewClusterResource().Schema(context.Background(), resource.SchemaRequest{}, resp)
-	if resp.Diagnostics.HasError() {
-		t.Fatal(resp.Diagnostics)
-	}
-	mgmt, _ := resp.Schema.Attributes["management"].(schema.SingleNestedAttribute)
-	bs, _ := mgmt.Attributes["bootstrap"].(schema.SingleNestedAttribute)
-	k, ok := bs.Attributes["kairos"].(schema.SingleNestedAttribute)
-	if !ok {
-		t.Fatal("management.bootstrap.kairos must be a SingleNestedAttribute")
-	}
-	if iso, _ := k.Attributes["iso"].(schema.StringAttribute); !iso.Required {
-		t.Error("kairos.iso must be required")
-	}
-	ssh, ok := k.Attributes["ssh"].(schema.SingleNestedAttribute)
-	if !ok || !ssh.Required {
-		t.Fatal("kairos.ssh must be a required SingleNestedAttribute")
-	}
-	if pk, _ := ssh.Attributes["private_key"].(schema.StringAttribute); !pk.Required ||
-		!pk.Sensitive {
-		t.Error("kairos.ssh.private_key must be required and sensitive")
-	}
-	for _, name := range []string{"user", "port", "host_key"} {
-		if _, ok := ssh.Attributes[name]; !ok {
-			t.Errorf("kairos.ssh lacks %q", name)
-		}
-	}
-	boot, _ := bs.Attributes["boot"].(schema.SingleNestedAttribute)
-	if method, _ := boot.Attributes["method"].(schema.StringAttribute); !strings.Contains(
-		method.MarkdownDescription,
-		"`manual`",
-	) {
-		t.Error("boot.method must document the manual method")
-	}
 }
 
 func TestBuildKairosBootstrapConfig(t *testing.T) {
@@ -418,66 +378,6 @@ func TestManagerFor_Kairos(t *testing.T) {
 	kind := tinkerbellTestData(ctx, t, buildTestBootstrap(ctx, t, "kind"), nil)
 	if mgr, diags := r.managerFor(ctx, kind); diags.HasError() || mgr != nil {
 		t.Errorf("a kind bootstrap keeps the resource's default manager: %v %v", mgr, diags)
-	}
-}
-
-func TestUpgradeInventoryAndAddonsJSON_AddsKairos(t *testing.T) {
-	raw := []byte(`{"name":"x","management":{"bootstrap":{"type":"kind","addons":null}}}`)
-	var state map[string]json.RawMessage
-	if err := json.Unmarshal(raw, &state); err != nil {
-		t.Fatal(err)
-	}
-	if err := upgradeInventoryAndAddonsJSON(state); err != nil {
-		t.Fatal(err)
-	}
-	if !strings.Contains(string(state["management"]), `"kairos":null`) {
-		t.Errorf("management.bootstrap.kairos must be added as null: %s", state["management"])
-	}
-	if strings.Contains(string(state["management"]), `"addons":null,"bootstrap"`) ||
-		strings.Contains(string(state["management"]), `"management":{"addons"`) {
-		t.Errorf("management.addons is gone and must not be added back: %s", state["management"])
-	}
-}
-
-func TestUpgradeV3JSON(t *testing.T) {
-	raw := []byte(
-		`{"name":"prod","cni":{"provider":"cilium"},"management":{"kubeconfig":null,"addons":{"helm":[]},"bootstrap":{"type":"kairos","mode":"pivot","state_dir":null,"talos":null,"kairos":{"iso":"x"},"addons":null}}}`,
-	)
-	out, err := upgradeV3JSON(raw)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var got map[string]json.RawMessage
-	if err := json.Unmarshal(out, &got); err != nil {
-		t.Fatal(err)
-	}
-	if _, ok := got["cni"]; ok {
-		t.Error("cni must be dropped")
-	}
-	mgmt := string(got["management"])
-	for _, gone := range []string{`"addons":{"helm"`, `"mode"`, `"state_dir"`, `"talos"`} {
-		if strings.Contains(mgmt, gone) {
-			t.Errorf("%s must be dropped from management: %s", gone, mgmt)
-		}
-	}
-	if !strings.Contains(mgmt, `"kairos":{"iso":"x"}`) ||
-		!strings.Contains(mgmt, `"type":"kairos"`) {
-		t.Errorf("the kairos bootstrap survives: %s", mgmt)
-	}
-
-	for _, legacy := range []string{
-		`{"name":"bm","management":{"bootstrap":{"type":"talos"}}}`,
-		`{"name":"bm","management":{"bootstrap":{"type":"kairos","mode":"in_place"}}}`,
-	} {
-		if _, err := upgradeV3JSON(
-			[]byte(legacy),
-		); err == nil ||
-			!strings.Contains(err.Error(), "no longer supports") {
-			t.Errorf("a Talos or in-place cluster cannot be upgraded, got %v", err)
-		}
-	}
-	if _, err := upgradeV3JSON([]byte(`{"name":"x","management":null}`)); err != nil {
-		t.Errorf("no management block is fine: %v", err)
 	}
 }
 

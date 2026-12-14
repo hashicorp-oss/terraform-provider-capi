@@ -78,7 +78,7 @@ func int64ValidatorsAccept(t *testing.T, validators []validator.Int64, value int
 }
 
 func TestClusterResource_Schema_BootValidators(t *testing.T) {
-	device, ok := clusterAttributeAt(t, "management", "bootstrap", "boot", "device").(schema.StringAttribute)
+	device, ok := clusterAttributeAt(t, "bootstrap", "coreos", "boot", "device").(schema.StringAttribute)
 	if !ok {
 		t.Fatal("boot.device must be a StringAttribute")
 	}
@@ -87,7 +87,7 @@ func TestClusterResource_Schema_BootValidators(t *testing.T) {
 			t.Errorf("boot.device = %q accepted = %v, want %v", value, got, want)
 		}
 	}
-	attempts, ok := clusterAttributeAt(t, "management", "bootstrap", "boot", "attempts").(schema.Int64Attribute)
+	attempts, ok := clusterAttributeAt(t, "bootstrap", "coreos", "boot", "attempts").(schema.Int64Attribute)
 	if !ok {
 		t.Fatal("boot.attempts must be an Int64Attribute")
 	}
@@ -96,13 +96,13 @@ func TestClusterResource_Schema_BootValidators(t *testing.T) {
 			t.Errorf("boot.attempts = %d accepted = %v, want %v", value, got, want)
 		}
 	}
-	port, ok := clusterAttributeAt(t, "network", "control_plane_endpoint", "port").(schema.Int64Attribute)
+	port, ok := clusterAttributeAt(t, "network", "endpoint", "port").(schema.Int64Attribute)
 	if !ok {
-		t.Fatal("control_plane_endpoint.port must be an Int64Attribute")
+		t.Fatal("network.endpoint.port must be an Int64Attribute")
 	}
 	for value, want := range map[int64]bool{0: false, 65536: false, 1: true, 6443: true, 65535: true} {
 		if got := int64ValidatorsAccept(t, port.Validators, value); got != want {
-			t.Errorf("control_plane_endpoint.port = %d accepted = %v, want %v", value, got, want)
+			t.Errorf("network.endpoint.port = %d accepted = %v, want %v", value, got, want)
 		}
 	}
 }

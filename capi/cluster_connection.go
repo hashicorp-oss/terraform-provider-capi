@@ -24,7 +24,7 @@ import (
 // removes the derived kubeconfig file.
 func (r *clusterResource) managementKubeconfig(
 	ctx context.Context,
-	data *clusterResourceModel,
+	data *clusterV6Model,
 	cp *capi.Checkpoint,
 ) (string, func(), error) {
 	mgmt, _ := extractManagement(ctx, data)
@@ -68,7 +68,7 @@ func (r *clusterResource) managementKubeconfig(
 // whose providers keep none).
 func (r *clusterResource) selfKubeconfig(
 	ctx context.Context,
-	data *clusterResourceModel,
+	data *clusterV6Model,
 	cp *capi.Checkpoint,
 ) (string, func(), error) {
 	secrets, d := providerSecretsFromDynamic(ctx, data.ProviderSecrets)
@@ -92,7 +92,7 @@ func (r *clusterResource) selfKubeconfig(
 // cluster from provider_secrets and status.endpoint.
 func (r *clusterResource) derivedKubeconfig(
 	ctx context.Context,
-	data *clusterResourceModel,
+	data *clusterV6Model,
 ) (string, func(), error) {
 	secrets, d := providerSecretsFromDynamic(ctx, data.ProviderSecrets)
 	secrets = rootSecrets(secrets)

@@ -138,7 +138,7 @@ func bootstrapWorkloadsAttribute(installer string) schema.ListNestedAttribute {
 // validateManagementBootstrap, which runs first.
 func buildCoreOSBootstrapConfig(
 	ctx context.Context,
-	data *clusterResourceModel,
+	data *clusterV6Model,
 ) (*coreos.Config, diag.Diagnostics) {
 	const summary = "Invalid bootstrap configuration"
 	var diags diag.Diagnostics
@@ -270,7 +270,7 @@ func rootSecrets(secrets map[string]string) map[string]string {
 // arguments) are checked by attribute validators.
 func validateCoreOSBootstrap(
 	ctx context.Context,
-	data *clusterResourceModel,
+	data *clusterV6Model,
 	bs *managementBootstrapModel,
 	manual bool,
 	diags *diag.Diagnostics,
@@ -370,21 +370,6 @@ func validateCoreOSDelivery(
 		"Invalid bootstrap configuration",
 		"management.bootstrap.coreos.serve and upload = true are exclusive: the BMC either fetches the customized ISO from the server or receives it in the upload. Set one.",
 	)
-}
-
-// validateCoreOSConfig is the plan-time part of the coreos checks, for
-// ValidateConfig: the block of a known type = "coreos".
-func validateCoreOSConfig(ctx context.Context, mgmt *managementModel, diags *diag.Diagnostics) {
-	bs, d := extractManagementBootstrap(ctx, mgmt)
-	diags.Append(d...)
-	if bs == nil || bs.Type.IsUnknown() || bs.Type.ValueString() != bootstrapTypeCoreOS {
-		return
-	}
-	boot, d := extractBoot(ctx, bs)
-	diags.Append(d...)
-	manual := boot != nil && !boot.Method.IsUnknown() &&
-		boot.Method.ValueString() == string(bmc.BootMethodManual)
-	validateCoreOSBlock(ctx, bs, manual, diags)
 }
 
 // validateWorkloadSelectors checks a live node's workloads: every selector

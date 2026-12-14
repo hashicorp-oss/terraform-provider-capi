@@ -17,9 +17,8 @@ import (
 // anything: the bootstrap settings a finished create no longer uses and the
 // operation budgets, plus what every planned update renders anew.
 var tuningPaths = []*tftypes.AttributePath{
-	tftypes.NewAttributePath().WithAttributeName("management").WithAttributeName("bootstrap"),
+	tftypes.NewAttributePath().WithAttributeName("bootstrap"),
 	tftypes.NewAttributePath().WithAttributeName("timeouts"),
-	tftypes.NewAttributePath().WithAttributeName("last_operation"),
 }
 
 // tuningOnlyUpdate reports an update of a finished cluster (phase ready, not
@@ -28,7 +27,7 @@ var tuningPaths = []*tftypes.AttributePath{
 func tuningOnlyUpdate(
 	ctx context.Context,
 	req resource.UpdateRequest,
-	state *clusterResourceModel,
+	state *clusterV6Model,
 	imported bool,
 ) (bool, diag.Diagnostics) {
 	if imported {

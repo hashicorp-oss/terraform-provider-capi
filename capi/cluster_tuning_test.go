@@ -38,18 +38,10 @@ func TestTuningOnlyUpdate(t *testing.T) {
 			State: prior,
 		}
 	}
-	unknownOp := types.ObjectUnknown(lastOperationAttrTypes())
 	timeoutsOnly := setAt(
 		t,
 		ctx,
 		clusterState(t, ctx, &state),
-		path.Root("last_operation"),
-		unknownOp,
-	)
-	timeoutsOnly = setAt(
-		t,
-		ctx,
-		timeoutsOnly,
 		path.Root("timeouts").AtName("update"),
 		types.StringValue("90m"),
 	)
@@ -66,23 +58,10 @@ func TestTuningOnlyUpdate(t *testing.T) {
 		t,
 		ctx,
 		clusterState(t, ctx, &state),
-		path.Root("last_operation"),
-		unknownOp,
-	)
-	bootstrapOnly = setAt(
-		t,
-		ctx,
-		bootstrapOnly,
-		path.Root("management").AtName("bootstrap"),
-		mustObject(t, ctx, managementBootstrapAttrTypes(), managementBootstrapModel{
-			Type:      types.StringValue("kind"),
-			Machine:   types.StringNull(),
-			Kind:      types.ObjectNull(kindBootstrapAttrTypes()),
+		path.Root("bootstrap"),
+		mustObject(t, ctx, bootstrapV7AttrTypes(), bootstrapV7Model{
 			OnFailure: types.StringValue("fail"),
-			Boot:      types.ObjectNull(bootAttrTypes()),
-			Kairos:    types.ObjectNull(kairosAttrTypes()),
-			CoreOS:    types.ObjectNull(coreosAttrTypes()),
-			Addons:    types.ObjectNull(bootstrapAddonsAttrTypes()),
+			CoreOS:    types.ObjectNull(bootstrapCoreOSAttrTypes()),
 		}),
 	)
 	if tuning, _ := tuningOnlyUpdate(ctx, request(bootstrapOnly), &state, false); !tuning {

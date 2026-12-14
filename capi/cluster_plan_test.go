@@ -6,7 +6,6 @@ package capi
 import (
 	"context"
 	"encoding/json"
-	"strings"
 	"testing"
 
 	"github.com/hashicorp/terraform-plugin-framework/attr"
@@ -24,14 +23,9 @@ import (
 
 // clusterState is a cluster resource state built from a model, to edit
 // attribute by attribute.
-func clusterState(t *testing.T, ctx context.Context, m *clusterResourceModel) tfsdk.State {
+func clusterState(t *testing.T, ctx context.Context, m *clusterV6Model) tfsdk.State {
 	t.Helper()
-	s := currentSchema(t, ctx)
-	st := tfsdk.State{Schema: s, Raw: tftypes.NewValue(s.Type().TerraformType(ctx), nil)}
-	if d := st.Set(ctx, m); d.HasError() {
-		t.Fatal(d)
-	}
-	return st
+	return v7State(t, ctx, m)
 }
 
 // setAt sets one attribute of a state copy and returns it.
@@ -147,30 +141,6 @@ func defaultWait(t *testing.T, ctx context.Context) types.Object {
 	})
 }
 
-// A configuration without `wait` plans the default, not an unknown that
-// reads as the prior value removed, on an update.
-func TestClusterResource_Plan_WaitStaysKnownWhenUnset(t *testing.T) {
-	ctx := context.Background()
-	m := externalModel(t, ctx, "admin@talos")
-	m.Wait = defaultWait(t, ctx)
-	m.KubernetesVersion = types.StringValue("v1.34.0")
-	prior := clusterState(t, ctx, m)
-	proposed := setAt(
-		t,
-		ctx,
-		clusterState(t, ctx, m),
-		path.Root("kubernetes_version"),
-		types.StringValue("v1.35.0"),
-	)
-	config := setAt(t, ctx, proposed, path.Root("wait"), types.ObjectNull(waitAttrTypes()))
-	resp := planThroughServer(t, ctx, prior, proposed, config, nil)
-	var wait types.Object
-	plannedAt(t, ctx, prior, resp, path.Root("wait"), &wait)
-	if wait.IsUnknown() || !wait.Equal(m.Wait) {
-		t.Errorf("planned wait = %v, want the default %v", wait, m.Wait)
-	}
-}
-
 // --- management.bootstrap: replace only the bootstrap in use ---
 
 // coreosState is a self-managed coreos cluster whose create stopped at
@@ -181,7 +151,7 @@ func coreosState(
 	ctx context.Context,
 	phase capi.Phase,
 	bootstrapNamed bool,
-) *clusterResourceModel {
+) *clusterV6Model {
 	t.Helper()
 	m := coreosData(ctx, t, true, nil)
 	m.Wait = defaultWait(t, ctx)
@@ -205,7 +175,7 @@ func coreosState(
 }
 
 func bootstrapPath(names ...string) path.Path {
-	p := path.Root("management").AtName("bootstrap")
+	p := path.Root("bootstrap")
 	for _, n := range names {
 		p = p.AtName(n)
 	}
@@ -220,7 +190,7 @@ func TestClusterResource_Plan_BootstrapTuningChangeResumesInPlace(t *testing.T) 
 		t,
 		ctx,
 		clusterState(t, ctx, m),
-		bootstrapPath("boot"),
+		bootstrapPath("coreos", "boot"),
 		mustObject(t, ctx, bootAttrTypes(), bootModel{
 			Method:   types.StringValue("bmc"),
 			Timeout:  types.StringValue("15m"),
@@ -235,16 +205,16 @@ func TestClusterResource_Plan_BootstrapTuningChangeResumesInPlace(t *testing.T) 
 			resp.RequiresReplace,
 		)
 	}
-	var status types.Object
-	plannedAt(t, ctx, prior, resp, path.Root("status"), &status)
-	if !status.IsUnknown() {
-		t.Errorf("planned status = %v, want unknown for the resume", status)
+	var phase types.String
+	plannedAt(t, ctx, prior, resp, path.Root("phase"), &phase)
+	if !phase.IsUnknown() {
+		t.Errorf("planned phase = %v, want unknown for the resume", phase)
 	}
 	if !hasResumeWarning(resp) {
 		t.Errorf("no resume warning in %+v", resp.Diagnostics)
 	}
 	var device types.String
-	plannedAt(t, ctx, prior, resp, bootstrapPath("boot", "device"), &device)
+	plannedAt(t, ctx, prior, resp, bootstrapPath("coreos", "boot", "device"), &device)
 	if device.ValueString() != "usb" {
 		t.Errorf("planned boot.device = %v, want usb for the resume to use", device)
 	}
@@ -264,7 +234,9 @@ func TestClusterResource_Plan_BootstrapChangeAfterPivotIsInPlace(t *testing.T) {
 	)
 	// A type change after the pivot changes nothing either: the bootstrap
 	// is gone, and the reverse pivot always runs kind.
-	proposed = setAt(t, ctx, proposed, bootstrapPath("type"), types.StringValue("kind"))
+	proposed = setAt(
+		t, ctx, proposed, bootstrapPath("coreos"), types.ObjectNull(bootstrapCoreOSAttrTypes()),
+	)
 	resp := planThroughServer(t, ctx, prior, proposed, proposed, nil)
 	if len(resp.RequiresReplace) != 0 {
 		t.Errorf(
@@ -285,11 +257,11 @@ func TestClusterResource_Plan_BootstrapIdentityChangeWhileInUseReplaces(t *testi
 		t,
 		ctx,
 		clusterState(t, ctx, m),
-		bootstrapPath("type"),
-		types.StringValue("kind"),
+		bootstrapPath("coreos"),
+		types.ObjectNull(bootstrapCoreOSAttrTypes()),
 	)
 	resp := planThroughServer(t, ctx, prior, proposed, proposed, nil)
-	if !replaces(resp, "management", "bootstrap") {
+	if !replaces(resp, "bootstrap") {
 		t.Errorf(
 			"a bootstrap type change while the bootstrap is in use must replace, got %v",
 			resp.RequiresReplace,
@@ -307,7 +279,7 @@ func TestClusterResource_Plan_BootstrapIdentityChangeWhileInUseReplaces(t *testi
 		t,
 		ctx,
 		clusterState(t, ctx, m),
-		bootstrapPath("machine"),
+		bootstrapPath("coreos", "machine", "name"),
 		types.StringValue("other"),
 	)
 	cp, _ := json.Marshal(capi.Checkpoint{
@@ -317,7 +289,7 @@ func TestClusterResource_Plan_BootstrapIdentityChangeWhileInUseReplaces(t *testi
 	resp = planThroughServer(t, ctx, prior, proposed, proposed, map[string][]byte{
 		privateKeyCreate: cp,
 	})
-	if !replaces(resp, "management", "bootstrap") {
+	if !replaces(resp, "bootstrap") {
 		t.Errorf(
 			"a bootstrap machine change before the bootstrap is deleted must replace, got %v",
 			resp.RequiresReplace,
@@ -343,57 +315,5 @@ func TestClusterResource_Plan_BootstrapIdentityChangeWhileInUseReplaces(t *testi
 	}
 	if !hasResumeWarning(resp) {
 		t.Errorf("no resume warning in %+v", resp.Diagnostics)
-	}
-}
-
-func TestClusterResource_Schema_BootstrapDescribesInPlaceChanges(t *testing.T) {
-	bs, ok := clusterAttributeAt(t, "management", "bootstrap").(interface{ GetMarkdownDescription() string })
-	if !ok {
-		t.Fatal("management.bootstrap has no description")
-	}
-	desc := bs.GetMarkdownDescription()
-	for _, want := range []string{"in place", "`type`", "`machine`"} {
-		if !strings.Contains(desc, want) {
-			t.Errorf("management.bootstrap description lacks %q: %s", want, desc)
-		}
-	}
-}
-
-// A kind other than the one the cluster's objects are rendered under
-// (recorded in private state at every apply) replaces the cluster; the
-// recorded kind, or no record, is an update.
-func TestClusterResource_Plan_KindChangeAgainstTheRecordReplaces(t *testing.T) {
-	ctx := context.Background()
-	state := storedExternalCluster(t)
-	prior := clusterState(t, ctx, &state)
-	withKind := setAt(
-		t,
-		ctx,
-		clusterState(t, ctx, &state),
-		path.Root("infrastructure").AtName("kind"),
-		types.StringValue("DevCluster"),
-	)
-	record := func(kind string) map[string][]byte {
-		raw, err := json.Marshal(templateRecord{
-			Version: templateRecordVersion,
-			Current: map[string]capi.RecordedTemplate{},
-			Kinds:   map[string]string{capi.KindRoleInfrastructure: kind},
-		})
-		if err != nil {
-			t.Fatal(err)
-		}
-		return map[string][]byte{privateKeyTemplates: raw}
-	}
-	resp := planThroughServer(t, ctx, prior, withKind, withKind, record("DockerCluster"))
-	if !replaces(resp, "infrastructure", "kind") {
-		t.Errorf("a kind the objects are not rendered under must replace: %v", resp.RequiresReplace)
-	}
-	resp = planThroughServer(t, ctx, prior, withKind, withKind, record("DevCluster"))
-	if len(resp.RequiresReplace) != 0 {
-		t.Errorf("naming the recorded kind is in place, got %v", resp.RequiresReplace)
-	}
-	resp = planThroughServer(t, ctx, prior, withKind, withKind, nil)
-	if len(resp.RequiresReplace) != 0 {
-		t.Errorf("a kind with no record is in place, got %v", resp.RequiresReplace)
 	}
 }

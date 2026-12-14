@@ -20,7 +20,7 @@ import (
 // ref. The cleanup is never nil.
 func (r *clusterResource) externalConnection(
 	ctx context.Context,
-	data *clusterResourceModel,
+	data *clusterV6Model,
 ) (*managementConnection, func(), error) {
 	noop := func() {}
 	mgmt, d := extractManagement(ctx, data)
@@ -67,7 +67,7 @@ func (r *clusterResource) externalConnection(
 
 // hasManagementConnection reports whether data records a connection to an
 // existing management cluster.
-func hasManagementConnection(ctx context.Context, data *clusterResourceModel) bool {
+func hasManagementConnection(ctx context.Context, data *clusterV6Model) bool {
 	mgmt, _ := extractManagement(ctx, data)
 	return mgmt != nil &&
 		(!mgmt.Kubeconfig.IsNull() || !mgmt.Kubernetes.IsNull() || !mgmt.Cluster.IsNull())
@@ -81,7 +81,7 @@ func hasManagementConnection(ctx context.Context, data *clusterResourceModel) bo
 // own kubeconfig that manages itself: its endpoint and the root secrets
 // captured from it (hostedConnection). Null too when no connection is
 // recorded (state upgraded from v5).
-func refValue(ctx context.Context, data *clusterResourceModel) (types.Object, diag.Diagnostics) {
+func refValue(ctx context.Context, data *clusterV6Model) (types.Object, diag.Diagnostics) {
 	null := types.ObjectNull(clusterRefAttrTypes())
 	mgmt, diags := extractManagement(ctx, data)
 	if diags.HasError() || mgmt == nil {
@@ -145,7 +145,7 @@ func refValue(ctx context.Context, data *clusterResourceModel) (types.Object, di
 }
 
 // setRef stores refValue in data.Ref.
-func setRef(ctx context.Context, data *clusterResourceModel) diag.Diagnostics {
+func setRef(ctx context.Context, data *clusterV6Model) diag.Diagnostics {
 	ref, diags := refValue(ctx, data)
 	data.Ref = ref
 	return diags
@@ -156,7 +156,7 @@ func setRef(ctx context.Context, data *clusterResourceModel) diag.Diagnostics {
 // resources built from the cluster see no change on an ordinary update;
 // otherwise the identity stays known and only the connection is unknown,
 // so a renamed cluster still replaces them.
-func plannedRef(ctx context.Context, state, plan *clusterResourceModel) types.Object {
+func plannedRef(ctx context.Context, state, plan *clusterV6Model) types.Object {
 	if !state.Ref.IsNull() && !state.Ref.IsUnknown() &&
 		plan.Name.Equal(state.Name) && plan.Namespace.Equal(state.Namespace) &&
 		sameManagementConnection(ctx, state, plan) {
@@ -184,7 +184,7 @@ func plannedRef(ctx context.Context, state, plan *clusterResourceModel) types.Ob
 
 // sameManagementConnection reports whether state and plan name the same
 // management cluster the same way.
-func sameManagementConnection(ctx context.Context, state, plan *clusterResourceModel) bool {
+func sameManagementConnection(ctx context.Context, state, plan *clusterV6Model) bool {
 	s, _ := extractManagement(ctx, state)
 	p, _ := extractManagement(ctx, plan)
 	if s == nil || p == nil {
@@ -202,7 +202,7 @@ func sameManagementConnection(ctx context.Context, state, plan *clusterResourceM
 // manifests.management. Nil on create.
 func previousManagementManifests(
 	ctx context.Context,
-	state *clusterResourceModel,
+	state *clusterV6Model,
 	pivoted bool,
 ) ([][]byte, diag.Diagnostics) {
 	if state == nil {

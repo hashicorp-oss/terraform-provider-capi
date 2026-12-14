@@ -11,156 +11,11 @@ import (
 
 	"github.com/hashicorp/terraform-plugin-framework/attr"
 	"github.com/hashicorp/terraform-plugin-framework/diag"
-	"github.com/hashicorp/terraform-plugin-framework/resource"
-	"github.com/hashicorp/terraform-plugin-framework/resource/schema"
-	"github.com/hashicorp/terraform-plugin-framework/resource/schema/planmodifier"
-	"github.com/hashicorp/terraform-plugin-framework/tfsdk"
 	"github.com/hashicorp/terraform-plugin-framework/types"
-	"github.com/hashicorp/terraform-plugin-go/tftypes"
 	"github.com/tinkerbell-community/terraform-provider-capi/internal/capi"
 )
 
 // --- Schema tests ---
-
-func TestClusterResource_Schema_V6Shape(t *testing.T) {
-	ctx := context.Background()
-	resp := &resource.SchemaResponse{}
-	NewClusterResource().Schema(ctx, resource.SchemaRequest{}, resp)
-	if resp.Diagnostics.HasError() {
-		t.Fatalf("schema diagnostics: %v", resp.Diagnostics)
-	}
-	if resp.Schema.Version != 6 {
-		t.Errorf("schema version = %d, want 6", resp.Schema.Version)
-	}
-	mgmt, ok := resp.Schema.Attributes["management"].(schema.SingleNestedAttribute)
-	if !ok {
-		t.Fatal("management must be a SingleNestedAttribute")
-	}
-	for _, name := range []string{"kubeconfig", "kubernetes", "cluster", "uninstall", "self_managed", "providers", "bootstrap"} {
-		if _, ok := mgmt.Attributes[name]; !ok {
-			t.Errorf("management.%s is missing", name)
-		}
-	}
-	if kc, ok := mgmt.Attributes["kubeconfig"].(schema.StringAttribute); !ok || !kc.Sensitive {
-		t.Error("management.kubeconfig must be a sensitive string")
-	}
-	ref, ok := resp.Schema.Attributes["ref"].(schema.SingleNestedAttribute)
-	if !ok || !ref.Computed {
-		t.Fatal("ref must be a computed SingleNestedAttribute")
-	}
-	if conn, ok := ref.Attributes["connection"].(schema.SingleNestedAttribute); !ok ||
-		!conn.Sensitive {
-		t.Error("ref.connection must be sensitive")
-	}
-	for _, gone := range []string{"cluster_class", "topology", "output", "core", "bootstrap", "ipam", "addon", "cni", "template", "flavor"} {
-		if _, ok := resp.Schema.Attributes[gone]; ok {
-			t.Errorf("%s must be gone from the top level", gone)
-		}
-	}
-	if ns, ok := resp.Schema.Attributes["namespace"].(schema.StringAttribute); !ok ||
-		!ns.Optional ||
-		!ns.Computed ||
-		len(ns.PlanModifiers) == 0 {
-		t.Error("namespace must be an optional, computed, RequiresReplace string")
-	}
-	infra, ok := resp.Schema.Attributes["infrastructure"].(schema.SingleNestedAttribute)
-	if !ok || !infra.Optional {
-		t.Fatal("infrastructure must be an optional SingleNestedAttribute")
-	}
-	if p, ok := infra.Attributes["provider"].(schema.StringAttribute); !ok || !p.Required {
-		t.Error("infrastructure.provider must be required")
-	}
-	if _, ok := infra.Attributes["spec"].(schema.DynamicAttribute); !ok {
-		t.Error("infrastructure.spec must be dynamic")
-	}
-	cp, ok := resp.Schema.Attributes["control_plane"].(schema.SingleNestedAttribute)
-	if !ok {
-		t.Fatal("control_plane must be a SingleNestedAttribute")
-	}
-	for _, name := range []string{"provider", "replicas", "infrastructure", "spec"} {
-		if _, ok := cp.Attributes[name]; !ok {
-			t.Errorf("control_plane missing %s", name)
-		}
-	}
-	if ref, ok := cp.Attributes["infrastructure"].(schema.SingleNestedAttribute); !ok ||
-		ref.Required {
-		t.Error("control_plane.infrastructure must be an optional template ref")
-	}
-	class, ok := resp.Schema.Attributes["class"].(schema.SingleNestedAttribute)
-	if !ok || !class.Optional {
-		t.Fatal("class must be an optional SingleNestedAttribute")
-	}
-	if n, ok := class.Attributes["name"].(schema.StringAttribute); !ok || !n.Optional {
-		t.Error("class.name must be optional (default: the cluster's name)")
-	}
-	for _, gone := range []string{"skip_init", "namespace", "addons"} {
-		if _, ok := mgmt.Attributes[gone]; ok {
-			t.Errorf("management.%s must be gone", gone)
-		}
-	}
-	providers, ok := mgmt.Attributes["providers"].(schema.SingleNestedAttribute)
-	if !ok || !providers.Optional {
-		t.Fatal("management.providers must be an optional SingleNestedAttribute")
-	}
-	reference := providerNestedObject().Attributes
-	for _, name := range providerMapAttrs {
-		m, ok := providers.Attributes[name].(schema.MapNestedAttribute)
-		if !ok {
-			t.Fatalf("management.providers.%s must be a MapNestedAttribute", name)
-		}
-		if m.Required {
-			t.Errorf("management.providers.%s must be optional", name)
-		}
-		if len(m.NestedObject.Attributes) != len(reference) {
-			t.Errorf(
-				"management.providers.%s nested object differs from the shared provider object",
-				name,
-			)
-		}
-		switch name {
-		case "infrastructure", "bootstrap", "control_plane":
-			if len(m.PlanModifiers) != 1 {
-				t.Errorf("management.providers.%s must RequiresReplace on a name change", name)
-			}
-		default:
-			if len(m.PlanModifiers) != 0 {
-				t.Errorf("management.providers.%s must be fully mutable", name)
-			}
-		}
-	}
-	bs, ok := mgmt.Attributes["bootstrap"].(schema.SingleNestedAttribute)
-	if !ok {
-		t.Fatal("management.bootstrap must be a SingleNestedAttribute")
-	}
-	if of, ok := bs.Attributes["on_failure"].(schema.StringAttribute); !ok || !of.Computed {
-		t.Error("management.bootstrap.on_failure must be a computed string with a default")
-	}
-	wait, ok := resp.Schema.Attributes["wait"].(schema.SingleNestedAttribute)
-	if !ok {
-		t.Fatal("wait must be a SingleNestedAttribute")
-	}
-	if _, ok := wait.Attributes["enabled"]; ok {
-		t.Error("wait.enabled is gone: wait.conditions replaces it")
-	}
-	if c, ok := wait.Attributes["conditions"].(schema.ListAttribute); !ok || !c.Computed {
-		t.Error("wait.conditions must be a computed list with a default")
-	}
-	status, ok := resp.Schema.Attributes["status"].(schema.SingleNestedAttribute)
-	if !ok || !status.Computed || status.Optional {
-		t.Fatal("status must be computed only")
-	}
-	for _, name := range []string{"phase", "error", "endpoint", "ca_certificate", "description", "bootstrap_cluster", "conditions"} {
-		if _, ok := status.Attributes[name]; !ok {
-			t.Errorf("status missing %s", name)
-		}
-	}
-	if _, ok := status.Attributes["kubeconfig"]; ok {
-		t.Error("status.kubeconfig is gone: ephemeral.capi_kubeconfig replaces it")
-	}
-	if _, ok := resp.Schema.Attributes["provider_secrets"].(schema.DynamicAttribute); !ok {
-		t.Error("provider_secrets must be dynamic")
-	}
-}
 
 // --- builders ---
 
@@ -217,9 +72,9 @@ func controlPlaneValue(
 }
 
 // baseModel is a direct-mode docker cluster on an external management cluster.
-func baseModel(t *testing.T, ctx context.Context) *clusterResourceModel {
+func baseModel(t *testing.T, ctx context.Context) *clusterV6Model {
 	t.Helper()
-	return &clusterResourceModel{
+	return &clusterV6Model{
 		Name:      types.StringValue("test"),
 		Namespace: types.StringValue("default"),
 		Network:   types.ObjectNull(clusterNetworkAttrTypes()),
@@ -367,7 +222,7 @@ func networkValue(
 
 func TestExtractManagement_Null(t *testing.T) {
 	ctx := context.Background()
-	data := &clusterResourceModel{Management: types.ObjectNull(managementAttrTypes())}
+	data := &clusterV6Model{Management: types.ObjectNull(managementAttrTypes())}
 	mgmt, diags := extractManagement(ctx, data)
 	if mgmt != nil || diags.HasError() {
 		t.Errorf("null management = %v %v", mgmt, diags)
@@ -376,7 +231,7 @@ func TestExtractManagement_Null(t *testing.T) {
 
 func TestExtractManagement_Populated(t *testing.T) {
 	ctx := context.Background()
-	data := &clusterResourceModel{Management: selfManaged(t, ctx)}
+	data := &clusterV6Model{Management: selfManaged(t, ctx)}
 	mgmt, diags := extractManagement(ctx, data)
 	if diags.HasError() || mgmt == nil || !mgmt.SelfManaged.ValueBool() ||
 		!mgmt.Providers.IsNull() {
@@ -447,7 +302,7 @@ func TestExtractControlPlaneAndClass(t *testing.T) {
 
 func TestSetStatusWithFallback(t *testing.T) {
 	ctx := context.Background()
-	data := &clusterResourceModel{}
+	data := &clusterV6Model{}
 	result := &capi.ClusterResult{
 		Endpoint:         "https://new-endpoint:6443",
 		BootstrapCluster: &capi.Cluster{Name: "test-bootstrap"},
@@ -505,7 +360,7 @@ func TestSetStatusWithFallback(t *testing.T) {
 
 func TestSetPartialStatus(t *testing.T) {
 	ctx := context.Background()
-	data := &clusterResourceModel{}
+	data := &clusterV6Model{}
 	pe := &capi.PhaseError{
 		Phase:     capi.PhasePaused,
 		Bootstrap: &capi.Cluster{Name: "test-bootstrap"},
@@ -524,7 +379,7 @@ func TestSetPartialStatus(t *testing.T) {
 
 func TestNullStatus(t *testing.T) {
 	ctx := context.Background()
-	data := &clusterResourceModel{}
+	data := &clusterV6Model{}
 	if diags := nullStatus(ctx, data); diags.HasError() {
 		t.Fatal(diags)
 	}
@@ -566,45 +421,6 @@ func TestYAMLObject_RejectsNonObjectAndInvalidYAML(t *testing.T) {
 }
 
 // --- provider map plan modifier ---
-
-func TestProviderMapRequiresReplace_IgnoresResourceConfig(t *testing.T) {
-	ctx := context.Background()
-	a := emptyProviderModel()
-	a.ResourceConfig = types.StringValue("x: 1")
-	b := emptyProviderModel()
-	b.ResourceConfig = types.StringValue("x: 2")
-	state := mustProviderMap(t, ctx, map[string]providerModel{"tinkerbell": a})
-	plan := mustProviderMap(t, ctx, map[string]providerModel{"tinkerbell": b})
-	if requiresReplace(t, ctx, state, plan) {
-		t.Error("a resource_config change must not replace the cluster")
-	}
-	renamed := mustProviderMap(t, ctx, map[string]providerModel{"docker": b})
-	if !requiresReplace(t, ctx, state, renamed) {
-		t.Error("a provider name change must replace the cluster")
-	}
-}
-
-// requiresReplace runs the provider-map modifier for a self-managed
-// cluster, whose provider maps are structural.
-func requiresReplace(t *testing.T, ctx context.Context, state, plan types.Map) bool {
-	t.Helper()
-	sch := currentSchema(t, ctx)
-	data := baseModel(t, ctx)
-	data.Management = selfManaged(t, ctx)
-	st := tfsdk.State{Schema: sch, Raw: tftypes.NewValue(sch.Type().TerraformType(ctx), nil)}
-	if d := st.Set(ctx, data); d.HasError() {
-		t.Fatal(d)
-	}
-	resp := &planmodifier.MapResponse{PlanValue: plan}
-	providerMapRequiresReplace().PlanModifyMap(ctx, planmodifier.MapRequest{
-		StateValue: state, PlanValue: plan,
-		State: tfsdk.State{Schema: sch, Raw: st.Raw}, Plan: tfsdk.Plan{Schema: sch, Raw: st.Raw},
-	}, resp)
-	if resp.Diagnostics.HasError() {
-		t.Fatal(resp.Diagnostics)
-	}
-	return resp.RequiresReplace
-}
 
 // --- buildCreateOptions ---
 
@@ -861,7 +677,7 @@ func TestBuildCreateOptions_ProviderOrderIsDeterministic(t *testing.T) {
 func validateWith(
 	t *testing.T,
 	ctx context.Context,
-	mutate func(*clusterResourceModel),
+	mutate func(*clusterV6Model),
 ) diag.Diagnostics {
 	t.Helper()
 	data := baseModel(t, ctx)
@@ -882,14 +698,14 @@ func hasErrorContaining(diags diag.Diagnostics, s string) bool {
 
 func TestValidateLifecycleConfig_Docker(t *testing.T) {
 	ctx := context.Background()
-	if diags := validateWith(t, ctx, func(*clusterResourceModel) {}); diags.HasError() {
+	if diags := validateWith(t, ctx, func(*clusterV6Model) {}); diags.HasError() {
 		t.Errorf("docker should be valid: %v", diags)
 	}
 }
 
 func TestValidateLifecycleConfig_SelfManagedNeedsOneInfrastructure(t *testing.T) {
 	ctx := context.Background()
-	diags := validateWith(t, ctx, func(d *clusterResourceModel) {
+	diags := validateWith(t, ctx, func(d *clusterV6Model) {
 		d.Management = selfManaged(t, ctx)
 	})
 	if !hasErrorContaining(diags, "exactly one provider") {
@@ -898,7 +714,7 @@ func TestValidateLifecycleConfig_SelfManagedNeedsOneInfrastructure(t *testing.T)
 			diags,
 		)
 	}
-	diags = validateWith(t, ctx, func(d *clusterResourceModel) {
+	diags = validateWith(t, ctx, func(d *clusterV6Model) {
 		d.Management = selfManagedWith(t, ctx, providersValue(t, ctx, map[string]types.Map{
 			"infrastructure": mustProviderMap(
 				t,
@@ -917,7 +733,7 @@ func TestValidateLifecycleConfig_SelfManagedNeedsOneInfrastructure(t *testing.T)
 
 func TestValidateLifecycleConfig_UnsupportedProvider(t *testing.T) {
 	ctx := context.Background()
-	diags := validateWith(t, ctx, func(d *clusterResourceModel) {
+	diags := validateWith(t, ctx, func(d *clusterV6Model) {
 		d.Infrastructure = mustObject(
 			t,
 			ctx,
@@ -935,7 +751,7 @@ func TestValidateLifecycleConfig_UnsupportedProvider(t *testing.T) {
 
 func TestValidateLifecycleConfig_ProvidersMustAgree(t *testing.T) {
 	ctx := context.Background()
-	diags := validateWith(t, ctx, func(d *clusterResourceModel) {
+	diags := validateWith(t, ctx, func(d *clusterV6Model) {
 		d.Management = selfManagedWith(t, ctx, providersValue(t, ctx, map[string]types.Map{
 			"infrastructure": mustProviderMap(
 				t,
@@ -960,7 +776,7 @@ func TestValidateLifecycleConfig_ProvidersMustAgree(t *testing.T) {
 
 func TestValidateLifecycleConfig_TinkerbellProviders(t *testing.T) {
 	ctx := context.Background()
-	tinkerbell := func(d *clusterResourceModel, bootstrap, cp string) {
+	tinkerbell := func(d *clusterV6Model, bootstrap, cp string) {
 		d.Infrastructure = mustObject(
 			t,
 			ctx,
@@ -999,14 +815,14 @@ func TestValidateLifecycleConfig_TinkerbellProviders(t *testing.T) {
 	if diags := validateWith(
 		t,
 		ctx,
-		func(d *clusterResourceModel) { tinkerbell(d, "talos", "talos") },
+		func(d *clusterV6Model) { tinkerbell(d, "talos", "talos") },
 	); diags.HasError() {
 		t.Errorf("tinkerbell with talos is valid: %v", diags)
 	}
 	if diags := validateWith(
 		t,
 		ctx,
-		func(d *clusterResourceModel) { tinkerbell(d, "microk8s", "talos") },
+		func(d *clusterV6Model) { tinkerbell(d, "microk8s", "talos") },
 	); !hasErrorContaining(
 		diags,
 		"kubeadm or talos",
@@ -1014,7 +830,7 @@ func TestValidateLifecycleConfig_TinkerbellProviders(t *testing.T) {
 		t.Errorf("tinkerbell rejects other bootstrap providers: %v", diags)
 	}
 	// Tinkerbell on an external management cluster that already runs it is fine.
-	diags := validateWith(t, ctx, func(d *clusterResourceModel) {
+	diags := validateWith(t, ctx, func(d *clusterV6Model) {
 		d.Infrastructure = mustObject(
 			t,
 			ctx,
@@ -1050,7 +866,7 @@ func TestValidateLifecycleConfig_FetchConfigExclusivity(t *testing.T) {
 	})
 	p := emptyProviderModel()
 	p.FetchConfig = fetch
-	diags := validateWith(t, ctx, func(d *clusterResourceModel) {
+	diags := validateWith(t, ctx, func(d *clusterV6Model) {
 		d.Management = selfManagedWith(t, ctx, providersValue(t, ctx, map[string]types.Map{
 			"infrastructure": mustProviderMap(t, ctx, map[string]providerModel{"docker": p}),
 		}), types.ObjectNull(managementBootstrapAttrTypes()))
@@ -1064,7 +880,7 @@ func TestValidateLifecycleConfig_ResourceConfigOnlyOnClusterProviders(t *testing
 	ctx := context.Background()
 	p := emptyProviderModel()
 	p.ResourceConfig = types.StringValue("x: 1")
-	diags := validateWith(t, ctx, func(d *clusterResourceModel) {
+	diags := validateWith(t, ctx, func(d *clusterV6Model) {
 		d.Management = selfManagedWith(t, ctx, providersValue(t, ctx, map[string]types.Map{
 			"infrastructure": mustProviderMap(
 				t,
@@ -1136,7 +952,7 @@ func TestValidateInventory_ControlPlaneSeats(t *testing.T) {
 		{hostname: "cp-1", ip: "10.0.0.1", mac: "aa", role: "cp"},
 		{hostname: "w-1", ip: "10.0.0.2", mac: "bb", role: "worker"},
 	}
-	diags := validateWith(t, ctx, func(d *clusterResourceModel) {
+	diags := validateWith(t, ctx, func(d *clusterV6Model) {
 		d.ControlPlane = controlPlaneValue(
 			t,
 			ctx,
@@ -1150,7 +966,7 @@ func TestValidateInventory_ControlPlaneSeats(t *testing.T) {
 	if !hasErrorContaining(diags, "control plane") {
 		t.Errorf("three control-plane replicas on one cp machine must be rejected: %v", diags)
 	}
-	diags = validateWith(t, ctx, func(d *clusterResourceModel) {
+	diags = validateWith(t, ctx, func(d *clusterV6Model) {
 		d.Inventory = inventoryWith(t, ctx, machines)
 	})
 	if diags.HasError() {

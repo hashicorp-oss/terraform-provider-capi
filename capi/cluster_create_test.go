@@ -97,10 +97,7 @@ func TestClusterResource_CreateExternal(t *testing.T) {
 	if !ok {
 		t.Fatal("no state after the create")
 	}
-	var data clusterResourceModel
-	if d := st.Get(ctx, &data); d.HasError() {
-		t.Fatal(d)
-	}
+	data := v6Of(t, ctx, st.Get)
 	if data.Id.ValueString() != "dev" {
 		t.Errorf("id = %v", data.Id)
 	}
@@ -116,9 +113,10 @@ func TestClusterResource_CreateExternal(t *testing.T) {
 		ref.Connection.IsNull() {
 		t.Errorf("ref = %v, want the cluster's name, namespace and connection", data.Ref)
 	}
-	lo := lastOperationOf(t, st)
-	if lo.Action.ValueString() != operationCreate || lo.Outcome.ValueString() != outcomeSucceeded {
-		t.Errorf("last_operation = %v/%v", lo.Action, lo.Outcome)
+	if phase := attrAt(t, st, path.Root("phase")); !phase.Equal(
+		types.StringValue(string(capi.PhaseReady)),
+	) {
+		t.Errorf("phase = %v, want ready", phase)
 	}
 	var private map[string][]byte
 	if err := json.Unmarshal(resp.Private, &private); err != nil {

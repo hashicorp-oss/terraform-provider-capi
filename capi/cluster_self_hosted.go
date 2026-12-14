@@ -46,7 +46,7 @@ var readRootSecretsAt = func(
 
 // hostedConnection is the connection to a cluster that is not self-managed
 // and holds a captured root credential: its endpoint and those secrets.
-func hostedConnection(ctx context.Context, data *clusterResourceModel) (connectionModel, bool) {
+func hostedConnection(ctx context.Context, data *clusterV6Model) (connectionModel, bool) {
 	var none connectionModel
 	if mgmt, _ := extractManagement(ctx, data); mgmt == nil || mgmt.SelfManaged.ValueBool() ||
 		!mgmt.Cluster.IsNull() {
@@ -79,7 +79,7 @@ func hostedConnection(ctx context.Context, data *clusterResourceModel) (connecti
 // by the next Read.
 func (r *clusterResource) refreshRootCredential(
 	ctx context.Context,
-	data *clusterResourceModel,
+	data *clusterV6Model,
 	kubeconfig string,
 	self, known bool,
 ) {

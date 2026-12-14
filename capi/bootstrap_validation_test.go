@@ -10,8 +10,6 @@ import (
 
 	"github.com/hashicorp/terraform-plugin-framework/attr"
 	"github.com/hashicorp/terraform-plugin-framework/diag"
-	"github.com/hashicorp/terraform-plugin-framework/resource"
-	"github.com/hashicorp/terraform-plugin-framework/resource/schema"
 	"github.com/hashicorp/terraform-plugin-framework/types"
 )
 
@@ -70,7 +68,7 @@ func tinkerbellTestData(
 	t *testing.T,
 	bootstrap types.Object,
 	machines []testMachine,
-) *clusterResourceModel {
+) *clusterV6Model {
 	t.Helper()
 	tink := nullProviderModel()
 	tink.Version = types.StringValue("v0.5.4")
@@ -135,7 +133,7 @@ func mustObject(
 	return obj
 }
 
-func runValidate(t *testing.T, data *clusterResourceModel) diag.Diagnostics {
+func runValidate(t *testing.T, data *clusterV6Model) diag.Diagnostics {
 	t.Helper()
 	var diags diag.Diagnostics
 	validateManagementBootstrap(context.Background(), data, &diags)
@@ -221,59 +219,6 @@ func TestValidateLifecycleConfig_CallsBootstrapValidation(t *testing.T) {
 	var diags diag.Diagnostics
 	r.validateLifecycleConfig(ctx, data, &diags)
 	assertErrorContains(t, diags, "machine is required")
-}
-
-func TestClusterResource_Schema_ManagementBootstrap(t *testing.T) {
-	ctx := context.Background()
-	r := NewClusterResource()
-	resp := &resource.SchemaResponse{}
-	r.Schema(ctx, resource.SchemaRequest{}, resp)
-	if resp.Diagnostics.HasError() {
-		t.Fatalf("Schema returned errors: %v", resp.Diagnostics)
-	}
-	if resp.Schema.Version != 6 {
-		t.Errorf("schema version = %d, want 6", resp.Schema.Version)
-	}
-
-	mgmt, ok := resp.Schema.Attributes["management"].(schema.SingleNestedAttribute)
-	if !ok {
-		t.Fatal("management must be a SingleNestedAttribute")
-	}
-	for _, gone := range []string{"addons"} {
-		if _, ok := mgmt.Attributes[gone]; ok {
-			t.Errorf("management.%s was removed in schema version 4", gone)
-		}
-	}
-	if _, ok := resp.Schema.Attributes["cni"]; ok {
-		t.Error("cni was removed in schema version 4: the CNI is a workload addon")
-	}
-	bs, ok := mgmt.Attributes["bootstrap"].(schema.SingleNestedAttribute)
-	if !ok {
-		t.Fatal("management.bootstrap must be a SingleNestedAttribute")
-	}
-	if len(bs.PlanModifiers) != 1 {
-		t.Errorf(
-			"management.bootstrap should have exactly one plan modifier (RequiresReplace), got %d",
-			len(bs.PlanModifiers),
-		)
-	}
-	for _, name := range []string{"type", "machine", "boot", "kairos", "addons"} {
-		if _, ok := bs.Attributes[name]; !ok {
-			t.Errorf("management.bootstrap missing %q", name)
-		}
-	}
-	for _, gone := range []string{"mode", "state_dir", "talos"} {
-		if _, ok := bs.Attributes[gone]; ok {
-			t.Errorf("management.bootstrap.%s was removed in schema version 4", gone)
-		}
-	}
-	addonsAttr, ok := bs.Attributes["addons"].(schema.SingleNestedAttribute)
-	if !ok {
-		t.Fatal("management.bootstrap.addons must be a SingleNestedAttribute")
-	}
-	if _, ok := addonsAttr.Attributes["helm"].(schema.ListNestedAttribute); !ok {
-		t.Error("management.bootstrap.addons.helm must be a ListNestedAttribute")
-	}
 }
 
 func TestExtractManagementBootstrap_Null(t *testing.T) {

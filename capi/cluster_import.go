@@ -165,7 +165,10 @@ func (r *clusterResource) ImportState(
 	if resp.Diagnostics.HasError() {
 		return
 	}
-	resp.Diagnostics.Append(resp.State.Set(ctx, &data)...)
+	// Schema 7 imports a cluster as self-hosted (design §5.4).
+	imported := nullClusterModel()
+	imported.Name, imported.Namespace = data.Name, data.Namespace
+	resp.Diagnostics.Append(setV7(ctx, &resp.State, &imported, &data)...)
 	resp.Diagnostics.Append(markImported(ctx, resp.Private)...)
 	resp.Diagnostics.Append(saveManagesItself(ctx, resp.Private, self)...)
 	if self {
@@ -200,9 +203,9 @@ func importedModel(
 	ctx context.Context,
 	namespace, name string,
 	in *capi.ClusterInputs,
-) (clusterResourceModel, diag.Diagnostics) {
+) (clusterV6Model, diag.Diagnostics) {
 	var diags diag.Diagnostics
-	data := clusterResourceModel{
+	data := clusterV6Model{
 		Name:              types.StringValue(name),
 		Namespace:         types.StringValue(namespace),
 		Id:                types.StringValue(name),
@@ -380,7 +383,7 @@ func clearImportMarker(ctx context.Context, w privateWriter) diag.Diagnostics {
 // that applied it before, so what the update drops is removed.
 func (r *clusterResource) adoptImported(
 	ctx context.Context,
-	plan, state *clusterResourceModel,
+	plan, state *clusterV6Model,
 	cp *capi.Checkpoint,
 	recorded map[string]capi.RecordedTemplate,
 	takeOver *capi.TakeOverReport,

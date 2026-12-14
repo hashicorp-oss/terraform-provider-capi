@@ -49,7 +49,7 @@ func coreosData(
 	t *testing.T,
 	withCoreOS bool,
 	mutate func(p *coreosParts),
-) *clusterResourceModel {
+) *clusterV6Model {
 	t.Helper()
 	p := &coreosParts{
 		bs: &managementBootstrapModel{
@@ -111,15 +111,13 @@ func TestClusterResource_Schema_CoreOS(t *testing.T) {
 	if resp.Diagnostics.HasError() {
 		t.Fatal(resp.Diagnostics)
 	}
-	mgmt, _ := resp.Schema.Attributes["management"].(schema.SingleNestedAttribute)
-	bs, _ := mgmt.Attributes["bootstrap"].(schema.SingleNestedAttribute)
-	typ, _ := bs.Attributes["type"].(schema.StringAttribute)
-	if !strings.Contains(typ.MarkdownDescription, "`coreos`") || len(typ.Validators) == 0 {
-		t.Error("management.bootstrap.type must offer coreos")
-	}
+	bs, _ := resp.Schema.Attributes["bootstrap"].(schema.SingleNestedAttribute)
 	c, ok := bs.Attributes["coreos"].(schema.SingleNestedAttribute)
 	if !ok || !c.Optional {
-		t.Fatal("management.bootstrap.coreos must be an optional SingleNestedAttribute")
+		t.Fatal("bootstrap.coreos must be an optional SingleNestedAttribute")
+	}
+	if m, ok := c.Attributes["machine"].(schema.SingleNestedAttribute); !ok || !m.Required {
+		t.Error("bootstrap.coreos.machine must be a required SingleNestedAttribute")
 	}
 	iso, ok := c.Attributes["iso"].(schema.SingleNestedAttribute)
 	if !ok || !iso.Required {
@@ -377,7 +375,7 @@ func TestValidateManagementBootstrap_CoreOSManualBoot(t *testing.T) {
 		{hostname: "nuc", ip: "10.0.0.50", mac: "aa:bb:cc:dd:ee:50", role: "worker"},
 		kairosMachines[1],
 	}
-	manual := func(output types.String) *clusterResourceModel {
+	manual := func(output types.String) *clusterV6Model {
 		data := coreosData(ctx, t, true, func(p *coreosParts) {
 			p.bs.Boot = mustObject(t, ctx, bootAttrTypes(), bootModel{
 				Method:   types.StringValue("manual"),
@@ -481,10 +479,10 @@ func TestKeptProviderSecrets(t *testing.T) {
 	ctx := context.Background()
 	pki := map[string]string{"coreos/server-ca.crt": "ca"}
 	root := map[string]string{"bm-ca/tls.crt": "root"}
-	state := &clusterResourceModel{}
+	state := &clusterV6Model{}
 	state.ProviderSecrets, _ = providerSecretsToDynamic(ctx, root)
 
-	got := func(pe *capi.PhaseError, state *clusterResourceModel, planned types.Dynamic) map[string]string {
+	got := func(pe *capi.PhaseError, state *clusterV6Model, planned types.Dynamic) map[string]string {
 		t.Helper()
 		v, d := keptProviderSecrets(ctx, pe, state, planned)
 		if d.HasError() {
@@ -529,15 +527,15 @@ func TestFinishedProviderSecrets(t *testing.T) {
 	ctx := context.Background()
 	pki := map[string]string{"coreos/server-ca.crt": "ca"}
 	root := map[string]string{"bm-ca/tls.crt": "root"}
-	withSecrets := func(m map[string]string) *clusterResourceModel {
-		s := &clusterResourceModel{}
+	withSecrets := func(m map[string]string) *clusterV6Model {
+		s := &clusterV6Model{}
 		s.ProviderSecrets, _ = providerSecretsToDynamic(ctx, m)
 		return s
 	}
 	check := func(
 		name string,
 		result *capi.ClusterResult,
-		state *clusterResourceModel,
+		state *clusterV6Model,
 		selfManaged bool,
 		want map[string]string,
 	) {
@@ -574,71 +572,12 @@ func TestFinishedProviderSecrets(t *testing.T) {
 		&capi.ClusterResult{}, nil, true, nil)
 }
 
-// The coreos block's own rules surface at plan time; cross-field rules that
-// need the inventory wait for the apply.
-func TestClusterResource_ValidateConfig_CoreOS(t *testing.T) {
-	ctx := context.Background()
-	if diags := validateConfig(t, ctx, coreosData(ctx, t, true, nil)); diags.HasError() {
-		t.Fatalf("a well-formed coreos bootstrap: %v", diags)
-	}
-	noSum := coreosData(ctx, t, true, func(p *coreosParts) { p.iso.SHA256 = types.StringNull() })
-	if diags := validateConfig(
-		t,
-		ctx,
-		noSum,
-	); !hasErrorContaining(
-		diags,
-		"iso.sha256 is required",
-	) {
-		t.Errorf("an http(s) ISO without sha256 fails the plan: %v", diags)
-	}
-	unknownISO := coreosData(ctx, t, true, func(p *coreosParts) { p.iso = nil })
-	unknownISO.Management = func() types.Object {
-		mgmt, _ := extractManagement(ctx, unknownISO)
-		bs, _ := extractManagementBootstrap(ctx, mgmt)
-		c, _ := extractCoreOS(ctx, bs)
-		c.ISO = types.ObjectUnknown(coreosISOAttrTypes())
-		bs.CoreOS = mustObject(t, ctx, coreosAttrTypes(), *c)
-		mgmt.Bootstrap = mustObject(t, ctx, managementBootstrapAttrTypes(), *bs)
-		return mustObject(t, ctx, managementAttrTypes(), *mgmt)
-	}()
-	if diags := validateConfig(t, ctx, unknownISO); diags.HasError() {
-		t.Errorf("an iso known only at apply is not an error at plan: %v", diags)
-	}
-
-	both := coreosData(ctx, t, true, func(p *coreosParts) { p.c.Upload = types.BoolValue(true) })
-	if diags := validateConfig(t, ctx, both); !hasErrorContaining(
-		diags,
-		"coreos.serve and upload = true are exclusive",
-	) {
-		t.Errorf("serve with upload fails the plan: %v", diags)
-	}
-	unknownUpload := coreosData(ctx, t, true, func(p *coreosParts) {
-		p.c.Upload = types.BoolUnknown()
-	})
-	if diags := validateConfig(t, ctx, unknownUpload); diags.HasError() {
-		t.Errorf("an upload known only at apply is not an error at plan: %v", diags)
-	}
-	unknownMethod := coreosData(ctx, t, true, func(p *coreosParts) {
-		p.c.Upload = types.BoolValue(true)
-		p.bs.Boot = mustObject(t, ctx, bootAttrTypes(), bootModel{
-			Method:   types.StringUnknown(),
-			Timeout:  types.StringNull(),
-			Attempts: types.Int64Null(),
-			Device:   types.StringNull(),
-		})
-	})
-	if diags := validateConfig(t, ctx, unknownMethod); diags.HasError() {
-		t.Errorf("a boot method known only at apply may be manual: %v", diags)
-	}
-}
-
 // A resume whose state kept a CoreOS PKI plans provider_secrets unknown: the
 // pivot replaces it with the root credential. A resume holding only the root
 // credential keeps it planned as it is.
 func TestClusterResource_ModifyPlan_ResumeWithAPKI(t *testing.T) {
 	ctx := context.Background()
-	withStatus := func(secrets map[string]string) *clusterResourceModel {
+	withStatus := func(secrets map[string]string) *clusterV6Model {
 		m := coreosData(ctx, t, true, nil)
 		m.Status = mustObject(t, ctx, statusAttrTypes(), statusModel{
 			Phase:            types.StringValue(string(capi.PhaseInitialized)),
@@ -652,7 +591,7 @@ func TestClusterResource_ModifyPlan_ResumeWithAPKI(t *testing.T) {
 		m.ProviderSecrets, _ = providerSecretsToDynamic(ctx, secrets)
 		return m
 	}
-	planned := func(state *clusterResourceModel) types.Dynamic {
+	planned := func(state *clusterV6Model) types.Dynamic {
 		t.Helper()
 		resp := modifyPlan(t, ctx, state, state)
 		var got types.Dynamic

@@ -58,8 +58,8 @@ func providerSecretsFromDynamic(
 	return out, diags
 }
 
-// clusterResourceModel is the capi_cluster model (schema version 6).
-type clusterResourceModel struct {
+// clusterV6Model is the capi_cluster model (schema version 6).
+type clusterV6Model struct {
 	Name              types.String `tfsdk:"name"`
 	Namespace         types.String `tfsdk:"namespace"`
 	KubernetesVersion types.String `tfsdk:"kubernetes_version"`
@@ -160,7 +160,7 @@ func kindBootstrapAttrTypes() map[string]attr.Type {
 }
 
 // kindNodeImage is management.bootstrap.kind.node_image, or "".
-func kindNodeImage(ctx context.Context, data *clusterResourceModel) string {
+func kindNodeImage(ctx context.Context, data *clusterV6Model) string {
 	mgmt, _ := extractManagement(ctx, data)
 	bs, _ := extractManagementBootstrap(ctx, mgmt)
 	if bs == nil || bs.Kind.IsNull() || bs.Kind.IsUnknown() {
@@ -410,7 +410,7 @@ type statusModel struct {
 
 func extractManagement(
 	ctx context.Context,
-	data *clusterResourceModel,
+	data *clusterV6Model,
 ) (*managementModel, diag.Diagnostics) {
 	if data.Management.IsNull() || data.Management.IsUnknown() {
 		return nil, nil
@@ -559,7 +559,7 @@ func addonSetFromModel(
 // findInventoryMachine returns the inventory machine with the given hostname, or nil.
 func findInventoryMachine(
 	ctx context.Context,
-	data *clusterResourceModel,
+	data *clusterV6Model,
 	hostname string,
 ) (*machineModel, diag.Diagnostics) {
 	inv, diags := extractInventory(ctx, data)
@@ -620,7 +620,7 @@ type typedProviderMap struct {
 }
 
 // providerMaps lists the six provider map attributes in clusterctl install order.
-func (data *clusterResourceModel) providerMaps(ctx context.Context) []typedProviderMap {
+func (data *clusterV6Model) providerMaps(ctx context.Context) []typedProviderMap {
 	null := types.MapNull(providerMapType().ElemType)
 	pv := providersModel{
 		Core:           null,
@@ -650,7 +650,7 @@ func (data *clusterResourceModel) providerMaps(ctx context.Context) []typedProvi
 // extractProviderSet flattens all six maps into a capi.ProviderSet.
 func extractProviderSet(
 	ctx context.Context,
-	data *clusterResourceModel,
+	data *clusterV6Model,
 ) (capi.ProviderSet, diag.Diagnostics) {
 	var diags diag.Diagnostics
 	set := capi.ProviderSet{}
@@ -669,7 +669,7 @@ func extractProviderSet(
 // extractInfrastructure reads the infrastructure block, nil when unset.
 func extractInfrastructure(
 	ctx context.Context,
-	data *clusterResourceModel,
+	data *clusterV6Model,
 ) (*infrastructureSpecModel, diag.Diagnostics) {
 	if data.Infrastructure.IsNull() || data.Infrastructure.IsUnknown() {
 		return nil, nil
@@ -682,7 +682,7 @@ func extractInfrastructure(
 // extractControlPlane reads the control_plane block, nil when unset.
 func extractControlPlane(
 	ctx context.Context,
-	data *clusterResourceModel,
+	data *clusterV6Model,
 ) (*controlPlaneSpecModel, diag.Diagnostics) {
 	if data.ControlPlane.IsNull() || data.ControlPlane.IsUnknown() {
 		return nil, nil
@@ -755,7 +755,7 @@ var classWorkerKeyList = strings.Join(slices.Sorted(maps.Keys(classWorkerKeys)),
 // without a class.
 func extractClassSpec(
 	ctx context.Context,
-	data *clusterResourceModel,
+	data *clusterV6Model,
 ) (*capi.ClassSpec, diag.Diagnostics) {
 	if data.Class.IsNull() || data.Class.IsUnknown() {
 		return nil, nil
@@ -875,7 +875,7 @@ func stringsOf(v any) map[string]string {
 }
 
 // extractTopologyVariables reads the top-level variables object.
-func extractTopologyVariables(data *clusterResourceModel) (map[string]any, diag.Diagnostics) {
+func extractTopologyVariables(data *clusterV6Model) (map[string]any, diag.Diagnostics) {
 	v, diags := dynamicToGo(data.Variables, "variables")
 	if v == nil || diags.HasError() {
 		return nil, diags
@@ -891,7 +891,7 @@ func extractTopologyVariables(data *clusterResourceModel) (map[string]any, diag.
 // extractNetwork returns the Cluster.spec network settings (zero when unset).
 func extractNetwork(
 	ctx context.Context,
-	data *clusterResourceModel,
+	data *clusterV6Model,
 ) (capi.NetworkConfig, diag.Diagnostics) {
 	var out capi.NetworkConfig
 	var diags diag.Diagnostics
@@ -994,16 +994,6 @@ func normalizeJSON(v any) any {
 	return v
 }
 
-// splitNameVersion splits "name:version" (version optional).
-func splitNameVersion(s string) (string, string) {
-	parts := strings.SplitN(s, ":", 2)
-	name := strings.TrimSpace(parts[0])
-	if len(parts) == 2 {
-		return name, strings.TrimSpace(parts[1])
-	}
-	return name, ""
-}
-
 // nullProviderModel is a providerModel with every attribute null.
 func nullProviderModel() providerModel {
 	return providerModel{
@@ -1023,7 +1013,7 @@ func nullProviderModel() providerModel {
 
 func extractInventory(
 	ctx context.Context,
-	data *clusterResourceModel,
+	data *clusterV6Model,
 ) (*inventoryModel, diag.Diagnostics) {
 	if data.Inventory.IsNull() || data.Inventory.IsUnknown() {
 		return nil, nil
@@ -1033,7 +1023,7 @@ func extractInventory(
 	return &inv, diags
 }
 
-func extractWait(ctx context.Context, data *clusterResourceModel) (*waitModel, diag.Diagnostics) {
+func extractWait(ctx context.Context, data *clusterV6Model) (*waitModel, diag.Diagnostics) {
 	if data.Wait.IsNull() || data.Wait.IsUnknown() {
 		return nil, nil
 	}
@@ -1042,7 +1032,7 @@ func extractWait(ctx context.Context, data *clusterResourceModel) (*waitModel, d
 	return &w, diags
 }
 
-func extractStatus(ctx context.Context, data *clusterResourceModel) *statusModel {
+func extractStatus(ctx context.Context, data *clusterV6Model) *statusModel {
 	if data.Status.IsNull() || data.Status.IsUnknown() {
 		return nil
 	}
@@ -1069,7 +1059,7 @@ func stringOrNull(s string) types.String {
 // clears it.
 func setStatusWithFallback(
 	ctx context.Context,
-	data *clusterResourceModel,
+	data *clusterV6Model,
 	result *capi.ClusterResult,
 	prevStatus *statusModel,
 	phase capi.Phase,
@@ -1142,7 +1132,7 @@ func setStatusWithFallback(
 // must not be powered off as a bootstrap again.
 func setPartialStatus(
 	ctx context.Context,
-	data *clusterResourceModel,
+	data *clusterV6Model,
 	pe *capi.PhaseError,
 	prevStatus *statusModel,
 	bootstrapDeleted bool,
@@ -1191,7 +1181,7 @@ func nullStatusModel() statusModel {
 	}
 }
 
-func nullStatus(ctx context.Context, data *clusterResourceModel) diag.Diagnostics {
+func nullStatus(ctx context.Context, data *clusterV6Model) diag.Diagnostics {
 	val, diags := types.ObjectValueFrom(ctx, statusAttrTypes(), nullStatusModel())
 	if diags.HasError() {
 		return diags
@@ -1204,7 +1194,7 @@ func nullStatus(ctx context.Context, data *clusterResourceModel) diag.Diagnostic
 
 func buildCreateOptions(
 	ctx context.Context,
-	data *clusterResourceModel,
+	data *clusterV6Model,
 ) (*capi.CreateClusterOptions, diag.Diagnostics) {
 	var diags diag.Diagnostics
 	opts := &capi.CreateClusterOptions{
@@ -1382,7 +1372,7 @@ func liveNode(bootstrapType string) bool {
 
 // bootstrapType is management.bootstrap.type ("kind" when the block sets
 // none), or "" without a bootstrap block.
-func bootstrapType(ctx context.Context, data *clusterResourceModel) string {
+func bootstrapType(ctx context.Context, data *clusterV6Model) string {
 	mgmt, _ := extractManagement(ctx, data)
 	bs, _ := extractManagementBootstrap(ctx, mgmt)
 	if bs == nil {
@@ -1396,7 +1386,7 @@ func bootstrapType(ctx context.Context, data *clusterResourceModel) string {
 
 // bootstrapMachineHostname is management.bootstrap.machine when the bootstrap
 // cluster runs on an inventory machine (type "kairos" or "coreos"), else "".
-func bootstrapMachineHostname(ctx context.Context, data *clusterResourceModel) string {
+func bootstrapMachineHostname(ctx context.Context, data *clusterV6Model) string {
 	mgmt, _ := extractManagement(ctx, data)
 	bs, _ := extractManagementBootstrap(ctx, mgmt)
 	if bs == nil || !liveNode(bs.Type.ValueString()) {
@@ -1463,7 +1453,7 @@ func extractInventoryMachines(
 // extractManifests returns manifests.management as raw YAML documents.
 func extractManifests(
 	ctx context.Context,
-	data *clusterResourceModel,
+	data *clusterV6Model,
 ) ([][]byte, diag.Diagnostics) {
 	var diags diag.Diagnostics
 	if data.Manifests.IsNull() || data.Manifests.IsUnknown() {

@@ -9,9 +9,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/hashicorp/terraform-plugin-framework/attr"
 	"github.com/hashicorp/terraform-plugin-framework/diag"
-	"github.com/hashicorp/terraform-plugin-framework/path"
 	"github.com/hashicorp/terraform-plugin-framework/resource"
 	"github.com/hashicorp/terraform-plugin-framework/types"
 	"github.com/hashicorp/terraform-plugin-framework/types/basetypes"
@@ -21,7 +19,9 @@ import (
 
 // Plan-time rules for capi_cluster: ValidateConfig and what it checks.
 
-// ValidateConfig refuses the combinations the schema cannot express.
+// ValidateConfig decodes the configuration; the cross-attribute rules of
+// schema 7 arrive with Task 20 of the build plan, and the apply checks the
+// rest (validateLifecycleConfig).
 func (r *clusterResource) ValidateConfig(
 	ctx context.Context,
 	req resource.ValidateConfigRequest,
@@ -29,154 +29,7 @@ func (r *clusterResource) ValidateConfig(
 ) {
 	var data clusterResourceModel
 	resp.Diagnostics.Append(req.Config.Get(ctx, &data)...)
-	if resp.Diagnostics.HasError() {
-		return
-	}
-	validateClusterShape(ctx, &data, &resp.Diagnostics)
-	mgmt, d := extractManagement(ctx, &data)
-	resp.Diagnostics.Append(d...)
-	validateManagementConnection(&data, mgmt, &resp.Diagnostics)
-	validateCoreOSConfig(ctx, mgmt, &resp.Diagnostics)
-	if mgmt != nil && !mgmt.Bootstrap.IsNull() && !mgmt.SelfManaged.IsUnknown() &&
-		!mgmt.SelfManaged.ValueBool() {
-		resp.Diagnostics.AddAttributeError(
-			path.Root("management").AtName("bootstrap"),
-			"Invalid cluster configuration",
-			"management.bootstrap needs management.self_managed = true: a bootstrap cluster only exists to pivot from.",
-		)
-	}
 }
-
-// validateClusterShape checks the combinations of infrastructure,
-// control_plane, class and variables the schema cannot express.
-func validateClusterShape(
-	ctx context.Context,
-	data *clusterResourceModel,
-	diags *diag.Diagnostics,
-) {
-	invalid := func(p path.Path, msg string) {
-		diags.AddAttributeError(p, "Invalid cluster configuration", msg)
-	}
-	hasClass := !data.Class.IsNull() && !data.Class.IsUnknown()
-	if data.Class.IsNull() && !data.Variables.IsNull() {
-		invalid(path.Root("variables"), "variables sets spec.topology.variables and needs class.")
-	}
-	if !data.Class.IsUnknown() && data.Infrastructure.IsNull() {
-		invalid(
-			path.Root("infrastructure"),
-			"infrastructure is required: it names the infrastructure provider (and, with a class, the ClusterTemplate's spec).",
-		)
-	}
-	if hasClass && data.KubernetesVersion.IsNull() {
-		invalid(
-			path.Root("kubernetes_version"),
-			"kubernetes_version is required with a class (Cluster.spec.topology.version).",
-		)
-	}
-	if hasClass {
-		var m classModel
-		diags.Append(data.Class.As(ctx, &m, basetypes.ObjectAsOptions{})...)
-		if !m.Workers.IsUnknown() {
-			_, d := classWorkers(m.Workers)
-			diags.Append(d...)
-		}
-	}
-	cp, d := extractControlPlane(ctx, data)
-	diags.Append(d...)
-	if cp == nil {
-		if !data.Class.IsUnknown() && !data.ControlPlane.IsUnknown() {
-			invalid(path.Root("control_plane"), "control_plane is required.")
-		}
-		return
-	}
-	if cp.Provider.IsNull() && !cp.Provider.IsUnknown() {
-		invalid(
-			path.Root("control_plane").AtName("provider"),
-			"control_plane.provider is required.",
-		)
-	}
-	if hasClass {
-		if !cp.Infrastructure.IsNull() {
-			invalid(
-				path.Root("control_plane").AtName("infrastructure"),
-				"control_plane.infrastructure (a template ref) is for direct mode; with a class the control plane's machine template comes from control_plane.machine_spec.",
-			)
-		}
-		if cp.MachineSpec.IsNull() && !cp.MachineSpec.IsUnknown() {
-			invalid(
-				path.Root("control_plane").AtName("machine_spec"),
-				"control_plane.machine_spec is required with a class.",
-			)
-		}
-		return
-	}
-	if data.Class.IsUnknown() {
-		return
-	}
-	if cp.Infrastructure.IsNull() && !cp.Infrastructure.IsUnknown() &&
-		cp.MachineSpec.IsNull() && !cp.MachineSpec.IsUnknown() {
-		invalid(
-			path.Root("control_plane").AtName("infrastructure"),
-			"control_plane.infrastructure (a template ref) or control_plane.machine_spec is required without a class.",
-		)
-	}
-	if !cp.Infrastructure.IsNull() && !cp.MachineSpec.IsNull() {
-		invalid(path.Root("control_plane").AtName("machine_spec"),
-			"control_plane.infrastructure and control_plane.machine_spec are exclusive.")
-	}
-}
-
-// validateManagementConnection requires exactly one management connection
-// for a cluster on an existing management cluster, and none for a
-// self-managed one.
-func validateManagementConnection(
-	data *clusterResourceModel,
-	mgmt *managementModel,
-	diags *diag.Diagnostics,
-) {
-	at := path.Root("management")
-	if data.Management.IsUnknown() {
-		return
-	}
-	if mgmt == nil {
-		diags.AddAttributeError(at, "Invalid cluster configuration", managementRequired)
-		return
-	}
-	set, unknown := 0, false
-	for _, v := range []attr.Value{mgmt.Kubeconfig, mgmt.Kubernetes, mgmt.Cluster} {
-		switch {
-		case v.IsUnknown():
-			unknown = true
-		case !v.IsNull():
-			set++
-		}
-	}
-	if set > 1 {
-		diags.AddAttributeError(
-			at,
-			"Invalid cluster configuration",
-			"Set at most one of management.kubeconfig, management.kubernetes and management.cluster.",
-		)
-	}
-	if mgmt.SelfManaged.IsUnknown() {
-		return
-	}
-	if mgmt.SelfManaged.ValueBool() {
-		if set > 0 {
-			diags.AddAttributeError(
-				at.AtName("self_managed"),
-				"Invalid cluster configuration",
-				"A cluster with management.self_managed = true is its own management cluster: drop management.kubeconfig, management.kubernetes and management.cluster.",
-			)
-		}
-		return
-	}
-	if set == 0 && !unknown {
-		diags.AddAttributeError(at, "Invalid cluster configuration", managementRequired)
-	}
-}
-
-const managementRequired = "management cluster required: set management.kubeconfig, management.kubernetes or management.cluster, or management.self_managed = true"
 
 // supportedInfrastructure lists the infrastructure providers the resource
 // renders objects for.
@@ -189,7 +42,7 @@ var supportedInfrastructure = map[string]struct{}{
 // against the control plane size, and the bootstrap configuration.
 func (r *clusterResource) validateLifecycleConfig(
 	ctx context.Context,
-	data *clusterResourceModel,
+	data *clusterV6Model,
 	diags *diag.Diagnostics,
 ) {
 	names := map[capi.ProviderType][]string{}
@@ -313,7 +166,7 @@ func (r *clusterResource) validateLifecycleConfig(
 // block and the bootstrap addons.
 func validateManagementBootstrap(
 	ctx context.Context,
-	data *clusterResourceModel,
+	data *clusterV6Model,
 	diags *diag.Diagnostics,
 ) {
 	const summary = "Invalid bootstrap configuration"
@@ -441,7 +294,7 @@ func validateManagementBootstrap(
 // powered off after the pivot, so there must be one.
 func validateKairosBootstrap(
 	ctx context.Context,
-	data *clusterResourceModel,
+	data *clusterV6Model,
 	bs *managementBootstrapModel,
 	diags *diag.Diagnostics,
 ) {
@@ -549,7 +402,7 @@ func validateAddonsModel(
 
 // className is the generated ClusterClass's name: class.name, or the
 // cluster's.
-func className(ctx context.Context, data *clusterResourceModel) string {
+func className(ctx context.Context, data *clusterV6Model) string {
 	var m classModel
 	if d := data.Class.As(ctx, &m, basetypes.ObjectAsOptions{}); d.HasError() {
 		return ""

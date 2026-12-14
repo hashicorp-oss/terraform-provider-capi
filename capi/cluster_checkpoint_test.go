@@ -208,27 +208,13 @@ func TestClusterResource_ModifyPlan_DestroyNeedsTheBootstrapHost(t *testing.T) {
 	}
 	stubImportedCluster(t, talosTopology(), false)
 	r.ImportState(ctx, resource.ImportStateRequest{ID: "tinkerbell/prod"}, imported)
+	// An import is self-hosted (no management); the create it stands for
+	// stopped before the move.
 	st := imported.State
-	selfManagedMgmt := nullManagement()
-	selfManagedMgmt.SelfManaged = types.BoolValue(true)
-	mgmt, d := types.ObjectValueFrom(ctx, managementAttrTypes(), selfManagedMgmt)
-	if d.HasError() {
-		t.Fatal(d)
-	}
-	if d := st.SetAttribute(ctx, path.Root("management"), mgmt); d.HasError() {
-		t.Fatal(d)
-	}
 	if d := st.SetAttribute(
 		ctx,
-		path.Root("status").AtName("phase"),
+		path.Root("phase"),
 		"control_plane_initialized",
-	); d.HasError() {
-		t.Fatal(d)
-	}
-	if d := st.SetAttribute(
-		ctx,
-		path.Root("status").AtName("bootstrap_cluster"),
-		"prod-bootstrap",
 	); d.HasError() {
 		t.Fatal(d)
 	}

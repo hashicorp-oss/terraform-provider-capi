@@ -29,6 +29,12 @@ import (
 func modelRaw(t *testing.T, s schema.Schema, m any) tftypes.Value {
 	t.Helper()
 	ctx := context.Background()
+	switch v6 := m.(type) { // a cluster built in the schema-6 shape
+	case *clusterV6Model:
+		m = v7Model(t, ctx, v6)
+	case clusterV6Model:
+		m = v7Model(t, ctx, &v6)
+	}
 	st := tfsdk.State{Schema: s, Raw: tftypes.NewValue(s.Type().TerraformType(ctx), nil)}
 	if d := st.Set(ctx, m); d.HasError() {
 		t.Fatal(d)
@@ -561,7 +567,7 @@ func TestRecordMachineFailures(t *testing.T) {
 // --- capi_cluster ---
 
 // clusterStatePair is a stored, ready cluster and its configuration.
-func clusterStatePair(t *testing.T) (schema.Schema, clusterResourceModel, clusterResourceModel) {
+func clusterStatePair(t *testing.T) (schema.Schema, clusterV6Model, clusterV6Model) {
 	t.Helper()
 	ctx := context.Background()
 	s := currentSchema(t, ctx)
@@ -611,9 +617,9 @@ func clusterStatePair(t *testing.T) (schema.Schema, clusterResourceModel, cluste
 
 func withStatus(
 	t *testing.T,
-	m clusterResourceModel,
+	m clusterV6Model,
 	mutate func(*statusModel),
-) clusterResourceModel {
+) clusterV6Model {
 	t.Helper()
 	st := extractStatus(context.Background(), &m)
 	mutate(st)
@@ -621,9 +627,9 @@ func withStatus(
 	return m
 }
 
-// An in-place change plans status as it is; a create that stopped at a phase
-// plans it unknown (the resume moves it), with or without a change, and so
-// does a status that still names a bootstrap cluster.
+// An in-place change plans phase and endpoint as they are; a create that
+// stopped at a phase plans them unknown (the resume moves them), with or
+// without a change.
 func TestClusterResource_PlanCarriesStatusOver(t *testing.T) {
 	s, prior, config := clusterStatePair(t)
 	priorRaw := modelRaw(t, s, &prior)
@@ -637,85 +643,17 @@ func TestClusterResource_PlanCarriesStatusOver(t *testing.T) {
 	upgraded := config
 	upgraded.KubernetesVersion = types.StringValue("v1.35.0")
 	planned = planChange(t, "capi_cluster", s, priorRaw, modelRaw(t, s, &upgraded))
-	wantCarried(t, planned, priorState, "status")
-	wantUnknown(t, planned, "last_operation")
+	wantCarried(t, planned, priorState, "phase", "endpoint")
 
 	stopped := withStatus(t, prior, func(st *statusModel) {
 		st.Phase = types.StringValue(string(capi.PhaseControlPlaneInitialized))
-		st.Error = types.StringValue("waiting for control plane: timed out")
 	})
 	stoppedRaw := modelRaw(t, s, &stopped)
 	planned = planChange(t, "capi_cluster", s, stoppedRaw, modelRaw(t, s, &config))
-	wantUnknown(t, planned, "status", "last_operation")
-
-	leftover := withStatus(t, prior, func(st *statusModel) {
-		st.BootstrapCluster = types.StringValue("test-bootstrap")
-	})
-	leftoverRaw := modelRaw(t, s, &leftover)
-	planned = planChange(t, "capi_cluster", s, leftoverRaw, modelRaw(t, s, &upgraded))
-	wantUnknown(t, planned, "status", "last_operation")
-	// Without a change nothing is planned for it.
-	planned = planChange(t, "capi_cluster", s, leftoverRaw, modelRaw(t, s, &config))
-	if !planned.Raw.Equal(leftoverRaw) {
-		t.Error("a leftover bootstrap name alone plans a change")
-	}
+	wantUnknown(t, planned, "phase", "endpoint")
 }
 
 // --- every resource ---
-
-// States stored before last_operation existed read with it null.
-func TestUpgradeResourceState_LastOperationNull(t *testing.T) {
-	ctx := context.Background()
-	server, err := providerserver.NewProtocol6WithError(New("test")())()
-	if err != nil {
-		t.Fatal(err)
-	}
-	for typeName, tc := range map[string]struct {
-		r   resource.Resource
-		raw string
-	}{
-		"capi_cluster": {NewClusterResource(), `{"name":"test","namespace":"default","id":"test",` +
-			`"status":{"phase":"ready"}}`},
-		"capi_machine_deployment": {NewMachineDeploymentResource(), `{"id":"a/b/c","name":"c",` +
-			`"cluster":{"name":"b","namespace":"a","connection":null},"object_name":"c-x"}`},
-		"capi_object": {NewObjectResource(), `{"id":"Hardware:a/b","kind":"Hardware","name":"b",` +
-			`"namespace":"a","uid":"u-1"}`},
-		"capi_helm_chart_proxy": {NewHelmChartProxyResource(), `{"id":"a/b","name":"b",` +
-			`"namespace":"a"}`},
-		"capi_cluster_resource_set": {NewClusterResourceSetResource(), `{"id":"a/b","name":"b",` +
-			`"namespace":"a"}`},
-		"capi_machine_health_check": {NewMachineHealthCheckResource(), `{"id":"a/b","name":"b",` +
-			`"namespace":"a"}`},
-		"capi_hardware": {NewHardwareResource(), `{"id":"a/b","name":"b","namespace":"a"}`},
-	} {
-		s := resource.SchemaResponse{}
-		tc.r.Schema(ctx, resource.SchemaRequest{}, &s)
-		resp, err := server.UpgradeResourceState(ctx, &tfprotov6.UpgradeResourceStateRequest{
-			TypeName: typeName,
-			Version:  s.Schema.Version,
-			RawState: &tfprotov6.RawState{JSON: []byte(tc.raw)},
-		})
-		if err != nil {
-			t.Fatal(err)
-		}
-		for _, d := range resp.Diagnostics {
-			if d.Severity == tfprotov6.DiagnosticSeverityError {
-				t.Fatalf("%s: %s: %s", typeName, d.Summary, d.Detail)
-			}
-		}
-		state, err := resp.UpgradedState.Unmarshal(s.Schema.Type().TerraformType(ctx))
-		if err != nil {
-			t.Fatal(err)
-		}
-		var attrs map[string]tftypes.Value
-		if err := state.As(&attrs); err != nil {
-			t.Fatal(err)
-		}
-		if v, ok := attrs["last_operation"]; !ok || !v.IsNull() {
-			t.Errorf("%s: last_operation = %v, want null", typeName, v)
-		}
-	}
-}
 
 // --- the recorder as the attribute ---
 

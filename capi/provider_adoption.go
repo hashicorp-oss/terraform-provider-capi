@@ -98,7 +98,7 @@ func providerKey(typ capi.ProviderType, name string) string {
 // "<type>/<name>".
 func listedProviders(
 	ctx context.Context,
-	data *clusterResourceModel,
+	data *clusterV6Model,
 ) (map[string]capi.ProviderConfig, diag.Diagnostics) {
 	var diags diag.Diagnostics
 	out := map[string]capi.ProviderConfig{}
@@ -123,7 +123,7 @@ func listedProviders(
 // only stops being managed, with a warning.
 func externalProviderPlan(
 	ctx context.Context,
-	state, plan *clusterResourceModel,
+	state, plan *clusterV6Model,
 ) (skipInit bool, upgrade []capi.ProviderKey, removedWarnings []string, diags diag.Diagnostics) {
 	planned, d := listedProviders(ctx, plan)
 	diags.Append(d...)
@@ -154,7 +154,7 @@ func externalProviderPlan(
 // or nothing new is.
 func (r *clusterResource) adoptProviders(
 	ctx context.Context,
-	plan, state *clusterResourceModel,
+	plan, state *clusterV6Model,
 	private privateReadWriter,
 ) diag.Diagnostics {
 	planned, diags := listedProviders(ctx, plan)
@@ -214,7 +214,7 @@ func (r *clusterResource) adoptProviders(
 // installed (adopted ones stay); otherwise nothing.
 func uninstallSet(
 	ctx context.Context,
-	data *clusterResourceModel,
+	data *clusterV6Model,
 	adopted map[string]bool,
 ) (capi.ProviderSet, diag.Diagnostics) {
 	set := capi.ProviderSet{}

@@ -5,6 +5,7 @@ package capi
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"time"
@@ -13,6 +14,7 @@ import (
 	"github.com/hashicorp/terraform-plugin-framework/diag"
 	"github.com/hashicorp/terraform-plugin-framework/path"
 	"github.com/hashicorp/terraform-plugin-framework/resource"
+	"github.com/hashicorp/terraform-plugin-framework/tfsdk"
 	"github.com/hashicorp/terraform-plugin-framework/types"
 	"github.com/hashicorp/terraform-plugin-go/tfprotov6"
 	"github.com/hashicorp/terraform-plugin-log/tflog"
@@ -95,10 +97,10 @@ var newClusterManager = func() *capi.Manager {
 
 // --- plan-time rules ---
 
-// ModifyPlan refuses the class/direct switch, turns a create that did not
-// finish into a planned update so the next apply resumes it, and stops a
-// plan at once when the run would need a kind bootstrap cluster that lives
-// on another machine (resume or destroy alike).
+// ModifyPlan turns a create that did not finish into a planned update so
+// the next apply resumes it, refuses what deletion protection forbids, and
+// stops a plan at once when the run would need a kind bootstrap cluster that
+// lives on another machine (resume or destroy alike).
 func (r *clusterResource) ModifyPlan(
 	ctx context.Context,
 	req resource.ModifyPlanRequest,
@@ -107,8 +109,12 @@ func (r *clusterResource) ModifyPlan(
 	if req.State.Raw.IsNull() {
 		return
 	}
-	var state clusterResourceModel
-	resp.Diagnostics.Append(req.State.Get(ctx, &state)...)
+	_, st6, d := getV6(ctx, req.State.Get)
+	resp.Diagnostics.Append(d...)
+	if resp.Diagnostics.HasError() {
+		return
+	}
+	state := *st6
 	cp, d := loadCheckpoint(ctx, req.Private)
 	resp.Diagnostics.Append(d...)
 	if resp.Diagnostics.HasError() {
@@ -154,13 +160,14 @@ func (r *clusterResource) ModifyPlan(
 	// An input written with other types than the state records it with is
 	// no change (plan_content.go).
 	keepPriorContent(ctx, req, resp)
-	var plan clusterResourceModel
-	resp.Diagnostics.Append(req.Plan.Get(ctx, &plan)...)
+	_, pl6, d := getV6(ctx, resp.Plan.Get)
+	resp.Diagnostics.Append(d...)
 	if resp.Diagnostics.HasError() {
 		return
 	}
-	// An update is planned already (the configuration changed): status
-	// carries over unless this update moves it itself.
+	plan := *pl6
+	// An update is planned already (the configuration changed): phase,
+	// endpoint and CA certificate carry over unless this update sets them.
 	updating := !req.Plan.Raw.Equal(req.State.Raw)
 	defer func() {
 		if resp.Diagnostics.HasError() {
@@ -180,40 +187,11 @@ func (r *clusterResource) ModifyPlan(
 				return
 			}
 		}
-		// Whatever else plans an update (a resume included) plans a new
-		// last_operation.
-		if !resp.Plan.Raw.Equal(req.State.Raw) {
-			resp.Diagnostics.Append(resp.Plan.SetAttribute(
-				ctx,
-				path.Root("last_operation"),
-				types.ObjectUnknown(lastOperationAttrTypes()),
-			)...)
-		}
 	}()
-	if updating && statusMovesOnUpdate(status) {
-		resp.Diagnostics.Append(
-			resp.Plan.SetAttribute(
-				ctx,
-				path.Root("status"),
-				types.ObjectUnknown(statusAttrTypes()),
-			)...)
+	if updating && (status == nil || status.Phase.ValueString() == "") {
+		// No phase recorded: the run sets it.
+		resp.Diagnostics.Append(planRunOutputsUnknown(ctx, &resp.Plan)...)
 	}
-	// Switching between class and direct mode replaces the cluster. A state
-	// that records neither (imported before import read the cluster) says
-	// nothing about the mode, so it is updated, not replaced.
-	stateHasMode := !state.Class.IsNull() || !state.Infrastructure.IsNull()
-	if stateHasMode && plan.Class.IsNull() != state.Class.IsNull() && !plan.Class.IsUnknown() {
-		resp.RequiresReplace = append(resp.RequiresReplace, path.Root("class"))
-	}
-	if !state.Class.IsNull() && !plan.Class.IsNull() && !plan.Class.IsUnknown() &&
-		className(ctx, &state) != className(ctx, &plan) {
-		resp.RequiresReplace = append(resp.RequiresReplace, path.Root("class").AtName("name"))
-	}
-	// A kind the cluster's objects were not rendered under replaces the
-	// cluster (the kind in use is in private state, not an attribute).
-	rec, d := loadTemplateRecord(ctx, req.Private)
-	resp.Diagnostics.Append(d...)
-	resp.RequiresReplace = append(resp.RequiresReplace, changedKinds(ctx, &plan, rec.Kinds)...)
 	replacing, d := plannedReplacements(ctx, req)
 	resp.Diagnostics.Append(d...)
 	replacing = append(replacing, resp.RequiresReplace...)
@@ -248,6 +226,9 @@ func (r *clusterResource) ModifyPlan(
 	if status != nil && !status.Phase.IsNull() &&
 		status.Phase.ValueString() != string(capi.PhaseReady) {
 		where := "This apply continues from there."
+		if msg := cp.LastError; msg != "" {
+			where = msg + ". " + where
+		}
 		if cp.Done(capi.StepMoved) && !pivotComplete(status) {
 			where = "Management already moved to the cluster; this apply continues there."
 		}
@@ -256,21 +237,15 @@ func (r *clusterResource) ModifyPlan(
 			resp.Diagnostics.AddWarning(
 				"Resuming cluster creation",
 				fmt.Sprintf(
-					"The last create of cluster %s stopped at phase %s: %s.%s %s",
+					"The last create of cluster %s stopped at phase %s.%s %s",
 					name,
 					status.Phase.ValueString(),
-					status.Error.ValueString(),
 					resumeSummary(cp, time.Now()),
 					where,
 				),
 			)
 		}
-		resp.Diagnostics.Append(
-			resp.Plan.SetAttribute(
-				ctx,
-				path.Root("status"),
-				types.ObjectUnknown(statusAttrTypes()),
-			)...)
+		resp.Diagnostics.Append(planRunOutputsUnknown(ctx, &resp.Plan)...)
 		// A CoreOS PKI kept for the resume gives way to the root credential
 		// once the pivot finishes.
 		if secrets, _ := providerSecretsFromDynamic(ctx, state.ProviderSecrets); selfManaged &&
@@ -293,38 +268,14 @@ func (r *clusterResource) ModifyPlan(
 	}
 }
 
-// changedKinds lists the kind attributes the plan sets to a kind other than
-// the one the cluster's objects are rendered under (templateRecord.Kinds).
-func changedKinds(
-	ctx context.Context,
-	plan *clusterResourceModel,
-	recorded map[string]string,
-) []path.Path {
-	var out []path.Path
-	if infra, _ := extractInfrastructure(ctx, plan); infra != nil {
-		if k := infra.Kind; !k.IsNull() && !k.IsUnknown() && k.ValueString() != "" &&
-			recorded[capi.KindRoleInfrastructure] != "" &&
-			recorded[capi.KindRoleInfrastructure] != k.ValueString() {
-			out = append(out, path.Root("infrastructure").AtName("kind"))
-		}
+// planRunOutputsUnknown plans what a run sets (phase, endpoint,
+// ca_certificate) unknown.
+func planRunOutputsUnknown(ctx context.Context, plan *tfsdk.Plan) diag.Diagnostics {
+	var diags diag.Diagnostics
+	for _, name := range []string{"phase", "endpoint", "ca_certificate"} {
+		diags.Append(plan.SetAttribute(ctx, path.Root(name), types.StringUnknown())...)
 	}
-	if cp, _ := extractControlPlane(ctx, plan); cp != nil {
-		if k := cp.Kind; !k.IsNull() && !k.IsUnknown() && k.ValueString() != "" &&
-			recorded[capi.KindRoleControlPlane] != "" &&
-			recorded[capi.KindRoleControlPlane] != k.ValueString() {
-			out = append(out, path.Root("control_plane").AtName("kind"))
-		}
-	}
-	return out
-}
-
-// statusMovesOnUpdate reports a status that an update rewrites itself
-// rather than carrying over (beyond a non-terminal phase, which plans a
-// resume on its own): none recorded, no phase (run sets `ready`), an error,
-// or a bootstrap cluster still named (a finished run clears both).
-func statusMovesOnUpdate(status *statusModel) bool {
-	return status == nil || status.Phase.IsNull() || status.Phase.ValueString() == "" ||
-		!status.Error.IsNull() || !status.BootstrapCluster.IsNull()
+	return diags
 }
 
 // --- CRUD ---
@@ -334,15 +285,13 @@ func (r *clusterResource) Create(
 	req resource.CreateRequest,
 	resp *resource.CreateResponse,
 ) {
-	var data clusterResourceModel
-
-	resp.Diagnostics.Append(req.Plan.Get(ctx, &data)...)
+	planned, d6, d := getV6(ctx, req.Plan.Get)
+	resp.Diagnostics.Append(d...)
 	if resp.Diagnostics.HasError() {
 		return
 	}
+	data := *d6
 	ctx = engineContext(ctx, "capi_cluster", data.Namespace.ValueString(), data.Name.ValueString())
-	ctx, op := startOperation(ctx, operationCreate)
-	op.subject = clusterSubject(&data)
 
 	createTimeout, timeoutDiags := data.Timeouts.Create(ctx, defaultClusterCreateTimeout)
 	resp.Diagnostics.Append(timeoutDiags...)
@@ -379,16 +328,13 @@ func (r *clusterResource) Create(
 	}
 	resp.Diagnostics.Append(saveCheckpoint(ctx, resp.Private, keptCheckpoint(cp))...)
 	resp.Diagnostics.Append(setRef(ctx, &data)...)
-	lo, d := op.value(ctx, runOutcome(ctx, &data), resp.Diagnostics)
-	resp.Diagnostics.Append(d...)
-	data.LastOperation = lo
-	resp.Diagnostics.Append(resp.State.Set(ctx, &data)...)
+	resp.Diagnostics.Append(setV7(ctx, &resp.State, planned, &data)...)
 	resp.Diagnostics.Append(
 		setIdentity(ctx, resp.Identity, namespacedIdentity(data.Namespace, data.Name))...)
 }
 
 // clusterSubject names a cluster for its last_operation.
-func clusterSubject(data *clusterResourceModel) string {
+func clusterSubject(data *clusterV6Model) string {
 	return "Cluster " + capi.ObjectKey(data.Namespace.ValueString(), data.Name.ValueString())
 }
 
@@ -399,53 +345,33 @@ func stoppedAtPhase(st *statusModel) bool {
 		st.Phase.ValueString() != "" && st.Phase.ValueString() != string(capi.PhaseReady)
 }
 
-// runOutcome is a run's outcome when it returned no error: resumable when it
-// stopped at a phase and kept it for the next apply, else derived from the
-// diagnostics.
-func runOutcome(ctx context.Context, data *clusterResourceModel) string {
-	if stoppedAtPhase(extractStatus(ctx, data)) {
-		return outcomeResumable
-	}
-	return ""
-}
-
-// clusterUpdateAction is the action an update records: `resume` for a
-// create that stopped at a phase, `adopt` for the first update after an
-// import, else `update`.
-func clusterUpdateAction(ctx context.Context, state *clusterResourceModel, imported bool) string {
-	switch {
-	case stoppedAtPhase(extractStatus(ctx, state)):
-		return operationResume
-	case imported:
-		return operationAdopt
-	}
-	return operationUpdate
-}
-
 func (r *clusterResource) Update(
 	ctx context.Context,
 	req resource.UpdateRequest,
 	resp *resource.UpdateResponse,
 ) {
-	var plan, state clusterResourceModel
-
-	resp.Diagnostics.Append(req.Plan.Get(ctx, &plan)...)
-	resp.Diagnostics.Append(req.State.Get(ctx, &state)...)
+	planned, p6, d := getV6(ctx, req.Plan.Get)
+	resp.Diagnostics.Append(d...)
+	_, s6, d := getV6(ctx, req.State.Get)
+	resp.Diagnostics.Append(d...)
 	if resp.Diagnostics.HasError() {
 		return
 	}
+	plan, state := *p6, *s6
+	plannedStatus := plan.Status
 	ctx = engineContext(ctx, "capi_cluster", plan.Namespace.ValueString(), plan.Name.ValueString())
+	// A failed update keeps the prior state: the private state records the
+	// progress a resume needs.
+	defer func() {
+		if resp.Diagnostics.HasError() {
+			resp.State.Raw = req.State.Raw
+		}
+	}()
 	imported, d := importPending(ctx, req.Private)
 	resp.Diagnostics.Append(d...)
 	if resp.Diagnostics.HasError() {
 		return
 	}
-	ctx, op := startOperation(ctx, clusterUpdateAction(ctx, &state, imported))
-	op.subject = clusterSubject(&plan)
-	defer op.finishFailedUpdate(ctx, req, resp)
-	// The status this update plans: the prior one unless ModifyPlan planned
-	// it unknown (observations.go); the update returns exactly that.
-	plannedStatus := plan.Status
 
 	updateTimeout, timeoutDiags := plan.Timeouts.Update(ctx, defaultClusterUpdateTimeout)
 	resp.Diagnostics.Append(timeoutDiags...)
@@ -516,21 +442,13 @@ func (r *clusterResource) Update(
 	if plan.ProviderSecrets.IsUnknown() {
 		plan.ProviderSecrets = state.ProviderSecrets
 	}
-	outcome := runOutcome(ctx, &plan)
-	// A status the plan carried over is returned as planned (Read refreshes
+	// What the plan carried over is returned as planned (Read refreshes
 	// it), and the ref is derived from that.
-	if !plannedStatus.IsUnknown() {
+	if !planned.Phase.IsUnknown() {
 		plan.Status = plannedStatus
 	}
 	resp.Diagnostics.Append(setRef(ctx, &plan)...)
-	// A last_operation the plan carried as known goes back as planned
-	// (keepPlannedObservations).
-	if plan.LastOperation.IsUnknown() {
-		lo, d := op.value(ctx, outcome, resp.Diagnostics)
-		resp.Diagnostics.Append(d...)
-		plan.LastOperation = lo
-	}
-	resp.Diagnostics.Append(resp.State.Set(ctx, &plan)...)
+	resp.Diagnostics.Append(setV7(ctx, &resp.State, planned, &plan)...)
 	resp.Diagnostics.Append(
 		setIdentity(ctx, resp.Identity, namespacedIdentity(plan.Namespace, plan.Name))...)
 }
@@ -542,7 +460,7 @@ func (r *clusterResource) Update(
 // it has. state is nil on create.
 func (r *clusterResource) run(
 	ctx context.Context,
-	data, state *clusterResourceModel,
+	data, state *clusterV6Model,
 	seedSecrets map[string]string,
 	cp *capi.Checkpoint,
 	rec *templateRecord,
@@ -789,7 +707,7 @@ func (r *clusterResource) run(
 func keptProviderSecrets(
 	ctx context.Context,
 	pe *capi.PhaseError,
-	state *clusterResourceModel,
+	state *clusterV6Model,
 	planned types.Dynamic,
 ) (types.Dynamic, diag.Diagnostics) {
 	switch {
@@ -813,7 +731,7 @@ func keptProviderSecrets(
 func finishedProviderSecrets(
 	ctx context.Context,
 	result *capi.ClusterResult,
-	state *clusterResourceModel,
+	state *clusterV6Model,
 	selfManaged bool,
 ) (types.Dynamic, bool, diag.Diagnostics) {
 	var diags diag.Diagnostics
@@ -851,12 +769,12 @@ func (r *clusterResource) Read(
 	req resource.ReadRequest,
 	resp *resource.ReadResponse,
 ) {
-	var data clusterResourceModel
-
-	resp.Diagnostics.Append(req.State.Get(ctx, &data)...)
+	prior, d6, d := getV6(ctx, req.State.Get)
+	resp.Diagnostics.Append(d...)
 	if resp.Diagnostics.HasError() {
 		return
 	}
+	data := *d6
 	ctx = engineContext(ctx, "capi_cluster", data.Namespace.ValueString(), data.Name.ValueString())
 	// The identity follows from the state, whatever the read finds.
 	resp.Diagnostics.Append(
@@ -883,7 +801,7 @@ func (r *clusterResource) Read(
 				data.Name.ValueString(),
 			),
 		)
-		resp.Diagnostics.Append(resp.State.Set(ctx, &data)...)
+		resp.Diagnostics.Append(setV7(ctx, &resp.State, prior, &data)...)
 		return
 	}
 	subject := capi.ObjectKey(data.Namespace.ValueString(), data.Name.ValueString())
@@ -901,7 +819,7 @@ func (r *clusterResource) Read(
 		} else {
 			resp.Diagnostics.AddError(summary, detail)
 		}
-		resp.Diagnostics.Append(resp.State.Set(ctx, &data)...)
+		resp.Diagnostics.Append(setV7(ctx, &resp.State, prior, &data)...)
 		resp.Diagnostics.Append(
 			setIdentity(ctx, resp.Identity, namespacedIdentity(data.Namespace, data.Name))...)
 	}
@@ -1004,7 +922,7 @@ func (r *clusterResource) Read(
 		return
 	}
 
-	resp.Diagnostics.Append(resp.State.Set(ctx, &data)...)
+	resp.Diagnostics.Append(setV7(ctx, &resp.State, prior, &data)...)
 	resp.Diagnostics.Append(
 		setIdentity(ctx, resp.Identity, namespacedIdentity(data.Namespace, data.Name))...)
 }
@@ -1014,12 +932,12 @@ func (r *clusterResource) Delete(
 	req resource.DeleteRequest,
 	resp *resource.DeleteResponse,
 ) {
-	var data clusterResourceModel
-
-	resp.Diagnostics.Append(req.State.Get(ctx, &data)...)
+	_, d6, d := getV6(ctx, req.State.Get)
+	resp.Diagnostics.Append(d...)
 	if resp.Diagnostics.HasError() {
 		return
 	}
+	data := *d6
 	ctx = engineContext(ctx, "capi_cluster", data.Namespace.ValueString(), data.Name.ValueString())
 	// The plan refuses this already; a replacement forced with -replace,
 	// or a plan made before the cluster was recorded as managing itself,
@@ -1243,7 +1161,7 @@ func (r *clusterResource) Delete(
 // recorded. A failure is a warning: the cluster itself is gone.
 func (r *clusterResource) deleteGeneratedClass(
 	ctx context.Context,
-	data *clusterResourceModel,
+	data *clusterV6Model,
 	private privateReader,
 	diags *diag.Diagnostics,
 ) {
@@ -1284,7 +1202,7 @@ func (r *clusterResource) deleteGeneratedClass(
 }
 
 // bootstrapOnFailure is management.bootstrap.on_failure, resume by default.
-func bootstrapOnFailure(ctx context.Context, data *clusterResourceModel) string {
+func bootstrapOnFailure(ctx context.Context, data *clusterV6Model) string {
 	mgmt, _ := extractManagement(ctx, data)
 	bs, _ := extractManagementBootstrap(ctx, mgmt)
 	if bs == nil || bs.OnFailure.IsNull() || bs.OnFailure.IsUnknown() ||
@@ -1298,7 +1216,7 @@ func bootstrapOnFailure(ctx context.Context, data *clusterResourceModel) string 
 
 func (r *clusterResource) ensureManagementComputed(
 	ctx context.Context,
-	data *clusterResourceModel,
+	data *clusterV6Model,
 ) {
 	mgmt, _ := extractManagement(ctx, data)
 	if mgmt == nil {
@@ -1330,7 +1248,7 @@ func defaultWaitValue() types.Object {
 
 // ensureWaitComputed fills `wait` on a model the schema default did not
 // reach (one built by hand, or planned unknown by an older provider).
-func (r *clusterResource) ensureWaitComputed(ctx context.Context, data *clusterResourceModel) {
+func (r *clusterResource) ensureWaitComputed(ctx context.Context, data *clusterV6Model) {
 	wait, _ := extractWait(ctx, data)
 	if wait == nil {
 		wait = &waitModel{
@@ -1355,16 +1273,53 @@ func (r *clusterResource) ensureWaitComputed(ctx context.Context, data *clusterR
 // UpgradeState migrates every earlier schema version to v5. Terraform does
 // not chain upgraders, so each entry rewrites the raw state JSON through
 // every step to the current shape.
-func (r *clusterResource) UpgradeState(ctx context.Context) map[int64]resource.StateUpgrader {
-	return map[int64]resource.StateUpgrader{
-		0: rawJSONUpgrader(0, upgradeV0JSON),
-		1: rawJSONUpgrader(1, upgradeV1JSON),
-		2: rawJSONUpgrader(2, upgradeV2JSON),
-		3: rawJSONUpgrader(3, upgradeV3JSON),
-		4: rawJSONUpgrader(4, upgradeV4JSON),
-		5: rawJSONUpgrader(5, upgradeV5JSON),
+// UpgradeState refuses every earlier schema: schema 7 renders a typed stack
+// that no earlier state records, so a cluster is removed from state and
+// imported (design §5.4).
+func (r *clusterResource) UpgradeState(context.Context) map[int64]resource.StateUpgrader {
+	out := map[int64]resource.StateUpgrader{}
+	for v := int64(0); v < clusterSchemaVersion; v++ {
+		out[v] = resource.StateUpgrader{
+			StateUpgrader: func(
+				_ context.Context,
+				req resource.UpgradeStateRequest,
+				resp *resource.UpgradeStateResponse,
+			) {
+				resp.Diagnostics.AddError(
+					"capi_cluster state cannot be upgraded",
+					olderStateRefusal(v, req.RawState),
+				)
+			},
+		}
 	}
+	return out
 }
+
+// olderStateRefusal names the cluster an older state records and the way
+// from it to schema 7.
+func olderStateRefusal(version int64, raw *tfprotov6.RawState) string {
+	var prior struct {
+		Name      string `json:"name"`
+		Namespace string `json:"namespace"`
+	}
+	if raw != nil {
+		_ = json.Unmarshal(raw.JSON, &prior)
+	}
+	if prior.Namespace == "" {
+		prior.Namespace = "default"
+	}
+	return fmt.Sprintf(
+		"capi_cluster %[2]s/%[3]s has schema-%[1]d state; schema %[4]d renders a typed stack and cannot convert it. "+
+			"Remove it from state and import it: terraform state rm <address> && terraform import <address> %[2]s/%[3]s@<context>",
+		version,
+		prior.Namespace,
+		prior.Name,
+		clusterSchemaVersion,
+	)
+}
+
+// nullJSON is a JSON null for the raw-state rewrites.
+var nullJSON = json.RawMessage("null")
 
 func rawJSONUpgrader(from int, upgrade func([]byte) ([]byte, error)) resource.StateUpgrader {
 	return resource.StateUpgrader{
