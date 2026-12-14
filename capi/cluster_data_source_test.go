@@ -21,8 +21,8 @@ func TestEphemeralAndDataSourceSchemas(t *testing.T) {
 		t.Fatal(eresp.Diagnostics)
 	}
 	if c, ok := eresp.Schema.Attributes["cluster"].(eschema.SingleNestedAttribute); !ok ||
-		!c.Attributes["connection"].IsSensitive() {
-		t.Error("capi_kubeconfig.cluster.connection must be sensitive")
+		!c.Attributes["token"].IsSensitive() {
+		t.Error("capi_kubeconfig.cluster.token must be sensitive")
 	}
 	for _, name := range []string{"raw", "client_key", "client_certificate", "token"} {
 		if !eresp.Schema.Attributes[name].IsSensitive() {

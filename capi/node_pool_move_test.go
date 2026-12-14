@@ -19,9 +19,9 @@ import (
 	k8sschema "k8s.io/apimachinery/pkg/runtime/schema"
 )
 
-// The schema version capi_machine_deployment states carry; a move from any
-// other is refused.
-const machineDeploymentStateVersion = 1
+// The schema version capi_machine_deployment states carry; a move from
+// version 1 (a connection in the cluster reference) is read too, from 0 refused.
+const machineDeploymentStateVersion = 2
 
 func moveViaServer(
 	t *testing.T,
@@ -50,7 +50,18 @@ func moveViaServer(
 	return resp
 }
 
+// topologyGroupState is a version 2 state: the reference carries a token.
 func topologyGroupState() map[string]any {
+	s := topologyGroupStateV1()
+	s["cluster"] = map[string]any{
+		"name": "talos", "namespace": "tinkerbell",
+		"endpoint": "https://10.1.40.100:6443", "ca_certificate": "ca", "token": "t",
+	}
+	return s
+}
+
+// topologyGroupStateV1 is a version 1 state: the reference carries a connection.
+func topologyGroupStateV1() map[string]any {
 	return map[string]any{
 		"id": "tinkerbell/talos/amd64-amd",
 		"cluster": map[string]any{
@@ -126,6 +137,34 @@ func TestNodePoolMoveState_FromTopologyGroup(t *testing.T) {
 	}
 	if resp.TargetIdentity == nil {
 		t.Error("the move sets no identity")
+	}
+}
+
+// A state from before the token (version 1) still moves: the reference keeps
+// its identity, and the token is null until the configuration's ref fills it.
+func TestNodePoolMoveState_FromVersion1(t *testing.T) {
+	resp := moveViaServer(t, 1, topologyGroupStateV1())
+	for _, d := range resp.Diagnostics {
+		if d.Severity == tfprotov6.DiagnosticSeverityError {
+			t.Fatalf("%s: %s", d.Summary, d.Detail)
+		}
+	}
+	ctx := context.Background()
+	s := schemaOf(t, NewNodePoolResource())
+	raw, err := resp.TargetState.Unmarshal(s.Type().TerraformType(ctx))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var m nodePoolResourceModel
+	if d := (tfsdk.State{Schema: s, Raw: raw}).Get(ctx, &m); d.HasError() {
+		t.Fatal(d)
+	}
+	if clusterRefName(ctx, m.Cluster) != "talos" ||
+		clusterRefNamespace(ctx, m.Cluster) != "tinkerbell" {
+		t.Errorf("cluster = %v", m.Cluster)
+	}
+	if tok := m.Cluster.Attributes()["token"]; tok == nil || !tok.IsNull() {
+		t.Errorf("token = %v, want null", tok)
 	}
 }
 

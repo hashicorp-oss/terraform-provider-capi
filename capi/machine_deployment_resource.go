@@ -272,7 +272,7 @@ func (r *machineDeploymentResource) Schema(
 	resp *resource.SchemaResponse,
 ) {
 	resp.Schema = schema.Schema{
-		Version:             1,
+		Version:             2,
 		MarkdownDescription: "A node group of a cluster, on its management cluster, the way `aws_eks_node_group` is one of an EKS cluster: a `MachineDeployment` (`template`), or one entry of the Cluster's topology workers when the cluster uses a ClusterClass (`class`), owned by this resource's own field manager so `capi_cluster` and other groups never touch it. The API version, the default Kubernetes version, the failure domains and the worker classes come from the live Cluster; the configuration states only what the group is. `replicas` and `autoscaling` are exclusive: with autoscaling the cluster autoscaler owns the count and it never shows as drift. Import with `namespace/cluster/name[@<context>]`.",
 		Attributes: map[string]schema.Attribute{
 			"id": schema.StringAttribute{

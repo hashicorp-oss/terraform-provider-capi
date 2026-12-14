@@ -8,7 +8,6 @@ import (
 	"errors"
 	"fmt"
 	"sort"
-	"time"
 
 	"github.com/hashicorp/terraform-plugin-framework/attr"
 	"github.com/hashicorp/terraform-plugin-framework/datasource"
@@ -207,18 +206,13 @@ func (d *clusterDataSource) Read(
 	if resp.Diagnostics.HasError() {
 		return
 	}
-	ref, connection, diags := readClusterRef(ctx, data.Cluster)
+	ref, conn, cleanup, diags := openRef(ctx, data.Cluster)
+	defer cleanup()
 	resp.Diagnostics.Append(diags...)
 	if diags.HasError() {
 		return
 	}
 	name, namespace := ref.Name.ValueString(), ref.Namespace.ValueString()
-	conn, cleanup, err := connection.open(ctx, name, time.Hour)
-	defer cleanup()
-	if err != nil {
-		resp.Diagnostics.AddError("Cluster connection", err.Error())
-		return
-	}
 	applier := capi.NewDynamicApplier()
 	obj, err := applier.Get(ctx, conn.Cluster, name, namespace)
 	if errors.Is(err, capi.ErrClusterNotFound) {

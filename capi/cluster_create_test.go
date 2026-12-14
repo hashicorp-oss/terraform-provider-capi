@@ -110,8 +110,8 @@ func TestClusterResource_CreateExternal(t *testing.T) {
 		t.Fatal(d)
 	}
 	if ref.Name.ValueString() != "dev" || ref.Namespace.ValueString() != "default" ||
-		ref.Connection.IsNull() {
-		t.Errorf("ref = %v, want the cluster's name, namespace and connection", data.Ref)
+		!known(ref.Endpoint) || !known(ref.Token) {
+		t.Errorf("ref = %v, want the cluster's name, namespace, endpoint and token", data.Ref)
 	}
 	if phase := attrAt(t, st, path.Root("phase")); !phase.Equal(
 		types.StringValue(string(capi.PhaseReady)),

@@ -237,7 +237,7 @@ func TestClusterResource_ReadErrorsOnAnUnusableConnection(t *testing.T) {
 	stubClusterManager(t, clusterStub{})
 	state := storedExternalCluster(t)
 	mgmt := nullManagement()
-	mgmt.Kubeconfig = types.StringValue("not: [a kubeconfig")
+	mgmt.Cluster = tokenRef(t, "", "ca", "x") // no endpoint: nothing to open
 	state.Management = mustObject(t, context.Background(), managementAttrTypes(), mgmt)
 	server := newClusterServer(t)
 	resp := readCluster(t, server, &state, nil)

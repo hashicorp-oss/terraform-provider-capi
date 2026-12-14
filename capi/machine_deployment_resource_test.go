@@ -694,7 +694,7 @@ func directNodeGroupModel(t *testing.T) machineDeploymentResourceModel {
 	}
 	return machineDeploymentResourceModel{
 		ID:          types.StringNull(),
-		Cluster:     clusterRefValue(t, "prod", "capi", nullConnection()),
+		Cluster:     clusterRefValue(t, "prod", "capi", testClusterToken),
 		Namespace:   types.StringValue("capi"),
 		Name:        types.StringValue("workers"),
 		Replicas:    types.Int64Value(1),

@@ -637,3 +637,80 @@ func v6TestSchema(ctx context.Context) schema.Schema {
 		},
 	}
 }
+
+// kubernetesField describes one attribute of the kubernetes connection
+// block, shared by every schema package that renders it.
+type kubernetesField struct {
+	name, description string
+	sensitive         bool
+	kind              string // "string", "bool" or "list"
+}
+
+var kubernetesFields = []kubernetesField{
+	{"host", "The hostname (in form of URI) of the Kubernetes API server.", false, "string"},
+	{"username", "The username for HTTP basic authentication.", false, "string"},
+	{"password", "The password for HTTP basic authentication.", true, "string"},
+	{
+		"insecure",
+		"Whether the server is accessed without verifying its TLS certificate.",
+		false,
+		"bool",
+	},
+	{
+		"tls_server_name",
+		"Server name sent for SNI and checked against the server certificate.",
+		false,
+		"string",
+	},
+	{
+		"client_certificate",
+		"PEM-encoded client certificate for TLS authentication.",
+		false,
+		"string",
+	},
+	{"client_key", "PEM-encoded client certificate key for TLS authentication.", true, "string"},
+	{
+		"cluster_ca_certificate",
+		"PEM-encoded root certificates bundle for TLS authentication.",
+		false,
+		"string",
+	},
+	{"config_paths", "Paths to kubeconfig files, merged in order.", false, "list"},
+	{"config_path", "Path to a kubeconfig file (`~` is expanded).", false, "string"},
+	{"config_context", "Context to choose from the kubeconfig.", false, "string"},
+	{"config_context_auth_info", "Kubeconfig user to use with the context.", false, "string"},
+	{"config_context_cluster", "Kubeconfig cluster to use with the context.", false, "string"},
+	{"token", "Bearer token.", true, "string"},
+	{"proxy_url", "URL of the proxy to reach the API server through.", false, "string"},
+}
+
+// kubernetesResourceAttributes renders kubernetesFields for a resource schema,
+// optional inputs or computed outputs.
+func kubernetesResourceAttributes(computed bool) map[string]schema.Attribute {
+	out := make(map[string]schema.Attribute, len(kubernetesFields))
+	for _, f := range kubernetesFields {
+		switch f.kind {
+		case "bool":
+			out[f.name] = schema.BoolAttribute{
+				MarkdownDescription: f.description,
+				Optional:            !computed,
+				Computed:            computed,
+			}
+		case "list":
+			out[f.name] = schema.ListAttribute{
+				MarkdownDescription: f.description,
+				ElementType:         types.StringType,
+				Optional:            !computed,
+				Computed:            computed,
+			}
+		default:
+			out[f.name] = schema.StringAttribute{
+				MarkdownDescription: f.description,
+				Optional:            !computed,
+				Computed:            computed,
+				Sensitive:           f.sensitive,
+			}
+		}
+	}
+	return out
+}

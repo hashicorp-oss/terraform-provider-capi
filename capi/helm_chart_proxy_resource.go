@@ -313,7 +313,7 @@ func (r *helmChartProxyResource) Schema(
 	resp *resource.SchemaResponse,
 ) {
 	resp.Schema = schema.Schema{
-		Version:             1,
+		Version:             2,
 		MarkdownDescription: "A Helm chart the addon provider for Helm (CAAPH) installs on `cluster` (or every cluster `cluster_selector` matches), the way `aws_eks_addon` installs an addon on an EKS cluster: a `HelmChartProxy` on the cluster's management cluster. CAAPH creates a `HelmReleaseProxy` per matched cluster and runs Helm through that cluster's kubeconfig Secret; `wait` watches those and, when one fails, quotes Helm's message and revision. Requires the `helm` addon provider on the management cluster. Import with `namespace/name[@<context>]`.",
 		Attributes: map[string]schema.Attribute{
 			"id": schema.StringAttribute{

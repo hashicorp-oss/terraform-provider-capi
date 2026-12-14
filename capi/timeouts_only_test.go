@@ -243,8 +243,8 @@ func TestClusterOnly_PlansAndAppliesNothingElse(t *testing.T) {
 			config := withClusterAt(
 				t,
 				configOf(t, s, priorRaw),
-				stringAt("apiVersion: v1\nkind: Config\n"),
-				"connection", "kubeconfig",
+				stringAt("rotated-token"),
+				"token",
 			)
 			planned := planChange(t, c.typeName, s, priorRaw, config)
 			for attrName := range s.Attributes {
@@ -290,7 +290,7 @@ func TestClusterOnly_PlansAndAppliesNothingElse(t *testing.T) {
 			}
 			// B4: a connection not known until apply, under the same name
 			// and namespace, is the same cluster (a rotated token).
-			planned = planChange(t, c.typeName, s, priorRaw, unknownAt("connection"))
+			planned = planChange(t, c.typeName, s, priorRaw, unknownAt("token"))
 			if attrAt(t, planned, path.Root("last_operation")).IsUnknown() {
 				t.Error("an unknown connection to the same cluster must be record-only")
 			}
@@ -405,21 +405,9 @@ func TestNodePool_ConnectionChangeRecordsWithoutConnecting(t *testing.T) {
 	prior.Name = types.StringValue("amd64")
 	prior.Class = types.StringValue("amd64")
 	prior.ObjectName = types.StringValue("talos-amd64-abcde")
-	prior.Cluster = clusterRefValue(t, "talos", "tinkerbell", connectionModel{
-		Kubeconfig:     types.StringValue("old"),
-		Kubernetes:     types.ObjectNull(kubernetesConfigAttrTypes()),
-		Endpoint:       types.StringNull(),
-		Secrets:        types.MapNull(types.StringType),
-		SecretsCluster: types.StringNull(),
-	})
+	prior.Cluster = clusterRefValue(t, "talos", "tinkerbell", "old")
 	planned := prior
-	planned.Cluster = clusterRefValue(t, "talos", "tinkerbell", connectionModel{
-		Kubeconfig:     types.StringValue("rotated"),
-		Kubernetes:     types.ObjectNull(kubernetesConfigAttrTypes()),
-		Endpoint:       types.StringNull(),
-		Secrets:        types.MapNull(types.StringType),
-		SecretsCluster: types.StringNull(),
-	})
+	planned.Cluster = clusterRefValue(t, "talos", "tinkerbell", "rotated")
 	priorRaw, plannedRaw := modelRaw(t, s, &prior), modelRaw(t, s, &planned)
 	failingObjectClient(t)
 	resp := &resource.UpdateResponse{State: tfsdk.State{Schema: s, Raw: priorRaw}}

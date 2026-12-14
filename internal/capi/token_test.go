@@ -6,14 +6,20 @@ package capi
 import (
 	"context"
 	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"slices"
 	"strings"
 	"testing"
 	"time"
 
+	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
+	k8stypes "k8s.io/apimachinery/pkg/types"
+	dynamicfake "k8s.io/client-go/dynamic/fake"
+	k8stesting "k8s.io/client-go/testing"
 )
 
 // talosTokenResources are the kinds a talos pool applies: its worker
@@ -211,5 +217,103 @@ func TestReadToken_UnfilledSecretTimesOut(t *testing.T) {
 	}
 	if errors.Is(err, context.DeadlineExceeded) {
 		t.Errorf("the caller's context expired instead: %v", err)
+	}
+}
+
+// tokenClusterClient is a fake cluster serving the token's kinds, the
+// templates of stack s's placeholder worker class, and the filled talos
+// token Secret, with kinds resolved from catalog.
+func tokenClusterClient(
+	t *testing.T,
+	catalog *KindCatalog,
+	s Stack,
+	sc StackCluster,
+) (*ObjectClient, *[]string) {
+	t.Helper()
+	pc, err := RenderPoolClass(context.Background(), catalog, s, sc, placeholderPool(), nil,
+		PoolTemplateOverrides{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	gvks := []schema.GroupVersionKind{
+		{Version: "v1", Kind: "ServiceAccount"},
+		{Version: "v1", Kind: "Secret"},
+		{Group: "rbac.authorization.k8s.io", Version: "v1", Kind: "Role"},
+		{Group: "rbac.authorization.k8s.io", Version: "v1", Kind: "RoleBinding"},
+		{Group: "rbac.authorization.k8s.io", Version: "v1", Kind: "ClusterRole"},
+		{Group: "rbac.authorization.k8s.io", Version: "v1", Kind: "ClusterRoleBinding"},
+	}
+	for _, tmpl := range pc.Templates {
+		gvks = append(gvks, tmpl.GroupVersionKind())
+	}
+	var versions []schema.GroupVersion
+	for _, g := range gvks {
+		versions = append(versions, g.GroupVersion())
+	}
+	mapper := meta.NewDefaultRESTMapper(versions)
+	listKinds := map[schema.GroupVersionResource]string{}
+	for _, g := range gvks {
+		plural := strings.ToLower(g.Kind) + "s"
+		gvr := g.GroupVersion().WithResource(plural)
+		mapper.AddSpecific(g, gvr, g.GroupVersion().WithResource(strings.ToLower(g.Kind)),
+			meta.RESTScopeNamespace)
+		listKinds[gvr] = g.Kind + "List"
+	}
+	fake := dynamicfake.NewSimpleDynamicClientWithCustomListKinds(
+		runtime.NewScheme(), listKinds, tokenSecret("tok-123"),
+	)
+	var applied []string
+	fake.PrependReactor("patch", "*", func(action k8stesting.Action) (bool, runtime.Object, error) {
+		pa, ok := action.(k8stesting.PatchAction)
+		if !ok || pa.GetPatchType() != k8stypes.ApplyPatchType {
+			return false, nil, nil
+		}
+		var obj unstructured.Unstructured
+		if err := json.Unmarshal(pa.GetPatch(), &obj.Object); err != nil {
+			return true, nil, err
+		}
+		applied = append(applied, obj.GetKind())
+		if existing, err := fake.Tracker().
+			Get(pa.GetResource(), pa.GetNamespace(), pa.GetName()); err == nil {
+			return true, existing, nil // the token controller's data stays
+		}
+		return true, &obj, fake.Tracker().Create(pa.GetResource(), &obj, pa.GetNamespace())
+	})
+	client := NewObjectClientFor(&Cluster{Name: "talos"}, fake, mapper, nil, DefaultFieldManager).
+		WithKindResolver(staticKinds{catalog})
+	return client, &applied
+}
+
+func TestEnsureToken_RoleCoversThePoolTemplates(t *testing.T) {
+	ctx := context.Background()
+	sc := StackCluster{Name: "talos", Namespace: "tinkerbell", KubernetesVersion: "v1.37.0"}
+	client, applied := tokenClusterClient(t, talosLiveCatalog(t), talosStack(), sc)
+	token, err := client.EnsureToken(ctx, talosStack(), sc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if token != "tok-123" {
+		t.Errorf("token = %q, want tok-123", token)
+	}
+	if want := []string{
+		"ServiceAccount", "Role", "RoleBinding", "ClusterRole", "ClusterRoleBinding", "Secret",
+	}; !slices.Equal(*applied, want) {
+		t.Errorf("applied %v, want %v", *applied, want)
+	}
+	role, err := client.Get(ctx,
+		schema.GroupVersionKind{Group: "rbac.authorization.k8s.io", Version: "v1", Kind: "Role"},
+		"tinkerbell", "talos-capi")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []struct{ group, resource string }{
+		{"infrastructure.cluster.x-k8s.io", "tinkerbellmachinetemplates"},
+		{"bootstrap.cluster.x-k8s.io", "talosconfigtemplates"},
+		{"tinkerbell.org", "hardware"},
+		{"bmc.tinkerbell.org", "machines"},
+	} {
+		if !roleGrants(*role, want.group, want.resource, "create") {
+			t.Errorf("the Role does not write %s/%s", want.group, want.resource)
+		}
 	}
 }

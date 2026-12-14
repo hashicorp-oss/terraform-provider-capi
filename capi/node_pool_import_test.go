@@ -25,16 +25,11 @@ import (
 )
 
 // poolImportClients serves the import and the resource from client, and
-// records the import's own connection as the reference's.
+// records the test token as the reference's (TestMain).
 func poolImportClients(t *testing.T, client *capi.ObjectClient) {
 	t.Helper()
 	t.Setenv("KUBE_CONFIG_PATH", filepath.Join(t.TempDir(), "config"))
 	stubNodeGroupClients(t, client)
-	prev := importedConnection
-	importedConnection = func(_ context.Context, conn connectionModel, _, _ string) connectionModel {
-		return conn
-	}
-	t.Cleanup(func() { importedConnection = prev })
 }
 
 // seedPoolMachine applies a machine's Secret and Hardware as a stack renders

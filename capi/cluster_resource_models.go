@@ -82,6 +82,10 @@ type clusterV6Model struct {
 	Status             types.Object   `tfsdk:"status"`
 	LastOperation      types.Object   `tfsdk:"last_operation"` // lastOperationModel
 	Timeouts           timeouts.Value `tfsdk:"timeouts"`
+
+	// Token is the scoped token this apply created (design §7), carried to
+	// refValue; never part of a schema.
+	Token string `tfsdk:"-"`
 }
 
 // infrastructureSpecModel is the infrastructure block: the <Infra>Cluster.

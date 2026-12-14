@@ -259,9 +259,8 @@ func storedExternalCluster(t *testing.T) clusterV6Model {
 		BootstrapCluster: types.StringNull(),
 		Conditions:       types.ListNull(types.ObjectType{AttrTypes: conditionAttrTypes()}),
 	})
-	if d := setRef(ctx, &state); d.HasError() {
-		t.Fatal(d)
-	}
+	// As schema 7 records it: the management cluster's ref (v7ManagementRef).
+	state.Ref = clusterRefValue(t, "dev", "default", testClusterToken)
 	state.LastOperation = recordedOperation(t)
 	return state
 }

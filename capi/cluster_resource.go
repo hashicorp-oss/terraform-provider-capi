@@ -722,6 +722,72 @@ func (r *clusterResource) run(
 		return
 	}
 	data.ProviderSecrets = secretsVal
+	if selfManaged && opts.Stack != nil && opts.Stack.Stack != nil {
+		r.ensureToken(ctx, data, cp, opts, diags)
+	}
+}
+
+// ensureClusterToken creates or renews the scoped token of the cluster sc
+// names on the cluster kubeconfig reaches (capi.ObjectClient.EnsureToken):
+// a variable so tests reach no cluster.
+var ensureClusterToken = func(
+	ctx context.Context,
+	kubeconfig string,
+	s capi.Stack,
+	sc capi.StackCluster,
+) (string, error) {
+	client, err := capi.NewObjectClient(
+		&capi.Cluster{Name: sc.Name, KubeconfigPath: kubeconfig},
+		capi.DefaultFieldManager,
+	)
+	if err != nil {
+		return "", err
+	}
+	return client.EnsureToken(ctx, s, sc)
+}
+
+// ensureToken creates or renews the scoped token a self-hosted cluster's
+// ref carries (design §7) on the cluster itself, after every apply that
+// ran. A failure is a warning: the cluster stands, and the ref carries no
+// token until an apply creates it.
+func (r *clusterResource) ensureToken(
+	ctx context.Context,
+	data *clusterV6Model,
+	cp *capi.Checkpoint,
+	opts *capi.CreateClusterOptions,
+	diags *diag.Diagnostics,
+) {
+	warn := func(err error) {
+		diags.AddWarning("Cluster token not created", fmt.Sprintf(
+			"The scoped token of cluster %s (Secret %s) could not be created: %s. Resources built from its ref cannot connect until an apply of capi_cluster creates it.",
+			clusterSubject(data),
+			capi.ObjectKey(
+				data.Namespace.ValueString(),
+				capi.TokenSecretName(data.Name.ValueString()),
+			),
+			err,
+		))
+	}
+	kubeconfig, done, err := r.selfKubeconfig(ctx, data, cp)
+	if err != nil {
+		warn(err)
+		return
+	}
+	if done != nil {
+		defer done()
+	}
+	sc := capi.StackCluster{
+		Name:              data.Name.ValueString(),
+		Namespace:         data.Namespace.ValueString(),
+		KubernetesVersion: opts.KubernetesVersion,
+		Network:           opts.Network,
+	}
+	token, err := ensureClusterToken(ctx, kubeconfig, opts.Stack.Stack, sc)
+	if err != nil {
+		warn(err)
+		return
+	}
+	data.Token = token
 }
 
 // keptProviderSecrets is provider_secrets after a create that stopped and

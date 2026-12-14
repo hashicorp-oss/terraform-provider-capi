@@ -316,7 +316,7 @@ func TestMachineHealthCheckResource_ReadKeepsTheConfiguredDurationSpelling(t *te
 	s := healthCheckSchema(t)
 	prior := machineHealthCheckResourceModel{
 		ID:                      types.StringValue("capi/workers"),
-		Cluster:                 clusterRefValue(t, "prod", "capi", nullConnection()),
+		Cluster:                 clusterRefValue(t, "prod", "capi", testClusterToken),
 		Namespace:               types.StringValue("capi"),
 		Name:                    types.StringValue("workers"),
 		MachineDeployment:       types.StringValue("workers"),

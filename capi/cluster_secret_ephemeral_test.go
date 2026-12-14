@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"encoding/pem"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -24,7 +25,7 @@ import (
 // "<namespace>/<name>", and nothing else.
 func secretServer(t *testing.T, secrets map[string]map[string]any) *httptest.Server {
 	t.Helper()
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		var ns, name string
 		parts := strings.Split(strings.TrimPrefix(r.URL.Path, "/api/v1/namespaces/"), "/")
@@ -66,7 +67,8 @@ func secretObject(namespace, name, typ string, data map[string]string) map[strin
 // tinkerbell on the API server at server.
 func openClusterSecret(
 	t *testing.T,
-	server, purpose string,
+	server *httptest.Server,
+	purpose string,
 ) (clusterSecretEphemeralModel, diag.Diagnostics) {
 	t.Helper()
 	ctx := context.Background()
@@ -76,28 +78,13 @@ func openClusterSecret(
 	if schemaResp.Diagnostics.HasError() {
 		t.Fatal(schemaResp.Diagnostics)
 	}
-	conn := nullConnection()
-	conn.Kubeconfig = types.StringValue(`apiVersion: v1
-kind: Config
-clusters:
-- name: mgmt
-  cluster:
-    server: ` + server + `
-contexts:
-- name: mgmt
-  context:
-    cluster: mgmt
-    user: admin
-current-context: mgmt
-users:
-- name: admin
-  user:
-    token: test
-`)
+	ca := string(
+		pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: server.Certificate().Raw}),
+	)
 	typ := schemaResp.Schema.Type().TerraformType(ctx)
 	config := tfsdk.State{Schema: schemaResp.Schema, Raw: tftypes.NewValue(typ, nil)}
 	if d := config.Set(ctx, &clusterSecretEphemeralModel{
-		Cluster: clusterRefValue(t, "talos", "tinkerbell", conn),
+		Cluster: tokenRef(t, server.URL, ca, "test"),
 		Purpose: types.StringValue(purpose),
 		Name:    types.StringNull(),
 		Type:    types.StringNull(),
@@ -139,7 +126,7 @@ func TestClusterSecretEphemeral_ReadsTheDecodedSecret(t *testing.T) {
 		),
 	})
 
-	out, d := openClusterSecret(t, srv.URL, "talos")
+	out, d := openClusterSecret(t, srv, "talos")
 	if d.HasError() {
 		t.Fatal(d)
 	}
@@ -154,7 +141,7 @@ func TestClusterSecretEphemeral_ReadsTheDecodedSecret(t *testing.T) {
 		t.Errorf("data = %v, want the decoded bundle", data)
 	}
 
-	out, d = openClusterSecret(t, srv.URL, "ca")
+	out, d = openClusterSecret(t, srv, "ca")
 	if d.HasError() {
 		t.Fatal(d)
 	}
@@ -171,7 +158,7 @@ func TestClusterSecretEphemeral_ReadsTheDecodedSecret(t *testing.T) {
 // A missing Secret is an error naming it.
 func TestClusterSecretEphemeral_NotFound(t *testing.T) {
 	srv := secretServer(t, nil)
-	_, d := openClusterSecret(t, srv.URL, "talosconfig")
+	_, d := openClusterSecret(t, srv, "talosconfig")
 	if !d.HasError() {
 		t.Fatal("want an error for a missing Secret")
 	}

@@ -502,7 +502,7 @@ func TestHelmChartProxyResource_ReadKeepsTheConfiguredDurationSpelling(t *testin
 		ID:              types.StringValue("capi/cilium"),
 		Name:            types.StringValue("cilium"),
 		Namespace:       types.StringValue("capi"),
-		Cluster:         clusterRefValue(t, "prod", "capi", nullConnection()),
+		Cluster:         clusterRefValue(t, "prod", "capi", testClusterToken),
 		ClusterSelector: types.MapNull(types.StringType),
 		Chart: mustObject(t, ctx, helmChartAttrTypes(), helmChartModel{
 			Name:       types.StringValue("cilium"),
@@ -797,16 +797,8 @@ func TestHelmChartProxyResource_ImportReadsCluster(t *testing.T) {
 		if ref.Namespace.ValueString() != "capi" {
 			t.Errorf("%s: cluster.namespace = %s, want capi", id, ref.Namespace)
 		}
-		var conn connectionModel
-		if d := ref.Connection.As(ctx, &conn, basetypes.ObjectAsOptions{}); d.HasError() {
-			t.Fatal(d)
-		}
-		var kube kubernetesConfigModel
-		if d := conn.Kubernetes.As(ctx, &kube, basetypes.ObjectAsOptions{}); d.HasError() {
-			t.Fatal(d)
-		}
-		if kube.ConfigContext.ValueString() != "mgmt" || kube.ConfigPath.ValueString() == "" {
-			t.Errorf("%s: cluster.connection.kubernetes = %s", id, conn.Kubernetes)
+		if wantToken := want.cluster != ""; known(ref.Token) != wantToken {
+			t.Errorf("%s: cluster.token = %s, want one only with a cluster named", id, ref.Token)
 		}
 		if got.ClusterSelector.IsNull() == want.selector {
 			t.Errorf("%s: cluster_selector = %s", id, got.ClusterSelector)

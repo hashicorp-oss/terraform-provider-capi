@@ -4,7 +4,6 @@
 package capi
 
 import (
-	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
@@ -14,11 +13,6 @@ import (
 	"math/big"
 	"testing"
 	"time"
-
-	"github.com/hashicorp/terraform-plugin-framework/ephemeral"
-	"github.com/hashicorp/terraform-plugin-framework/tfsdk"
-	"github.com/hashicorp/terraform-plugin-framework/types"
-	"github.com/hashicorp/terraform-plugin-go/tftypes"
 )
 
 func testClusterCA(t *testing.T) (certPEM, keyPEM string) {
@@ -45,78 +39,4 @@ func testClusterCA(t *testing.T) (certPEM, keyPEM string) {
 		), string(
 			pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: keyDER}),
 		)
-}
-
-// A derived kubeconfig asks for no renewal (the resource has no Renew, and a
-// renewed certificate could not reach provider blocks anyway) and outlasts a
-// long apply by default.
-func TestKubeconfigEphemeral_DerivedOutlastsTheRun(t *testing.T) {
-	ctx := context.Background()
-	e := &kubeconfigEphemeralResource{}
-	schemaResp := &ephemeral.SchemaResponse{}
-	e.Schema(ctx, ephemeral.SchemaRequest{}, schemaResp)
-
-	crt, key := testClusterCA(t)
-	secrets, d := types.MapValueFrom(
-		ctx,
-		types.StringType,
-		map[string]string{"prod-ca/tls.crt": crt, "prod-ca/tls.key": key},
-	)
-	if d.HasError() {
-		t.Fatal(d)
-	}
-	conn := nullConnection()
-	conn.Secrets = secrets
-	conn.Endpoint = types.StringValue("https://10.1.40.100:6443")
-	st := tfsdk.State{
-		Schema: schemaResp.Schema,
-		Raw:    tftypes.NewValue(schemaResp.Schema.Type().TerraformType(ctx), nil),
-	}
-	if d := st.Set(ctx, &kubeconfigEphemeralModel{
-		Cluster:              clusterRefValue(t, "prod", "default", conn),
-		TTL:                  types.StringNull(),
-		Raw:                  types.StringNull(),
-		Host:                 types.StringNull(),
-		ClusterCACertificate: types.StringNull(),
-		ClientCertificate:    types.StringNull(),
-		ClientKey:            types.StringNull(),
-		Token:                types.StringNull(),
-	}); d.HasError() {
-		t.Fatal(d)
-	}
-	resp := &ephemeral.OpenResponse{
-		Result: tfsdk.EphemeralResultData{
-			Schema: schemaResp.Schema,
-			Raw:    tftypes.NewValue(schemaResp.Schema.Type().TerraformType(ctx), nil),
-		},
-	}
-	e.Open(
-		ctx,
-		ephemeral.OpenRequest{Config: tfsdk.Config{Schema: schemaResp.Schema, Raw: st.Raw}},
-		resp,
-	)
-	if resp.Diagnostics.HasError() {
-		t.Fatal(resp.Diagnostics)
-	}
-	if !resp.RenewAt.IsZero() {
-		t.Errorf(
-			"RenewAt = %s: Terraform would call a Renew the resource does not implement",
-			resp.RenewAt,
-		)
-	}
-	var out kubeconfigEphemeralModel
-	if d := resp.Result.Get(ctx, &out); d.HasError() {
-		t.Fatal(d)
-	}
-	block, _ := pem.Decode([]byte(out.ClientCertificate.ValueString()))
-	if block == nil {
-		t.Fatalf("no client certificate in %q", out.ClientCertificate.ValueString())
-	}
-	cert, err := x509.ParseCertificate(block.Bytes)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if left := time.Until(cert.NotAfter); left < 7*time.Hour {
-		t.Errorf("the certificate is valid for %s only", left.Round(time.Minute))
-	}
 }

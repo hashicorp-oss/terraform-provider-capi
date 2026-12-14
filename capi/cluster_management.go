@@ -36,11 +36,11 @@ func (r *clusterResource) externalConnection(
 	}
 	ttl := derivedCredentialTTL(ctx)
 	if !mgmt.Cluster.IsNull() {
-		ref, conn, d := readClusterRef(ctx, mgmt.Cluster)
+		_, conn, cleanup, d := openRef(ctx, mgmt.Cluster)
 		if d.HasError() {
 			return nil, noop, diagsError("management.cluster", d)
 		}
-		return conn.open(ctx, ref.Name.ValueString(), ttl)
+		return conn, cleanup, nil
 	}
 	// A cluster that manages itself is reached through the root credential
 	// captured from it (cluster_self_hosted.go), not through the kubeconfig
@@ -73,62 +73,33 @@ func hasManagementConnection(ctx context.Context, data *clusterV6Model) bool {
 		(!mgmt.Kubeconfig.IsNull() || !mgmt.Kubernetes.IsNull() || !mgmt.Cluster.IsNull())
 }
 
-// refValue is the ref other resources build from: the cluster's identity
-// and the connection to the cluster that manages it. External: the
-// connection as configured (for management.cluster, that cluster's
-// connection verbatim). Self-managed: the cluster's endpoint and root
-// secrets once it has pivoted; null before. A cluster imported through its
-// own kubeconfig that manages itself: its endpoint and the root secrets
-// captured from it (hostedConnection). Null too when no connection is
-// recorded (state upgraded from v5).
+// refValue is the ref other resources build from (design §7): the
+// cluster's identity and the endpoint, CA certificate and scoped token of
+// the cluster that holds its objects. Self-managed: its own endpoint and CA
+// once it has pivoted (null before), and the token this apply created
+// (data.Token) or the one the ref recorded, null until an apply creates it.
+// Managed by another capi_cluster (management.cluster): that cluster's
+// endpoint, CA and token, as its ref carries them. Null when nothing is
+// recorded (a v6 external management connection).
 func refValue(ctx context.Context, data *clusterV6Model) (types.Object, diag.Diagnostics) {
 	null := types.ObjectNull(clusterRefAttrTypes())
 	mgmt, diags := extractManagement(ctx, data)
 	if diags.HasError() || mgmt == nil {
 		return null, diags
 	}
-	var conn types.Object
+	var endpoint, ca, token types.String
 	switch {
 	case mgmt.SelfManaged.ValueBool():
 		status := extractStatus(ctx, data)
 		if !pivotComplete(status) || status == nil || status.Endpoint.ValueString() == "" {
 			return null, diags
 		}
-		secrets, d := providerSecretsFromDynamic(ctx, data.ProviderSecrets)
-		diags.Append(d...)
-		secrets = rootSecrets(secrets)
-		if len(secrets) == 0 {
-			return null, diags
-		}
-		m, d := types.MapValueFrom(ctx, types.StringType, secrets)
-		diags.Append(d...)
-		conn, d = types.ObjectValue(connectionAttrTypes(), map[string]attr.Value{
-			"kubeconfig":      types.StringNull(),
-			"kubernetes":      types.ObjectNull(kubernetesConfigAttrTypes()),
-			"endpoint":        status.Endpoint,
-			"secrets":         m,
-			"secrets_cluster": data.Name,
-		})
-		diags.Append(d...)
-	case !mgmt.Cluster.IsNull():
+		endpoint, ca = status.Endpoint, status.CACertificate
+		token = recordedToken(ctx, data)
+	case !mgmt.Cluster.IsNull() && !mgmt.Cluster.IsUnknown():
 		var ref clusterRefModel
 		diags.Append(mgmt.Cluster.As(ctx, &ref, basetypes.ObjectAsOptions{})...)
-		conn = ref.Connection
-	case !mgmt.Kubeconfig.IsNull() || !mgmt.Kubernetes.IsNull():
-		var d diag.Diagnostics
-		if hosted, ok := hostedConnection(ctx, data); ok {
-			conn, d = types.ObjectValueFrom(ctx, connectionAttrTypes(), hosted)
-			diags.Append(d...)
-			break
-		}
-		conn, d = types.ObjectValue(connectionAttrTypes(), map[string]attr.Value{
-			"kubeconfig":      mgmt.Kubeconfig,
-			"kubernetes":      mgmt.Kubernetes,
-			"endpoint":        types.StringNull(),
-			"secrets":         types.MapNull(types.StringType),
-			"secrets_cluster": types.StringNull(),
-		})
-		diags.Append(d...)
+		endpoint, ca, token = ref.Endpoint, ref.CACertificate, ref.Token
 	default:
 		return null, diags
 	}
@@ -136,12 +107,30 @@ func refValue(ctx context.Context, data *clusterV6Model) (types.Object, diag.Dia
 		return null, diags
 	}
 	ref, d := types.ObjectValue(clusterRefAttrTypes(), map[string]attr.Value{
-		"name":       data.Name,
-		"namespace":  data.Namespace,
-		"connection": conn,
+		"name":           data.Name,
+		"namespace":      data.Namespace,
+		"endpoint":       endpoint,
+		"ca_certificate": ca,
+		"token":          token,
 	})
 	diags.Append(d...)
 	return ref, diags
+}
+
+// recordedToken is the cluster's scoped token: the one this apply created,
+// else the one its ref records, else null.
+func recordedToken(ctx context.Context, data *clusterV6Model) types.String {
+	if data.Token != "" {
+		return types.StringValue(data.Token)
+	}
+	if data.Ref.IsNull() || data.Ref.IsUnknown() {
+		return types.StringNull()
+	}
+	var ref clusterRefModel
+	if d := data.Ref.As(ctx, &ref, basetypes.ObjectAsOptions{}); d.HasError() || !known(ref.Token) {
+		return types.StringNull()
+	}
+	return ref.Token
 }
 
 // setRef stores refValue in data.Ref.
@@ -151,35 +140,69 @@ func setRef(ctx context.Context, data *clusterV6Model) diag.Diagnostics {
 	return diags
 }
 
-// plannedRef is the ref a plan shows. It keeps the prior value when neither
-// the cluster's identity nor its management connection changes, so
-// resources built from the cluster see no change on an ordinary update;
-// otherwise the identity stays known and only the connection is unknown,
-// so a renamed cluster still replaces them.
+// plannedRef is the ref a plan shows. It keeps the prior value when it
+// carries a token and neither the cluster's identity, endpoint, CA nor its
+// management connection changes, so resources built from the cluster see
+// no change on an ordinary update. Otherwise what the plan knows stays
+// known (B4): a ref without a token yet (the first apply after an import)
+// plans only the token unknown, and a renamed cluster still replaces its
+// dependents.
 func plannedRef(ctx context.Context, state, plan *clusterV6Model) types.Object {
-	if !state.Ref.IsNull() && !state.Ref.IsUnknown() &&
-		plan.Name.Equal(state.Name) && plan.Namespace.Equal(state.Namespace) &&
-		sameManagementConnection(ctx, state, plan) {
-		return state.Ref
-	}
+	unknown := types.ObjectUnknown(clusterRefAttrTypes())
 	if plan.Name.IsUnknown() || plan.Namespace.IsUnknown() {
-		return types.ObjectUnknown(clusterRefAttrTypes())
+		return unknown
 	}
-	// A self-managed cluster without a ref has not finished: the apply may
-	// stop short again and leave it null.
-	if pm, _ := extractManagement(ctx, plan); state.Ref.IsNull() &&
-		(pm == nil || pm.SelfManaged.IsUnknown() || pm.SelfManaged.ValueBool()) {
-		return types.ObjectUnknown(clusterRefAttrTypes())
-	}
-	ref, d := types.ObjectValue(clusterRefAttrTypes(), map[string]attr.Value{
-		"name":       plan.Name,
-		"namespace":  plan.Namespace,
-		"connection": types.ObjectUnknown(connectionAttrTypes()),
+	planned, d := refValue(ctx, &clusterV6Model{
+		Name:            plan.Name,
+		Namespace:       plan.Namespace,
+		Management:      plan.Management,
+		Status:          state.Status,
+		ProviderSecrets: state.ProviderSecrets,
+		Ref:             state.Ref,
 	})
 	if d.HasError() {
-		return types.ObjectUnknown(clusterRefAttrTypes())
+		return unknown
 	}
-	return ref
+	if pm, _ := extractManagement(ctx, plan); planned.IsNull() && pm != nil &&
+		pm.Cluster.IsUnknown() {
+		// The managing cluster is being created: its identity is known.
+		planned, d = types.ObjectValue(clusterRefAttrTypes(), map[string]attr.Value{
+			"name":           plan.Name,
+			"namespace":      plan.Namespace,
+			"endpoint":       types.StringNull(),
+			"ca_certificate": types.StringNull(),
+			"token":          types.StringNull(),
+		})
+		if d.HasError() {
+			return unknown
+		}
+	}
+	if planned.IsNull() {
+		// A self-managed cluster without a ref has not finished: the apply
+		// may stop short again and leave it null.
+		if pm, _ := extractManagement(ctx, plan); state.Ref.IsNull() &&
+			(pm == nil || pm.SelfManaged.IsUnknown() || pm.SelfManaged.ValueBool()) {
+			return unknown
+		}
+		return planned
+	}
+	if planned.Equal(state.Ref) && sameManagementConnection(ctx, state, plan) &&
+		!planned.Attributes()["token"].IsNull() {
+		return state.Ref
+	}
+	// What the apply fills in (the token it creates, or the endpoint of a
+	// manager still being created) is unknown; the rest stays known.
+	attrs := planned.Attributes()
+	for _, k := range []string{"endpoint", "ca_certificate", "token"} {
+		if attrs[k].IsNull() {
+			attrs[k] = types.StringUnknown()
+		}
+	}
+	out, d := types.ObjectValue(clusterRefAttrTypes(), attrs)
+	if d.HasError() {
+		return unknown
+	}
+	return out
 }
 
 // sameManagementConnection reports whether state and plan name the same

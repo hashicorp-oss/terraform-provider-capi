@@ -31,15 +31,13 @@ import (
 // comparison first.
 var attrTypesRegistry = map[string]func() map[string]attr.Type{
 	// Shared by every type that takes a cluster reference.
-	"*.cluster":                       clusterRefAttrTypes,
-	"*.cluster.connection":            connectionAttrTypes,
-	"*.cluster.connection.kubernetes": kubernetesConfigAttrTypes,
-	"*.last_operation":                lastOperationAttrTypes,
-	"*.last_operation.waits[]":        operationWaitAttrTypes,
-	"*.last_operation.failures[]":     operationFailureAttrTypes,
-	"*.last_operation.events[]":       operationEventAttrTypes,
-	"*.conditions[]":                  conditionAttrTypes,
-	"*.wait":                          objectWaitAttrTypes,
+	"*.cluster":                   clusterRefAttrTypes,
+	"*.last_operation":            lastOperationAttrTypes,
+	"*.last_operation.waits[]":    operationWaitAttrTypes,
+	"*.last_operation.failures[]": operationFailureAttrTypes,
+	"*.last_operation.events[]":   operationEventAttrTypes,
+	"*.conditions[]":              conditionAttrTypes,
+	"*.wait":                      objectWaitAttrTypes,
 
 	// capi_cluster
 	"capi_cluster.machines[]":                                 clusterMachineAttrTypes,
@@ -78,8 +76,6 @@ var attrTypesRegistry = map[string]func() map[string]attr.Type{
 	"capi_cluster.providers.*{}.patches[].target":             patchSelectorAttrTypes,
 	"capi_cluster.management":                                 managementV7AttrTypes,
 	"capi_cluster.management.cluster":                         clusterRefAttrTypes,
-	"capi_cluster.management.cluster.connection":              connectionAttrTypes,
-	"capi_cluster.management.cluster.connection.kubernetes":   kubernetesConfigAttrTypes,
 	"capi_cluster.bootstrap":                                  bootstrapV7AttrTypes,
 	"capi_cluster.bootstrap.coreos":                           bootstrapCoreOSAttrTypes,
 	"capi_cluster.bootstrap.coreos.machine":                   namedStackMachineAttrTypes,
@@ -91,8 +87,6 @@ var attrTypesRegistry = map[string]func() map[string]attr.Type{
 	"capi_cluster.bootstrap.coreos.workloads[]":               workloadSelectorAttrTypes,
 	"capi_cluster.manifests":                                  manifestsAttrTypes,
 	"capi_cluster.ref":                                        clusterRefAttrTypes,
-	"capi_cluster.ref.connection":                             connectionAttrTypes,
-	"capi_cluster.ref.connection.kubernetes":                  kubernetesConfigAttrTypes,
 
 	// capi_machine_deployment
 	"capi_machine_deployment.infrastructure": nodeGroupSpecAttrTypes,

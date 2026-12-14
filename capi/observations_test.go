@@ -422,7 +422,7 @@ func nodeGroupStatePair(
 	ctx := context.Background()
 	config := machineDeploymentResourceModel{
 		ID:        types.StringNull(),
-		Cluster:   clusterRefValue(t, "talos", "tinkerbell", nullConnection()),
+		Cluster:   clusterRefValue(t, "talos", "tinkerbell", testClusterToken),
 		Namespace: types.StringNull(),
 		Name:      types.StringValue("general"),
 		Replicas:  types.Int64Value(2),
@@ -576,7 +576,7 @@ func clusterStatePair(t *testing.T) (schema.Schema, clusterV6Model, clusterV6Mod
 	config.Id = types.StringNull()
 	config.Namespace = types.StringValue("default")
 	mgmt := nullManagement()
-	mgmt.Kubeconfig = types.StringValue("/etc/capi/management.kubeconfig")
+	mgmt.Cluster = clusterRefValue(t, "management", "default", testClusterToken)
 	config.Management = mustObject(t, ctx, managementAttrTypes(), mgmt)
 	prior := config
 	prior.Id = types.StringValue("test")

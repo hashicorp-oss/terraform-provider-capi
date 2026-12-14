@@ -8,7 +8,6 @@ import (
 	"errors"
 	"fmt"
 	"strings"
-	"time"
 
 	"github.com/hashicorp/terraform-plugin-framework/ephemeral"
 	"github.com/hashicorp/terraform-plugin-framework/ephemeral/schema"
@@ -121,10 +120,6 @@ func (e *kubeconfigEphemeralResource) Configure(
 	e.pd = pd
 }
 
-// defaultDerivedTTL is the default validity of a derived certificate: longer
-// than any apply the provider's own waits allow.
-const defaultDerivedTTL = 8 * time.Hour
-
 func (e *kubeconfigEphemeralResource) Open(
 	ctx context.Context,
 	req ephemeral.OpenRequest,
@@ -135,68 +130,16 @@ func (e *kubeconfigEphemeralResource) Open(
 	if resp.Diagnostics.HasError() {
 		return
 	}
-	ref, conn, d := readClusterRef(ctx, data.Cluster)
+	ref, opened, cleanup, d := openRef(ctx, data.Cluster)
+	defer cleanup()
 	resp.Diagnostics.Append(d...)
 	if resp.Diagnostics.HasError() {
 		return
 	}
 	name, namespace := ref.Name.ValueString(), ref.Namespace.ValueString()
-	ttl := defaultDerivedTTL
-	if !data.TTL.IsNull() && data.TTL.ValueString() != "" {
-		d, err := time.ParseDuration(data.TTL.ValueString())
-		if err != nil {
-			resp.Diagnostics.AddError(
-				"Invalid ttl",
-				fmt.Sprintf("ttl %q is not a Go duration: %s.", data.TTL.ValueString(), err),
-			)
-			return
-		}
-		ttl = d
-	}
 
 	var raw []byte
-	secrets := map[string]string{}
-	if !conn.Secrets.IsNull() && !conn.Secrets.IsUnknown() {
-		resp.Diagnostics.Append(conn.Secrets.ElementsAs(ctx, &secrets, false)...)
-	}
-	switch {
-	case conn.derivesFor(name):
-		root, err := capi.ParseRootSecrets(name, secrets)
-		if err != nil {
-			resp.Diagnostics.AddError(
-				"No root credential",
-				fmt.Sprintf("secrets for cluster %q: %s.", name, err),
-			)
-			return
-		}
-		if conn.Endpoint.IsNull() || conn.Endpoint.ValueString() == "" {
-			resp.Diagnostics.AddError(
-				"Missing endpoint",
-				"cluster.connection.endpoint is required to derive a kubeconfig from secrets: the cluster's API server URL.",
-			)
-			return
-		}
-		// No RenewAt: Terraform would call Renew, but a renewed certificate
-		// cannot reach provider blocks already configured with this one, so
-		// the lifetime has to cover the run instead.
-		raw, err = capi.DeriveKubeconfig(
-			root,
-			conn.Endpoint.ValueString(),
-			name,
-			ttl,
-			time.Now(),
-		)
-		if err != nil {
-			resp.Diagnostics.AddError("Deriving kubeconfig", err.Error())
-			return
-		}
-	default:
-		opened, cleanup, err := conn.open(ctx, name, time.Hour)
-		defer cleanup()
-		if err != nil {
-			resp.Diagnostics.AddError("Cluster connection", err.Error())
-			return
-		}
+	{
 		applier := capi.NewDynamicApplier()
 		secret, err := applier.ReadSecret(
 			ctx,

@@ -21,141 +21,51 @@ import (
 	"github.com/tinkerbell-community/terraform-provider-capi/internal/capi"
 )
 
-// The cluster reference in the schema packages other than resources. They
-// share kubernetesFields and the resource attribute's descriptions.
+// The cluster reference in the schema packages other than resources, with
+// the resource attribute's descriptions.
 
-const clusterRefDescription = "The cluster, as `capi_cluster.<name>.ref`, or `{ name, namespace, connection }` written by hand for a cluster outside the configuration."
+const clusterRefDescription = "The cluster, as `capi_cluster.<name>.ref`, or `{ name, namespace, endpoint, ca_certificate, token }` written by hand for a cluster outside the configuration."
 
 func clusterRefEphemeralAttribute(desc string) eschema.SingleNestedAttribute {
-	kube := map[string]eschema.Attribute{}
-	for _, f := range kubernetesFields {
-		switch f.kind {
-		case "bool":
-			kube[f.name] = eschema.BoolAttribute{MarkdownDescription: f.description, Optional: true}
-		case "list":
-			kube[f.name] = eschema.ListAttribute{
-				MarkdownDescription: f.description,
-				Optional:            true,
-				ElementType:         types.StringType,
-			}
-		default:
-			kube[f.name] = eschema.StringAttribute{
-				MarkdownDescription: f.description,
-				Optional:            true,
-				Sensitive:           f.sensitive,
-			}
+	str := func(desc string, required, sensitive bool) eschema.StringAttribute {
+		return eschema.StringAttribute{
+			MarkdownDescription: desc,
+			Required:            required,
+			Optional:            !required,
+			Sensitive:           sensitive,
 		}
 	}
 	return eschema.SingleNestedAttribute{
 		MarkdownDescription: desc,
 		Required:            true,
 		Attributes: map[string]eschema.Attribute{
-			"name": eschema.StringAttribute{
-				MarkdownDescription: "Name of the Cluster.",
-				Required:            true,
-			},
-			"namespace": eschema.StringAttribute{
-				MarkdownDescription: "Namespace of the Cluster. Default `default`.",
-				Optional:            true,
-			},
-			"connection": eschema.SingleNestedAttribute{
-				MarkdownDescription: "How to reach the cluster that manages it.",
-				Required:            true,
-				Sensitive:           true,
-				Attributes: map[string]eschema.Attribute{
-					"kubeconfig": eschema.StringAttribute{
-						MarkdownDescription: "Kubeconfig content.",
-						Optional:            true,
-						Sensitive:           true,
-					},
-					"kubernetes": eschema.SingleNestedAttribute{
-						MarkdownDescription: "Kubernetes connection.",
-						Optional:            true,
-						Attributes:          kube,
-					},
-					"endpoint": eschema.StringAttribute{
-						MarkdownDescription: "Endpoint of a cluster that manages itself.",
-						Optional:            true,
-					},
-					"secrets": eschema.MapAttribute{
-						MarkdownDescription: "Root secrets of a cluster that manages itself.",
-						Optional:            true,
-						Sensitive:           true,
-						ElementType:         types.StringType,
-					},
-					"secrets_cluster": eschema.StringAttribute{
-						MarkdownDescription: "The self-managed cluster endpoint and secrets belong to. Default the referenced cluster.",
-						Optional:            true,
-					},
-				},
-			},
+			"name":           str(refNameDescription, true, false),
+			"namespace":      str(refNamespaceDescription, false, false),
+			"endpoint":       str(refEndpointDescription, true, false),
+			"ca_certificate": str(refCADescription, true, false),
+			"token":          str(refTokenDescription, true, true),
 		},
 	}
 }
 
 func clusterRefDataSourceAttribute(desc string) dschema.SingleNestedAttribute {
-	kube := map[string]dschema.Attribute{}
-	for _, f := range kubernetesFields {
-		switch f.kind {
-		case "bool":
-			kube[f.name] = dschema.BoolAttribute{MarkdownDescription: f.description, Optional: true}
-		case "list":
-			kube[f.name] = dschema.ListAttribute{
-				MarkdownDescription: f.description,
-				Optional:            true,
-				ElementType:         types.StringType,
-			}
-		default:
-			kube[f.name] = dschema.StringAttribute{
-				MarkdownDescription: f.description,
-				Optional:            true,
-				Sensitive:           f.sensitive,
-			}
+	str := func(desc string, required, sensitive bool) dschema.StringAttribute {
+		return dschema.StringAttribute{
+			MarkdownDescription: desc,
+			Required:            required,
+			Optional:            !required,
+			Sensitive:           sensitive,
 		}
 	}
 	return dschema.SingleNestedAttribute{
 		MarkdownDescription: desc,
 		Required:            true,
 		Attributes: map[string]dschema.Attribute{
-			"name": dschema.StringAttribute{
-				MarkdownDescription: "Name of the Cluster.",
-				Required:            true,
-			},
-			"namespace": dschema.StringAttribute{
-				MarkdownDescription: "Namespace of the Cluster. Default `default`.",
-				Optional:            true,
-			},
-			"connection": dschema.SingleNestedAttribute{
-				MarkdownDescription: "How to reach the cluster that manages it.",
-				Required:            true,
-				Sensitive:           true,
-				Attributes: map[string]dschema.Attribute{
-					"kubeconfig": dschema.StringAttribute{
-						MarkdownDescription: "Kubeconfig content.",
-						Optional:            true,
-						Sensitive:           true,
-					},
-					"kubernetes": dschema.SingleNestedAttribute{
-						MarkdownDescription: "Kubernetes connection.",
-						Optional:            true,
-						Attributes:          kube,
-					},
-					"endpoint": dschema.StringAttribute{
-						MarkdownDescription: "Endpoint of a cluster that manages itself.",
-						Optional:            true,
-					},
-					"secrets": dschema.MapAttribute{
-						MarkdownDescription: "Root secrets of a cluster that manages itself.",
-						Optional:            true,
-						Sensitive:           true,
-						ElementType:         types.StringType,
-					},
-					"secrets_cluster": dschema.StringAttribute{
-						MarkdownDescription: "The self-managed cluster endpoint and secrets belong to. Default the referenced cluster.",
-						Optional:            true,
-					},
-				},
-			},
+			"name":           str(refNameDescription, true, false),
+			"namespace":      str(refNamespaceDescription, false, false),
+			"endpoint":       str(refEndpointDescription, true, false),
+			"ca_certificate": str(refCADescription, true, false),
+			"token":          str(refTokenDescription, true, true),
 		},
 	}
 }
@@ -163,87 +73,50 @@ func clusterRefDataSourceAttribute(desc string) dschema.SingleNestedAttribute {
 // clusterRefActionAttribute is the reference in an action schema, which
 // cannot mark attributes sensitive.
 func clusterRefActionAttribute(desc string) aschema.SingleNestedAttribute {
-	kube := map[string]aschema.Attribute{}
-	for _, f := range kubernetesFields {
-		switch f.kind {
-		case "bool":
-			kube[f.name] = aschema.BoolAttribute{MarkdownDescription: f.description, Optional: true}
-		case "list":
-			kube[f.name] = aschema.ListAttribute{
-				MarkdownDescription: f.description,
-				Optional:            true,
-				ElementType:         types.StringType,
-			}
-		default:
-			kube[f.name] = aschema.StringAttribute{
-				MarkdownDescription: f.description,
-				Optional:            true,
-			}
+	str := func(desc string, required bool) aschema.StringAttribute {
+		return aschema.StringAttribute{
+			MarkdownDescription: desc,
+			Required:            required,
+			Optional:            !required,
 		}
 	}
 	return aschema.SingleNestedAttribute{
 		MarkdownDescription: desc,
 		Required:            true,
 		Attributes: map[string]aschema.Attribute{
-			"name": aschema.StringAttribute{
-				MarkdownDescription: "Name of the Cluster.",
-				Required:            true,
-			},
-			"namespace": aschema.StringAttribute{
-				MarkdownDescription: "Namespace of the Cluster. Default `default`.",
-				Optional:            true,
-			},
-			"connection": aschema.SingleNestedAttribute{
-				MarkdownDescription: "How to reach the cluster that manages it.",
-				Required:            true,
-				Attributes: map[string]aschema.Attribute{
-					"kubeconfig": aschema.StringAttribute{
-						MarkdownDescription: "Kubeconfig content.",
-						Optional:            true,
-					},
-					"kubernetes": aschema.SingleNestedAttribute{
-						MarkdownDescription: "Kubernetes connection.",
-						Optional:            true,
-						Attributes:          kube,
-					},
-					"endpoint": aschema.StringAttribute{
-						MarkdownDescription: "Endpoint of a cluster that manages itself.",
-						Optional:            true,
-					},
-					"secrets": aschema.MapAttribute{
-						MarkdownDescription: "Root secrets of a cluster that manages itself.",
-						Optional:            true,
-						ElementType:         types.StringType,
-					},
-					"secrets_cluster": aschema.StringAttribute{
-						MarkdownDescription: "The self-managed cluster endpoint and secrets belong to. Default the referenced cluster.",
-						Optional:            true,
-					},
-				},
-			},
+			"name":           str(refNameDescription, true),
+			"namespace":      str(refNamespaceDescription, false),
+			"endpoint":       str(refEndpointDescription, true),
+			"ca_certificate": str(refCADescription, true),
+			"token":          str(refTokenDescription, true),
 		},
 	}
 }
 
 // buildClusterRef assembles a cluster reference, as imports write it: the
-// connection the import ran on, or the one capi_cluster's ref carries for a
-// cluster that manages itself (importedConnection).
+// endpoint capi_cluster's ref carries (importedRefEndpoint), and the CA
+// certificate and token of the cluster's token Secret, read through the
+// import's connection. Before capi_cluster has created that Secret the
+// token is null: Read keeps the state with a warning (refConnectionMissing)
+// until an apply records the configured reference.
 func buildClusterRef(
 	ctx context.Context,
 	name types.String,
 	namespace string,
 	conn connectionModel,
 ) (types.Object, diag.Diagnostics) {
-	// As capi_cluster's ref carries it for a cluster that manages itself.
-	conn = importedConnection(ctx, conn, namespace, name.ValueString())
-	connObj, diags := types.ObjectValueFrom(ctx, connectionAttrTypes(), conn)
-	if diags.HasError() {
-		return types.ObjectNull(clusterRefAttrTypes()), diags
+	var diags diag.Diagnostics
+	endpoint, ca, token := types.StringNull(), types.StringNull(), types.StringNull()
+	if !name.IsNull() && name.ValueString() != "" {
+		e, c, tok := importedRefConnection(ctx, conn, namespace, name.ValueString())
+		endpoint, ca, token = stringOrNull(e), stringOrNull(c), stringOrNull(tok)
 	}
 	ref, d := types.ObjectValue(clusterRefAttrTypes(), map[string]attr.Value{
-		"name":       name,
-		"namespace":  types.StringValue(namespace),
-		"connection": connObj,
+		"name":           name,
+		"namespace":      types.StringValue(namespace),
+		"endpoint":       endpoint,
+		"ca_certificate": ca,
+		"token":          token,
 	})
 	diags.Append(d...)
 	return ref, diags
@@ -271,27 +144,27 @@ func importClient(
 	return client, cleanup, diags
 }
 
-// refConnectionMissing reports a reference upgraded from a bare cluster
-// name: it records no connection, so Read keeps the state with a warning
-// until the next apply records the configured one.
+// refConnectionMissing reports a reference that cannot connect yet: one
+// upgraded from an older shape, or imported before capi_cluster created
+// the cluster's token. Read keeps the state with a warning until the next
+// apply records the configured reference.
 func refConnectionMissing(
 	ctx context.Context,
 	ref types.Object,
 	what string,
 	diags *diag.Diagnostics,
 ) bool {
-	if ref.IsNull() || ref.IsUnknown() {
-		diags.AddWarning("No connection recorded", fmt.Sprintf(
-			"No connection recorded for %s; the next apply records it.", what))
-		return true
+	missing := ref.IsNull() || ref.IsUnknown()
+	if !missing {
+		var m clusterRefModel
+		d := ref.As(ctx, &m, basetypes.ObjectAsOptions{})
+		missing = d.HasError() || !known(m.Endpoint) || !known(m.Token)
 	}
-	var m clusterRefModel
-	if d := ref.As(ctx, &m, basetypes.ObjectAsOptions{}); d.HasError() || m.Connection.IsNull() {
+	if missing {
 		diags.AddWarning("No connection recorded", fmt.Sprintf(
-			"No connection recorded for %s; the next apply records it.", what))
-		return true
+			"No cluster token recorded for %s; the next apply records it.", what))
 	}
-	return false
+	return missing
 }
 
 // clusterRefName is the reference's cluster name ("" when unknown or null).
@@ -323,8 +196,9 @@ func clusterRefNamespace(ctx context.Context, ref types.Object) string {
 }
 
 // upgradeClusterNameToRefJSON rewrites raw state whose `cluster` was a
-// cluster name (or absent) into a cluster reference without a connection:
-// {name, namespace (the resource's own), connection: null}.
+// cluster name (or absent) into a cluster reference that cannot connect
+// yet: {name, namespace (the resource's own), endpoint, ca_certificate and
+// token null}.
 func upgradeClusterNameToRefJSON(raw []byte) ([]byte, error) {
 	var state map[string]json.RawMessage
 	if err := json.Unmarshal(raw, &state); err != nil {
@@ -340,9 +214,11 @@ func upgradeClusterNameToRefJSON(raw []byte) ([]byte, error) {
 		namespace = nullJSON
 	}
 	ref, err := json.Marshal(map[string]json.RawMessage{
-		"name":       name,
-		"namespace":  namespace,
-		"connection": nullJSON,
+		"name":           name,
+		"namespace":      namespace,
+		"endpoint":       nullJSON,
+		"ca_certificate": nullJSON,
+		"token":          nullJSON,
 	})
 	if err != nil {
 		return nil, err
@@ -351,11 +227,44 @@ func upgradeClusterNameToRefJSON(raw []byte) ([]byte, error) {
 	return json.Marshal(state)
 }
 
+// upgradeRefConnectionJSON rewrites raw state whose `cluster` reference
+// carried a `connection` (schema 1) into one that carries the scoped token
+// (schema 2): the connection goes, endpoint, ca_certificate and token are
+// null until the next apply records the configured reference.
+func upgradeRefConnectionJSON(raw []byte) ([]byte, error) {
+	var state map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &state); err != nil {
+		return nil, fmt.Errorf("decoding state: %w", err)
+	}
+	cluster, ok := state["cluster"]
+	if !ok || len(cluster) == 0 || string(cluster) == "null" {
+		return raw, nil
+	}
+	var ref map[string]json.RawMessage
+	if err := json.Unmarshal(cluster, &ref); err != nil {
+		return nil, fmt.Errorf("decoding cluster: %w", err)
+	}
+	delete(ref, "connection")
+	for _, k := range []string{"endpoint", "ca_certificate", "token"} {
+		if _, ok := ref[k]; !ok {
+			ref[k] = nullJSON
+		}
+	}
+	out, err := json.Marshal(ref)
+	if err != nil {
+		return nil, err
+	}
+	state["cluster"] = out
+	return json.Marshal(state)
+}
+
 // clusterRefUpgraders upgrades a version-0 state whose `cluster` was a
-// name (or absent) to a reference.
+// name (or absent), and a version-1 state whose reference carried a
+// connection, to the reference with a scoped token.
 func clusterRefUpgraders() map[int64]resource.StateUpgrader {
 	return map[int64]resource.StateUpgrader{
 		0: rawJSONUpgrader(0, upgradeClusterNameToRefJSON),
+		1: rawJSONUpgrader(1, upgradeRefConnectionJSON),
 	}
 }
 

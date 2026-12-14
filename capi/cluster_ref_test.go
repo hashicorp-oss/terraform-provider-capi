@@ -33,21 +33,20 @@ func nullConnection() connectionModel {
 	}
 }
 
-func connectionValue(t *testing.T, c connectionModel) types.Object {
+// clusterRefValue is a reference to name in namespace on a test API server
+// with token ("" for none).
+func clusterRefValue(t *testing.T, name, namespace, token string) types.Object {
 	t.Helper()
-	obj, d := types.ObjectValueFrom(context.Background(), connectionAttrTypes(), c)
-	if d.HasError() {
-		t.Fatal(d)
+	tok := types.StringNull()
+	if token != "" {
+		tok = types.StringValue(token)
 	}
-	return obj
-}
-
-func clusterRefValue(t *testing.T, name, namespace string, c connectionModel) types.Object {
-	t.Helper()
 	obj, d := types.ObjectValueFrom(context.Background(), clusterRefAttrTypes(), clusterRefModel{
-		Name:       types.StringValue(name),
-		Namespace:  types.StringValue(namespace),
-		Connection: connectionValue(t, c),
+		Name:          types.StringValue(name),
+		Namespace:     types.StringValue(namespace),
+		Endpoint:      types.StringValue("https://mgmt.test:6443"),
+		CACertificate: types.StringValue("test-ca"),
+		Token:         tok,
 	})
 	if d.HasError() {
 		t.Fatal(d)
@@ -165,42 +164,39 @@ func TestConnectionOpen_Nothing(t *testing.T) {
 }
 
 func TestReadClusterRef_Unknown(t *testing.T) {
-	_, _, d := readClusterRef(context.Background(), types.ObjectUnknown(clusterRefAttrTypes()))
+	_, d := readClusterRef(context.Background(), types.ObjectUnknown(clusterRefAttrTypes()))
 	if !d.HasError() || !strings.Contains(d.Errors()[0].Detail(), "not known yet") {
 		t.Fatalf("diagnostics = %v, want 'cluster reference is not known yet'", d)
 	}
 
-	unknownConn, diags := types.ObjectValue(clusterRefAttrTypes(), map[string]attr.Value{
-		"name":       types.StringValue("prod"),
-		"namespace":  types.StringValue("default"),
-		"connection": types.ObjectUnknown(connectionAttrTypes()),
+	unknownToken, diags := types.ObjectValue(clusterRefAttrTypes(), map[string]attr.Value{
+		"name":           types.StringValue("prod"),
+		"namespace":      types.StringValue("default"),
+		"endpoint":       types.StringValue("https://mgmt.test:6443"),
+		"ca_certificate": types.StringValue("test-ca"),
+		"token":          types.StringUnknown(),
 	})
 	if diags.HasError() {
 		t.Fatal(diags)
 	}
-	_, _, d = readClusterRef(context.Background(), unknownConn)
+	_, d = readClusterRef(context.Background(), unknownToken)
 	if !d.HasError() {
-		t.Fatal("an unknown connection must be an error")
+		t.Fatal("an unknown token must be an error")
 	}
 }
 
 func TestClusterRefRequiresReplace(t *testing.T) {
 	ctx := context.Background()
-	withKubeconfig := func(content string) connectionModel {
-		c := nullConnection()
-		c.Kubeconfig = types.StringValue(content)
-		return c
-	}
-	state := clusterRefValue(t, "prod", "default", withKubeconfig("a"))
+	state := clusterRefValue(t, "prod", "default", "a")
 	cases := map[string]struct {
 		plan types.Object
 		want bool
 	}{
-		"same":            {clusterRefValue(t, "prod", "default", withKubeconfig("a")), false},
-		"connection only": {clusterRefValue(t, "prod", "default", withKubeconfig("b")), false},
-		"name":            {clusterRefValue(t, "staging", "default", withKubeconfig("a")), true},
-		"namespace":       {clusterRefValue(t, "prod", "capi", withKubeconfig("a")), true},
-		"unknown":         {types.ObjectUnknown(clusterRefAttrTypes()), false},
+		"same":       {clusterRefValue(t, "prod", "default", "a"), false},
+		"token only": {clusterRefValue(t, "prod", "default", "b"), false},
+		"name":       {clusterRefValue(t, "staging", "default", "a"), true},
+		"namespace":  {clusterRefValue(t, "prod", "capi", "a"), true},
+		"unknown":    {types.ObjectUnknown(clusterRefAttrTypes()), false},
 	}
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {

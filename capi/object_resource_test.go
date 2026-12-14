@@ -174,7 +174,7 @@ func hardwareModel(t *testing.T, spec, seed map[string]any) objectResourceModel 
 	}
 	return objectResourceModel{
 		ID:             types.StringUnknown(),
-		Cluster:        clusterRefValue(t, "prod", "tinkerbell", nullConnection()),
+		Cluster:        clusterRefValue(t, "prod", "tinkerbell", testClusterToken),
 		APIVersion:     types.StringValue(gvkHardware.GroupVersion().String()),
 		Kind:           types.StringValue(gvkHardware.Kind),
 		ProviderType:   types.StringNull(),

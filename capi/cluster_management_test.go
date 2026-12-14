@@ -6,7 +6,6 @@ package capi
 import (
 	"context"
 	"testing"
-	"time"
 
 	"github.com/hashicorp/terraform-plugin-framework/diag"
 	"github.com/hashicorp/terraform-plugin-framework/path"
@@ -110,11 +109,7 @@ func modifyPlan(
 func TestClusterResource_ModifyPlan_RefKeptAcrossInPlaceChange(t *testing.T) {
 	ctx := context.Background()
 	state := externalModel(t, ctx, "admin@talos")
-	ref, d := refValue(ctx, state)
-	if d.HasError() {
-		t.Fatal(d)
-	}
-	state.Ref = ref
+	state.Ref = clusterRefValue(t, "test", "default", testClusterToken)
 
 	plan := externalModel(t, ctx, "admin@talos")
 	plan.ControlPlane = controlPlaneValue(t, ctx, "kubeadm", 3,
@@ -128,23 +123,22 @@ func TestClusterResource_ModifyPlan_RefKeptAcrossInPlaceChange(t *testing.T) {
 		t.Errorf("planned ref = %v, want the prior %v", got, state.Ref)
 	}
 
-	moved := externalModel(t, ctx, "admin@elsewhere")
+	// The managing cluster's token rotates: the ref carries the new one.
+	moved := externalModel(t, ctx, "admin@talos")
+	moved.Management = managementWith(t, ctx, managementModel{
+		Cluster: clusterRefValue(t, "management", "default", "rotated"),
+	})
 	moved.Ref = types.ObjectUnknown(clusterRefAttrTypes())
 	resp = modifyPlan(t, ctx, state, moved)
 	resp.Diagnostics.Append(resp.Plan.GetAttribute(ctx, path.Root("ref"), &got)...)
 	if got.IsUnknown() || got.IsNull() {
-		t.Fatalf("planned ref = %v, want name and namespace known", got)
+		t.Fatalf("planned ref = %v, want it known", got)
 	}
 	attrs := got.Attributes()
 	if !attrs["name"].Equal(types.StringValue("test")) ||
-		!attrs["namespace"].Equal(types.StringValue("default")) {
-		t.Errorf("planned ref name/namespace = %v", attrs)
-	}
-	if !attrs["connection"].IsUnknown() {
-		t.Errorf(
-			"planned ref connection = %v, want unknown after a connection change",
-			attrs["connection"],
-		)
+		!attrs["namespace"].Equal(types.StringValue("default")) ||
+		!attrs["token"].Equal(types.StringValue("rotated")) {
+		t.Errorf("planned ref = %v, want test/default with the rotated token", attrs)
 	}
 }
 
@@ -152,68 +146,65 @@ func TestRefValue(t *testing.T) {
 	ctx := context.Background()
 
 	t.Run("management.cluster", func(t *testing.T) {
-		inner := connectionModel{
-			Kubeconfig:     types.StringValue(twoContextKubeconfig),
-			Kubernetes:     types.ObjectNull(kubernetesConfigAttrTypes()),
-			Endpoint:       types.StringNull(),
-			Secrets:        types.MapNull(types.StringType),
-			SecretsCluster: types.StringNull(),
-		}
 		data := baseModel(t, ctx)
 		data.Management = managementWith(t, ctx, managementModel{
-			Cluster: clusterRefValue(t, "mgmt", "capi", inner),
+			Cluster: tokenRef(t, "https://mgmt:6443", "mgmt-ca", "mgmt-token"),
 		})
 		got, d := refValue(ctx, data)
 		if d.HasError() {
 			t.Fatal(d)
 		}
-		ref, conn, d := readClusterRef(ctx, got)
+		ref, d := readClusterRef(ctx, got)
 		if d.HasError() {
 			t.Fatal(d)
 		}
 		if ref.Name.ValueString() != "test" || ref.Namespace.ValueString() != "default" {
 			t.Errorf("ref = %s/%s", ref.Namespace.ValueString(), ref.Name.ValueString())
 		}
-		if conn.Kubeconfig.ValueString() != twoContextKubeconfig {
-			t.Error("the managing cluster's connection must be copied verbatim")
+		if ref.Endpoint.ValueString() != "https://mgmt:6443" ||
+			ref.CACertificate.ValueString() != "mgmt-ca" ||
+			ref.Token.ValueString() != "mgmt-token" {
+			t.Errorf("ref = %+v, want the managing cluster's endpoint, CA and token", ref)
 		}
 	})
 
 	selfManagedAt := func(phase string) *clusterV6Model {
 		data := baseModel(t, ctx)
 		data.Management = selfManaged(t, ctx)
-		crt, key := testClusterCA(t)
-		secrets, d := providerSecretsToDynamic(ctx, map[string]string{
-			"test-ca/tls.crt": crt,
-			"test-ca/tls.key": key,
-		})
-		if d.HasError() {
-			t.Fatal(d)
-		}
-		data.ProviderSecrets = secrets
 		st := nullStatusModel()
 		st.Phase = types.StringValue(phase)
 		st.Endpoint = types.StringValue("https://10.0.0.1:6443")
+		st.CACertificate = types.StringValue("test-ca")
 		data.Status = mustObject(t, ctx, statusAttrTypes(), st)
 		return data
 	}
 
 	t.Run("self-managed ready", func(t *testing.T) {
-		got, d := refValue(ctx, selfManagedAt(string(capi.PhaseReady)))
+		data := selfManagedAt(string(capi.PhaseReady))
+		data.Token = "fresh"
+		got, d := refValue(ctx, data)
 		if d.HasError() {
 			t.Fatal(d)
 		}
-		_, conn, d := readClusterRef(ctx, got)
+		ref, d := readClusterRef(ctx, got)
 		if d.HasError() {
 			t.Fatal(d)
 		}
-		if conn.Endpoint.ValueString() != "https://10.0.0.1:6443" {
-			t.Errorf("endpoint = %q", conn.Endpoint.ValueString())
+		if ref.Endpoint.ValueString() != "https://10.0.0.1:6443" ||
+			ref.CACertificate.ValueString() != "test-ca" || ref.Token.ValueString() != "fresh" {
+			t.Errorf("ref = %+v, want the cluster's endpoint and CA and the apply's token", ref)
 		}
-		secrets := map[string]string{}
-		conn.Secrets.ElementsAs(ctx, &secrets, false)
-		if secrets["test-ca/tls.crt"] == "" || secrets["test-ca/tls.key"] == "" {
-			t.Errorf("secrets = %v, want the root CA pair", secrets)
+	})
+
+	t.Run("self-managed keeps the recorded token", func(t *testing.T) {
+		data := selfManagedAt(string(capi.PhaseReady))
+		data.Ref = tokenRef(t, "https://10.0.0.1:6443", "test-ca", "recorded")
+		got, d := refValue(ctx, data)
+		if d.HasError() {
+			t.Fatal(d)
+		}
+		if tok := got.Attributes()["token"]; !tok.Equal(types.StringValue("recorded")) {
+			t.Errorf("token = %v, want the recorded one", tok)
 		}
 	})
 
@@ -261,29 +252,19 @@ func TestPreviousManagementManifests(t *testing.T) {
 	}
 }
 
-// Review #1: a cluster managed by a self-managed capi_cluster hands its
-// dependents that cluster's connection, whose root secrets are keyed by the
-// managing cluster's name; opening it as the dependent's cluster must work,
-// and the ephemeral kubeconfig must read the dependent's Secret rather than
-// derive the managing cluster's credential.
+// A cluster managed by a self-managed capi_cluster hands its dependents
+// that cluster's endpoint, CA and token: its objects live there.
 func TestRefValue_ManagedBySelfManagedCluster(t *testing.T) {
 	ctx := context.Background()
 	mgmt := baseModel(t, ctx)
 	mgmt.Name = types.StringValue("kairos")
 	mgmt.Management = selfManaged(t, ctx)
-	crt, key := testClusterCA(t)
-	secrets, d := providerSecretsToDynamic(ctx, map[string]string{
-		"kairos-ca/tls.crt": crt,
-		"kairos-ca/tls.key": key,
-	})
-	if d.HasError() {
-		t.Fatal(d)
-	}
-	mgmt.ProviderSecrets = secrets
 	st := nullStatusModel()
 	st.Phase = types.StringValue(string(capi.PhaseReady))
 	st.Endpoint = types.StringValue("https://10.0.0.1:6443")
+	st.CACertificate = types.StringValue("kairos-ca")
 	mgmt.Status = mustObject(t, ctx, statusAttrTypes(), st)
+	mgmt.Token = "kairos-token"
 	mgmtRef, d := refValue(ctx, mgmt)
 	if d.HasError() {
 		t.Fatal(d)
@@ -296,24 +277,12 @@ func TestRefValue_ManagedBySelfManagedCluster(t *testing.T) {
 	if d.HasError() {
 		t.Fatal(d)
 	}
-	ref, conn, d := readClusterRef(ctx, edgeRef)
+	ref, d := readClusterRef(ctx, edgeRef)
 	if d.HasError() {
 		t.Fatal(d)
 	}
-	opened, cleanup, err := conn.open(ctx, ref.Name.ValueString(), time.Hour)
-	if err != nil {
-		t.Fatalf("a dependent of edge cannot reach kairos: %v", err)
-	}
-	defer cleanup()
-	if got := currentServer(t, opened.KubeconfigPath); got != "https://10.0.0.1:6443" {
-		t.Errorf("server = %q, want the managing cluster's endpoint", got)
-	}
-	if conn.derivesFor("edge") {
-		t.Error(
-			"edge's kubeconfig is its Secret on kairos, not a credential derived from kairos's CA",
-		)
-	}
-	if _, kconn, _ := readClusterRef(ctx, mgmtRef); !kconn.derivesFor("kairos") {
-		t.Error("a self-managed cluster's own kubeconfig is derived from its root secrets")
+	if ref.Name.ValueString() != "edge" || ref.Endpoint.ValueString() != "https://10.0.0.1:6443" ||
+		ref.Token.ValueString() != "kairos-token" {
+		t.Errorf("edge's ref = %+v, want edge on kairos's endpoint with its token", ref)
 	}
 }

@@ -133,7 +133,7 @@ func (r *hardwareResource) Schema(
 	resp *resource.SchemaResponse,
 ) {
 	resp.Schema = schema.Schema{
-		Version:             1,
+		Version:             2,
 		MarkdownDescription: "One bare-metal machine registered with Tinkerbell on its cluster's management cluster: a `Hardware`, and with `bmc` a rufio `Machine` and its credentials `Secret` (`<name>-bmc-auth`), which have no life without each other. The Tinkerbell stack (tink, rufio) must serve those kinds. Delete refuses while a TinkerbellMachine owns the Hardware, naming it; `force` powers the machine off through its BMC first. Import with `namespace/name[@<context>]`.",
 		Attributes: map[string]schema.Attribute{
 			"timeouts": timeouts.Attributes(

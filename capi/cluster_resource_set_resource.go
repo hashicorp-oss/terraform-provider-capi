@@ -214,7 +214,7 @@ func (r *clusterResourceSetResource) Schema(
 	resp *resource.SchemaResponse,
 ) {
 	resp.Schema = schema.Schema{
-		Version:             1,
+		Version:             2,
 		MarkdownDescription: "Manifests the ClusterResourceSet controller applies to `cluster` (or every cluster `cluster_selector` matches), the way `aws_eks_addon` with a configuration does: a `ClusterResourceSet` on the cluster's management cluster, with the ConfigMaps (`manifests`) and Secrets (`secrets`) it references created and kept in step by this resource. Two things the controller never does are done here: `prune` deletes objects that leave the set from each matched cluster, and `wait.ready` waits for the applied workloads, CRDs and anything with a `Ready` condition, since the `ClusterResourceSetBinding` only says applied. A manifest may not exceed a ConfigMap's 1 MiB; split it. Import with `namespace/name[@<context>]`.",
 		Attributes: map[string]schema.Attribute{
 			"id": schema.StringAttribute{

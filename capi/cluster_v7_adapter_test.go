@@ -96,23 +96,12 @@ func v7Model(t *testing.T, ctx context.Context, m *clusterV6Model) *clusterResou
 
 // v7ManagementRef is the management.cluster reference an external schema-6
 // management block stands for.
-func v7ManagementRef(t *testing.T, ctx context.Context, mgmt *managementModel) types.Object {
+func v7ManagementRef(t *testing.T, _ context.Context, mgmt *managementModel) types.Object {
 	t.Helper()
 	if !mgmt.Cluster.IsNull() {
 		return mgmt.Cluster
 	}
-	conn := connectionModel{
-		Kubeconfig:     mgmt.Kubeconfig,
-		Kubernetes:     mgmt.Kubernetes,
-		Endpoint:       types.StringNull(),
-		Secrets:        types.MapNull(types.StringType),
-		SecretsCluster: types.StringNull(),
-	}
-	return mustObject(t, ctx, clusterRefAttrTypes(), clusterRefModel{
-		Name:       types.StringValue("management"),
-		Namespace:  types.StringValue("default"),
-		Connection: mustObject(t, ctx, connectionAttrTypes(), conn),
-	})
+	return clusterRefValue(t, "management", "default", testClusterToken)
 }
 
 // v7Bootstrap is the bootstrap block a schema-6 management.bootstrap stands

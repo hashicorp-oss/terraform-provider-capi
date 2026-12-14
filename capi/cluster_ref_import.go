@@ -5,6 +5,7 @@ package capi
 
 import (
 	"context"
+	"encoding/base64"
 	"errors"
 	"fmt"
 	"sync"
@@ -163,55 +164,101 @@ var clusterEndpointAt = func(
 	return capi.ControlPlaneEndpoint(obj), nil
 }
 
-// importedConnections remembers what importedConnection found for a cluster
-// on a connection: one plan imports many objects of one cluster.
-var importedConnections sync.Map
+// importedRefConnections remembers what importedRefConnection found for a
+// cluster on a connection: one plan imports many objects of one cluster.
+var importedRefConnections sync.Map
 
-// importedConnection is the connection an import records for an object of
-// the named cluster, reached through conn: the cluster's endpoint and root
-// secrets when it manages itself and a certificate derived from them
-// reaches it, as capi_cluster records it for such a cluster; conn itself in
-// every other case, a failed lookup included. A variable so tests run
-// without a cluster.
-var importedConnection = func(
+// importedRef is what an import records of a cluster reference beside its
+// identity; "" for what it could not find.
+type importedRef struct{ endpoint, ca, token string }
+
+// importedRefConnection is the endpoint, CA certificate and token an import
+// records for an object of the named cluster, reached through conn: the
+// endpoint capi_cluster's ref carries (the cluster's own when it manages
+// itself, else the API server conn reaches), and the CA certificate and
+// token of the cluster's token Secret, "" while it does not exist. A failed
+// lookup records what it found. A variable so tests run without a cluster.
+var importedRefConnection = realImportedRefConnection
+
+// realImportedRefConnection is importedRefConnection's lookup.
+func realImportedRefConnection(
 	ctx context.Context,
 	conn connectionModel,
 	namespace, name string,
-) connectionModel {
-	if name == "" {
-		return conn
-	}
+) (endpoint, ca, token string) {
 	key := conn.Kubeconfig.String() + "|" + conn.Kubernetes.String() + "|" + namespace + "/" + name
-	if found, ok := importedConnections.Load(key); ok {
-		if hosted, isConn := found.(connectionModel); isConn {
-			return hosted
+	if found, ok := importedRefConnections.Load(key); ok {
+		if r, isRef := found.(importedRef); isRef {
+			return r.endpoint, r.ca, r.token
 		}
 	}
-	out := conn
-	if hosted, ok := selfHostedConnection(ctx, conn, namespace, name); ok {
-		out = hosted
+	var r importedRef
+	defer func() { importedRefConnections.Store(key, r) }()
+	logged := func(why string, err error) {
+		tflog.Debug(ctx, "Import records part of the cluster reference", map[string]any{
+			"cluster": namespace + "/" + name,
+			"reason":  why + ": " + err.Error(),
+		})
 	}
-	importedConnections.Store(key, out)
-	return out
+	opened, cleanup, err := conn.open(ctx, name, managesItselfTimeout)
+	defer cleanup()
+	if err != nil {
+		logged("opening the connection failed", err)
+		return "", "", ""
+	}
+	r.endpoint = opened.Cluster.RESTConfig.Host
+	if self, err := managesItselfAt(ctx, opened.KubeconfigPath, namespace, name); err != nil {
+		logged("telling whether the cluster manages itself failed", err)
+	} else if self {
+		if e, err := clusterEndpointAt(ctx, opened.KubeconfigPath, namespace, name); err != nil {
+			logged("reading the cluster's endpoint failed", err)
+		} else if e != "" {
+			r.endpoint = e
+		}
+	}
+	r.ca, r.token, err = tokenAt(ctx, opened.Cluster, namespace, name)
+	if err != nil {
+		logged("reading the cluster's token failed", err)
+	}
+	return r.endpoint, r.ca, r.token
 }
 
-// selfHostedConnection is the endpoint-and-secrets connection to a cluster
-// that manages itself, found through conn and proven before it is returned
-// (provenSelfHosted); why there is none is logged.
-func selfHostedConnection(
+// tokenAt reads the CA certificate and token of cluster name's token Secret
+// on cluster, without waiting: both "" when it does not exist or is not
+// filled yet. A variable so tests reach no cluster.
+var tokenAt = func(
 	ctx context.Context,
-	conn connectionModel,
+	cluster *capi.Cluster,
 	namespace, name string,
-) (connectionModel, bool) {
-	hosted, err := provenSelfHosted(ctx, conn, namespace, name)
+) (string, string, error) {
+	client, err := capi.NewObjectClient(cluster, capi.DefaultFieldManager)
 	if err != nil {
-		tflog.Debug(ctx, "Import records the connection it ran on", map[string]any{
-			"cluster": namespace + "/" + name,
-			"reason":  err.Error(),
-		})
-		return connectionModel{}, false
+		return "", "", err
 	}
-	return hosted, true
+	ctx, cancel := context.WithTimeout(ctx, managesItselfTimeout)
+	defer cancel()
+	live, err := client.Get(
+		ctx,
+		k8sschema.GroupVersionKind{Version: "v1", Kind: "Secret"},
+		namespace,
+		capi.TokenSecretName(name),
+	)
+	if errors.Is(err, capi.ErrObjectNotFound) {
+		return "", "", nil
+	}
+	if err != nil {
+		return "", "", err
+	}
+	data, _, _ := unstructured.NestedStringMap(live.Object, "data")
+	tok, err := base64.StdEncoding.DecodeString(data["token"])
+	if err != nil {
+		return "", "", err
+	}
+	ca, err := base64.StdEncoding.DecodeString(data["ca.crt"])
+	if err != nil {
+		return "", "", err
+	}
+	return string(ca), string(tok), nil
 }
 
 // provenSelfHosted is the endpoint-and-secrets connection to a cluster that

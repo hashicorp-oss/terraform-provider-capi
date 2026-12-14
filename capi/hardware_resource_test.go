@@ -207,7 +207,7 @@ func plannedHardware(t *testing.T, labels map[string]string) hardwareResourceMod
 		ID:            types.StringUnknown(),
 		Name:          types.StringValue("w1"),
 		Namespace:     types.StringValue("capi"),
-		Cluster:       clusterRefValue(t, "prod", "capi", nullConnection()),
+		Cluster:       clusterRefValue(t, "prod", "capi", testClusterToken),
 		Network:       network,
 		Disk:          types.ObjectNull(diskAttrTypes()),
 		BMC:           types.ObjectNull(bmcAttrTypes()),

@@ -204,7 +204,7 @@ func storedHealthCheck(t *testing.T) machineHealthCheckResourceModel {
 	t.Helper()
 	return machineHealthCheckResourceModel{
 		ID:                      types.StringValue("capi/workers"),
-		Cluster:                 clusterRefValue(t, "prod", "capi", nullConnection()),
+		Cluster:                 clusterRefValue(t, "prod", "capi", testClusterToken),
 		Namespace:               types.StringValue("capi"),
 		Name:                    types.StringValue("workers"),
 		MachineDeployment:       types.StringValue("workers"),
@@ -238,7 +238,7 @@ func storedHelmChartProxy(t *testing.T) helmChartProxyResourceModel {
 		ID:              types.StringValue("capi/cilium"),
 		Name:            types.StringValue("cilium"),
 		Namespace:       types.StringValue("capi"),
-		Cluster:         clusterRefValue(t, "prod", "capi", nullConnection()),
+		Cluster:         clusterRefValue(t, "prod", "capi", testClusterToken),
 		ClusterSelector: types.MapNull(types.StringType),
 		Chart: mustObject(t, ctx, helmChartAttrTypes(), helmChartModel{
 			Name:       types.StringValue("cilium"),
@@ -274,7 +274,7 @@ func storedResourceSet(t *testing.T) clusterResourceSetResourceModel {
 		ID:              types.StringValue("capi/addons"),
 		Name:            types.StringValue("addons"),
 		Namespace:       types.StringValue("capi"),
-		Cluster:         clusterRefValue(t, "prod", "capi", nullConnection()),
+		Cluster:         clusterRefValue(t, "prod", "capi", testClusterToken),
 		ClusterSelector: types.MapNull(types.StringType),
 		Strategy:        types.StringValue("ApplyOnce"),
 		Manifests: types.ListValueMust(types.StringType, []attr.Value{

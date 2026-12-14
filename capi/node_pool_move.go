@@ -32,6 +32,10 @@ func (r *nodePoolResource) MoveState(ctx context.Context) []resource.StateMover 
 	}
 }
 
+// movableNodeGroupVersion is the oldest capi_machine_deployment state a move
+// reads: version 0 named the cluster by a string.
+const movableNodeGroupVersion = 1
+
 func moveFromNodeGroup(
 	ctx context.Context,
 	source schema.Schema,
@@ -41,13 +45,18 @@ func moveFromNodeGroup(
 	if req.SourceTypeName != "capi_machine_deployment" {
 		return // not ours: another mover, or none
 	}
-	if req.SourceSchemaVersion != source.Version || req.SourceState == nil {
+	// Version 1 differs from the current one only in the cluster reference
+	// (a connection where the token now is); the framework decodes it with the
+	// current schema, the connection ignored and the token fields null, which
+	// is what upgradeRefConnectionJSON makes of it.
+	if req.SourceSchemaVersion < movableNodeGroupVersion ||
+		req.SourceSchemaVersion > source.Version || req.SourceState == nil {
 		resp.Diagnostics.AddError(
 			"Cannot move this capi_machine_deployment",
 			fmt.Sprintf(
-				"Its state is at schema version %d; this provider moves version %d. "+
+				"Its state is at schema version %d; this provider moves versions %d to %d. "+
 					"Apply once with capi_machine_deployment so its state upgrades, then move it.",
-				req.SourceSchemaVersion, source.Version,
+				req.SourceSchemaVersion, movableNodeGroupVersion, source.Version,
 			),
 		)
 		return

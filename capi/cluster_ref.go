@@ -20,24 +20,32 @@ import (
 	"github.com/hashicorp/terraform-plugin-framework/types"
 	"github.com/hashicorp/terraform-plugin-framework/types/basetypes"
 	"github.com/tinkerbell-community/terraform-provider-capi/internal/capi"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	meta_v1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/client-go/kubernetes"
+	"k8s.io/client-go/rest"
 	"k8s.io/client-go/tools/clientcmd"
+	clientcmdapi "k8s.io/client-go/tools/clientcmd/api"
 )
 
 // A cluster reference is how every resource other than capi_cluster reaches
 // a cluster: `cluster = capi_cluster.<x>.ref`, or the same object written by
 // hand for a cluster outside the configuration. It carries the cluster's
-// identity and the stable inputs of a connection to the cluster that manages
-// it, never a kubeconfig that expires: each operation opens its own
-// connection from them.
+// identity and the API endpoint, CA certificate and scoped token of the
+// cluster that holds its objects (design §7): each operation connects with
+// them. Revoking means deleting the token Secret; applying capi_cluster
+// creates it again.
 
 // clusterRefModel is a cluster reference.
 type clusterRefModel struct {
-	Name       types.String `tfsdk:"name"`
-	Namespace  types.String `tfsdk:"namespace"`
-	Connection types.Object `tfsdk:"connection"`
+	Name          types.String `tfsdk:"name"`
+	Namespace     types.String `tfsdk:"namespace"`
+	Endpoint      types.String `tfsdk:"endpoint"`
+	CACertificate types.String `tfsdk:"ca_certificate"`
+	Token         types.String `tfsdk:"token"`
 }
 
-// connectionModel is how to reach the cluster that manages the referenced
+// connectionModel is how an import or capi_cluster itself reaches a
 // cluster: kubeconfig content, a kubernetes block (a kubeconfig file and
 // context, or a host and credentials), or the cluster's own endpoint and
 // root secrets for a cluster that manages itself.
@@ -47,8 +55,7 @@ type connectionModel struct {
 	Endpoint   types.String `tfsdk:"endpoint"`
 	Secrets    types.Map    `tfsdk:"secrets"`
 	// SecretsCluster names the cluster whose root secrets these are (they
-	// are keyed by its name), when not the referenced cluster: a cluster
-	// managed by a self-managed one carries its manager's connection.
+	// are keyed by its name), when not the cluster being reached.
 	SecretsCluster types.String `tfsdk:"secrets_cluster"`
 }
 
@@ -60,132 +67,42 @@ var errNoClusterConnection = errors.New(
 
 func clusterRefAttrTypes() map[string]attr.Type {
 	return map[string]attr.Type{
-		"name":       types.StringType,
-		"namespace":  types.StringType,
-		"connection": types.ObjectType{AttrTypes: connectionAttrTypes()},
+		"name":           types.StringType,
+		"namespace":      types.StringType,
+		"endpoint":       types.StringType,
+		"ca_certificate": types.StringType,
+		"token":          types.StringType,
 	}
 }
 
-func connectionAttrTypes() map[string]attr.Type {
-	return map[string]attr.Type{
-		"kubeconfig":      types.StringType,
-		"kubernetes":      types.ObjectType{AttrTypes: kubernetesConfigAttrTypes()},
-		"endpoint":        types.StringType,
-		"secrets":         types.MapType{ElemType: types.StringType},
-		"secrets_cluster": types.StringType,
-	}
-}
+// Descriptions of a cluster reference's attributes, shared by every schema
+// package that renders one.
+const (
+	refNameDescription      = "Name of the Cluster."
+	refNamespaceDescription = "Namespace of the Cluster. Default `default`."
+	refEndpointDescription  = "API endpoint of the cluster that holds the Cluster's objects: the cluster itself when it manages itself, its management cluster otherwise."
+	refCADescription        = "CA certificate (PEM) of that API endpoint."
+	refTokenDescription     = "Scoped ServiceAccount token on that cluster (`<namespace>/<name>-capi-token`), which `capi_cluster` creates; deleting the Secret revokes it and applying `capi_cluster` creates it again."
+)
 
-// kubernetesField describes one attribute of the kubernetes connection
-// block, shared by every schema package that renders it.
-type kubernetesField struct {
-	name, description string
-	sensitive         bool
-	kind              string // "string", "bool" or "list"
-}
-
-var kubernetesFields = []kubernetesField{
-	{"host", "The hostname (in form of URI) of the Kubernetes API server.", false, "string"},
-	{"username", "The username for HTTP basic authentication.", false, "string"},
-	{"password", "The password for HTTP basic authentication.", true, "string"},
-	{
-		"insecure",
-		"Whether the server is accessed without verifying its TLS certificate.",
-		false,
-		"bool",
-	},
-	{
-		"tls_server_name",
-		"Server name sent for SNI and checked against the server certificate.",
-		false,
-		"string",
-	},
-	{
-		"client_certificate",
-		"PEM-encoded client certificate for TLS authentication.",
-		false,
-		"string",
-	},
-	{"client_key", "PEM-encoded client certificate key for TLS authentication.", true, "string"},
-	{
-		"cluster_ca_certificate",
-		"PEM-encoded root certificates bundle for TLS authentication.",
-		false,
-		"string",
-	},
-	{"config_paths", "Paths to kubeconfig files, merged in order.", false, "list"},
-	{"config_path", "Path to a kubeconfig file (`~` is expanded).", false, "string"},
-	{"config_context", "Context to choose from the kubeconfig.", false, "string"},
-	{"config_context_auth_info", "Kubeconfig user to use with the context.", false, "string"},
-	{"config_context_cluster", "Kubeconfig cluster to use with the context.", false, "string"},
-	{"token", "Bearer token.", true, "string"},
-	{"proxy_url", "URL of the proxy to reach the API server through.", false, "string"},
-}
-
-// kubernetesResourceAttributes renders kubernetesFields for a resource schema,
-// optional inputs or computed outputs.
-func kubernetesResourceAttributes(computed bool) map[string]schema.Attribute {
-	out := make(map[string]schema.Attribute, len(kubernetesFields))
-	for _, f := range kubernetesFields {
-		switch f.kind {
-		case "bool":
-			out[f.name] = schema.BoolAttribute{
-				MarkdownDescription: f.description,
-				Optional:            !computed,
-				Computed:            computed,
-			}
-		case "list":
-			out[f.name] = schema.ListAttribute{
-				MarkdownDescription: f.description,
-				ElementType:         types.StringType,
-				Optional:            !computed,
-				Computed:            computed,
-			}
-		default:
-			out[f.name] = schema.StringAttribute{
-				MarkdownDescription: f.description,
-				Optional:            !computed,
-				Computed:            computed,
-				Sensitive:           f.sensitive,
-			}
+// refResourceAttributes are a cluster reference's attributes in a resource
+// schema: configured (name required) or computed.
+func refResourceAttributes(computed bool) map[string]schema.Attribute {
+	str := func(desc string, required, sensitive bool) schema.StringAttribute {
+		return schema.StringAttribute{
+			MarkdownDescription: desc,
+			Required:            !computed && required,
+			Optional:            !computed && !required,
+			Computed:            computed,
+			Sensitive:           sensitive,
 		}
 	}
-	return out
-}
-
-// connectionResourceAttributes is the connection object's attributes in a
-// resource schema.
-func connectionResourceAttributes(computed bool) map[string]schema.Attribute {
 	return map[string]schema.Attribute{
-		"kubeconfig": schema.StringAttribute{
-			MarkdownDescription: "Kubeconfig content of the managing cluster.",
-			Optional:            !computed,
-			Computed:            computed,
-			Sensitive:           true,
-		},
-		"kubernetes": schema.SingleNestedAttribute{
-			MarkdownDescription: "Kubernetes connection to the managing cluster, with the attributes of the `kubernetes` provider: `config_path`/`config_paths` with `config_context*`, or `host` with a token, a client certificate or basic auth.",
-			Optional:            !computed,
-			Computed:            computed,
-			Attributes:          kubernetesResourceAttributes(computed),
-		},
-		"endpoint": schema.StringAttribute{
-			MarkdownDescription: "API endpoint of a cluster that manages itself; with `secrets`, each operation derives a short-lived admin credential.",
-			Optional:            !computed,
-			Computed:            computed,
-		},
-		"secrets": schema.MapAttribute{
-			MarkdownDescription: "Root secrets of a cluster that manages itself (`capi_cluster.provider_secrets`), keyed `<secret>/<key>`.",
-			ElementType:         types.StringType,
-			Optional:            !computed,
-			Computed:            computed,
-			Sensitive:           true,
-		},
-		"secrets_cluster": schema.StringAttribute{
-			MarkdownDescription: "The self-managed cluster `endpoint` and `secrets` belong to. Default the referenced cluster.",
-			Optional:            !computed,
-			Computed:            computed,
-		},
+		"name":           str(refNameDescription, true, false),
+		"namespace":      str(refNamespaceDescription, false, false),
+		"endpoint":       str(refEndpointDescription, true, false),
+		"ca_certificate": str(refCADescription, true, false),
+		"token":          str(refTokenDescription, true, true),
 	}
 }
 
@@ -195,31 +112,16 @@ func connectionResourceAttributes(computed bool) map[string]schema.Attribute {
 // reference: how to set one, and what a change to it does on the object
 // resources (timeouts_only.go).
 const (
-	clusterRefUsage   = " Set it to `capi_cluster.<name>.ref`, or write `{ name, namespace, connection }` for a cluster outside the configuration."
-	clusterRefChanges = " A change of `name` or `namespace` replaces the resource; a change of `connection` does not, and when nothing else changes the update only records it: nothing is contacted, applied or waited for, and the computed attributes stay as they are. A connection not known until apply (its cluster is being created) applies the object to it."
+	clusterRefUsage   = " Set it to `capi_cluster.<name>.ref`, or write `{ name, namespace, endpoint, ca_certificate, token }` for a cluster outside the configuration."
+	clusterRefChanges = " A change of `name` or `namespace` replaces the resource; a change of `endpoint`, `ca_certificate` or `token` does not, and when nothing else changes the update only records it: nothing is contacted, applied or waited for, and the computed attributes stay as they are. A reference not known until apply (its cluster is being created) applies the object to it."
 )
 
 func clusterRefInputAttribute(desc string) schema.SingleNestedAttribute {
 	return schema.SingleNestedAttribute{
 		MarkdownDescription: desc + clusterRefUsage + clusterRefChanges,
 		Required:            true,
-		Attributes: map[string]schema.Attribute{
-			"name": schema.StringAttribute{
-				MarkdownDescription: "Name of the Cluster.",
-				Required:            true,
-			},
-			"namespace": schema.StringAttribute{
-				MarkdownDescription: "Namespace of the Cluster. Default `default`.",
-				Optional:            true,
-			},
-			"connection": schema.SingleNestedAttribute{
-				MarkdownDescription: "How to reach the cluster that manages it. Exactly one of `kubeconfig`, `kubernetes`, or `endpoint` with `secrets`.",
-				Required:            true,
-				Sensitive:           true,
-				Attributes:          connectionResourceAttributes(false),
-			},
-		},
-		PlanModifiers: []planmodifier.Object{clusterRefRequiresReplace()},
+		Attributes:          refResourceAttributes(false),
+		PlanModifiers:       []planmodifier.Object{clusterRefRequiresReplace()},
 	}
 }
 
@@ -228,22 +130,7 @@ func clusterRefComputedAttribute(desc string) schema.SingleNestedAttribute {
 	return schema.SingleNestedAttribute{
 		MarkdownDescription: desc,
 		Computed:            true,
-		Attributes: map[string]schema.Attribute{
-			"name": schema.StringAttribute{
-				MarkdownDescription: "Name of the Cluster.",
-				Computed:            true,
-			},
-			"namespace": schema.StringAttribute{
-				MarkdownDescription: "Namespace of the Cluster.",
-				Computed:            true,
-			},
-			"connection": schema.SingleNestedAttribute{
-				MarkdownDescription: "How to reach the cluster that manages it.",
-				Computed:            true,
-				Sensitive:           true,
-				Attributes:          connectionResourceAttributes(true),
-			},
-		},
+		Attributes:          refResourceAttributes(true),
 	}
 }
 
@@ -288,47 +175,121 @@ func (clusterRefReplace) PlanModifyObject(
 }
 
 // readClusterRef decodes a cluster reference. The namespace defaults to
-// "default"; a null connection decodes as all-null (open then says so).
-func readClusterRef(
-	ctx context.Context,
-	v types.Object,
-) (clusterRefModel, connectionModel, diag.Diagnostics) {
+// "default". A reference that cannot connect is an error: unknown or null
+// (its cluster is still being created), no endpoint or CA, or no token yet.
+func readClusterRef(ctx context.Context, v types.Object) (clusterRefModel, diag.Diagnostics) {
 	var (
 		diags diag.Diagnostics
 		ref   clusterRefModel
-		conn  = connectionModel{
-			Kubeconfig:     types.StringNull(),
-			Kubernetes:     types.ObjectNull(kubernetesConfigAttrTypes()),
-			Endpoint:       types.StringNull(),
-			Secrets:        types.MapNull(types.StringType),
-			SecretsCluster: types.StringNull(),
-		}
 	)
 	switch {
 	case v.IsUnknown():
 		diags.AddAttributeError(path.Root("cluster"), "Cluster reference",
 			"The cluster reference is not known yet: the cluster it names is still being created.")
-		return ref, conn, diags
+		return ref, diags
 	case v.IsNull():
 		diags.AddAttributeError(path.Root("cluster"), "Cluster reference",
 			"The cluster reference is null: the cluster it names has not finished being created.")
-		return ref, conn, diags
+		return ref, diags
 	}
 	diags.Append(v.As(ctx, &ref, basetypes.ObjectAsOptions{})...)
 	if diags.HasError() {
-		return ref, conn, diags
+		return ref, diags
 	}
 	if ref.Namespace.IsNull() || ref.Namespace.ValueString() == "" {
 		ref.Namespace = types.StringValue("default")
 	}
+	secret := capi.ObjectKey(
+		ref.Namespace.ValueString(),
+		capi.TokenSecretName(ref.Name.ValueString()),
+	)
 	switch {
-	case ref.Connection.IsUnknown():
-		diags.AddAttributeError(path.Root("cluster").AtName("connection"), "Cluster reference",
-			"The cluster reference's connection is not known yet.")
-	case !ref.Connection.IsNull():
-		diags.Append(ref.Connection.As(ctx, &conn, basetypes.ObjectAsOptions{})...)
+	case !known(ref.Endpoint) || !known(ref.CACertificate):
+		diags.AddAttributeError(
+			path.Root("cluster"),
+			"Cluster reference",
+			"The cluster reference names no endpoint and CA certificate: the cluster it names has not finished being created.",
+		)
+	case !known(ref.Token):
+		diags.AddAttributeError(path.Root("cluster"), "Cluster reference", fmt.Sprintf(
+			"The cluster reference carries no token: Secret %s does not exist yet. Apply capi_cluster %s to create it.",
+			secret,
+			capi.ObjectKey(ref.Namespace.ValueString(), ref.Name.ValueString()),
+		))
 	}
-	return ref, conn, diags
+	return ref, diags
+}
+
+// known reports whether s is set: neither null, unknown nor empty.
+func known(s types.String) bool {
+	return !s.IsNull() && !s.IsUnknown() && s.ValueString() != ""
+}
+
+// open connects to the cluster the reference names, as a private
+// kubeconfig file authenticating with its token. The cleanup removes the
+// file and is never nil.
+func (r clusterRefModel) open() (*managementConnection, func(), error) {
+	cfg := clientcmdapi.NewConfig()
+	cfg.Clusters["cluster"] = &clientcmdapi.Cluster{
+		Server:                   r.Endpoint.ValueString(),
+		CertificateAuthorityData: []byte(r.CACertificate.ValueString()),
+	}
+	cfg.AuthInfos["token"] = &clientcmdapi.AuthInfo{Token: r.Token.ValueString()}
+	cfg.Contexts["cluster"] = &clientcmdapi.Context{Cluster: "cluster", AuthInfo: "token"}
+	cfg.CurrentContext = "cluster"
+	conn, err := writeConnection(cfg)
+	if err != nil {
+		return nil, func() {}, err
+	}
+	return conn, removeConnection(conn), nil
+}
+
+// openRef decodes a cluster reference and connects to it, refusing a
+// revoked token with one error that names its Secret. The cleanup is never
+// nil.
+func openRef(
+	ctx context.Context,
+	v types.Object,
+) (clusterRefModel, *managementConnection, func(), diag.Diagnostics) {
+	noop := func() {}
+	ref, diags := readClusterRef(ctx, v)
+	if diags.HasError() {
+		return ref, nil, noop, diags
+	}
+	conn, cleanup, err := ref.open()
+	if err != nil {
+		diags.AddAttributeError(path.Root("cluster"), "Cluster connection", err.Error())
+		return ref, nil, noop, diags
+	}
+	if err := probeToken(ctx, conn.Cluster.RESTConfig, ref); err != nil {
+		cleanup()
+		diags.AddAttributeError(path.Root("cluster"), "Cluster token revoked", err.Error())
+		return ref, nil, noop, diags
+	}
+	return ref, conn, cleanup, diags
+}
+
+// probeToken reads the reference's own token Secret once: an API server
+// that does not know the token (401) means it was revoked or expired. Any
+// other answer, the Secret's absence or a refusal included (a reference
+// written by hand may carry another token), is left to the operation.
+var probeToken = realProbeToken
+
+func realProbeToken(ctx context.Context, cfg *rest.Config, ref clusterRefModel) error {
+	cs, err := kubernetes.NewForConfig(cfg)
+	if err != nil {
+		return nil //nolint:nilerr // The operation builds its own client and reports it.
+	}
+	name := capi.TokenSecretName(ref.Name.ValueString())
+	_, err = cs.CoreV1().Secrets(ref.Namespace.ValueString()).Get(ctx, name, meta_v1.GetOptions{})
+	if apierrors.IsUnauthorized(err) {
+		return fmt.Errorf(
+			"the API server at %s does not accept the cluster reference's token: Secret %s was deleted or its token revoked; apply capi_cluster to recreate it",
+			ref.Endpoint.ValueString(),
+			capi.ObjectKey(ref.Namespace.ValueString(), name),
+		)
+	}
+	return nil
 }
 
 // open connects to the cluster the connection names, as a private
@@ -399,23 +360,18 @@ var (
 	openImportClient = importClient
 )
 
-// objectClientFor opens the connection a cluster reference carries and
-// returns an object client on it and a cleanup that is never nil.
+// objectClientFor connects with a cluster reference and returns an object
+// client on it and a cleanup that is never nil.
 func objectClientFor(
 	ctx context.Context,
-	ref types.Object,
+	v types.Object,
 ) (*capi.ObjectClient, func(), diag.Diagnostics) {
 	noop := func() {}
-	model, conn, diags := readClusterRef(ctx, ref)
+	_, conn, cleanup, diags := openRef(ctx, v)
 	if diags.HasError() {
 		return nil, noop, diags
 	}
-	opened, cleanup, err := conn.open(ctx, model.Name.ValueString(), time.Hour)
-	if err != nil {
-		diags.AddAttributeError(path.Root("cluster"), "Cluster connection", err.Error())
-		return nil, noop, diags
-	}
-	client, err := capi.NewObjectClient(opened.Cluster, capi.DefaultFieldManager)
+	client, err := capi.NewObjectClient(conn.Cluster, capi.DefaultFieldManager)
 	if err != nil {
 		cleanup()
 		diags.AddAttributeError(path.Root("cluster"), "Cluster connection", err.Error())
@@ -522,15 +478,4 @@ func (c connectionModel) secretsOwner(clusterName string) string {
 		return c.SecretsCluster.ValueString()
 	}
 	return clusterName
-}
-
-// derivesFor reports whether the referenced cluster's own kubeconfig is
-// derived from the connection's root secrets: only when it is the cluster
-// that manages itself. Any other cluster's kubeconfig is its Secret on the
-// cluster the connection reaches.
-func (c connectionModel) derivesFor(clusterName string) bool {
-	if c.Secrets.IsNull() || c.Secrets.IsUnknown() || len(c.Secrets.Elements()) == 0 {
-		return false
-	}
-	return c.secretsOwner(clusterName) == clusterName
 }

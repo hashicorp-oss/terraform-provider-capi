@@ -186,3 +186,59 @@ func ReadToken(
 		}
 	}
 }
+
+// EnsureToken applies the token objects of the cluster sc names on the
+// cluster c reaches, its Role over the kinds stack s's pools render (the
+// placeholder worker class's templates, and a Tinkerbell stack's machines),
+// and returns the token once the token controller has filled it
+// (ReadToken). Applied with force: the objects are this provider's.
+func (c *ObjectClient) EnsureToken(ctx context.Context, s Stack, sc StackCluster) (string, error) {
+	resources, err := c.stackTokenResources(ctx, s, sc)
+	if err != nil {
+		return "", fmt.Errorf("the token's kinds: %w", err)
+	}
+	objs := TokenObjects(sc.Namespace, sc.Name, resources)
+	for i := range objs {
+		if _, err := c.Apply(ctx, &objs[i], true); err != nil {
+			return "", fmt.Errorf(
+				"applying %s %s: %w",
+				objs[i].GetKind(),
+				ObjectKey(objs[i].GetNamespace(), objs[i].GetName()),
+				err,
+			)
+		}
+	}
+	token, _, err := ReadToken(ctx, c, sc.Namespace, sc.Name)
+	return token, err
+}
+
+// stackTokenResources are the resources stack s's pools write: the
+// templates of a worker class it renders, resolved on c, and a Tinkerbell
+// stack's machines.
+func (c *ObjectClient) stackTokenResources(
+	ctx context.Context,
+	s Stack,
+	sc StackCluster,
+) ([]schema.GroupVersionResource, error) {
+	kinds, err := c.Catalog(ctx)
+	if err != nil {
+		return nil, err
+	}
+	pc, err := RenderPoolClass(ctx, kinds, s, sc, placeholderPool(), nil, PoolTemplateOverrides{})
+	if err != nil {
+		return nil, err
+	}
+	var out []schema.GroupVersionResource
+	for _, t := range pc.Templates {
+		gvk := t.GroupVersionKind()
+		m, err := c.mapper.RESTMapping(gvk.GroupKind(), gvk.Version)
+		if err != nil {
+			return nil, fmt.Errorf("resolving %s: %w", gvk.Kind, err)
+		}
+		out = append(out, m.Resource)
+	}
+	if _, ok := s.(TinkerbellTalosStack); ok {
+		out = append(out, TinkerbellMachineResources...)
+	}
+	return out, nil
+}

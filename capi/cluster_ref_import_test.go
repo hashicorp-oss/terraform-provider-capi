@@ -188,79 +188,54 @@ func stubSelfHostedCluster(
 	clusterEndpointAt = func(context.Context, string, string, string) (string, error) {
 		return endpoint, nil
 	}
-	importedConnections.Clear()
+	importedRefConnections.Clear()
 	t.Cleanup(func() {
 		managesItselfAt, readRootSecretsAt, clusterEndpointAt = prevSelf, prevRead, prevEndpoint
-		importedConnections.Clear()
+		importedRefConnections.Clear()
 	})
 }
 
-// An import of an object of a cluster that manages itself records the
-// reference capi_cluster exports for that cluster: its endpoint and root
-// secrets, not the kubeconfig the import ran on, so a configuration passing
-// capi_cluster.<name>.ref plans no change of `cluster`.
-func TestBuildClusterRef_RecordsTheSelfHostedConnection(t *testing.T) {
+// An import records the reference capi_cluster exports: the cluster's own
+// endpoint when it manages itself, else the API server the import ran on,
+// and the token Secret's CA certificate and token.
+func TestBuildClusterRef_RecordsTheTokenRef(t *testing.T) {
 	ctx := context.Background()
-	crt, key := testClusterCA(t)
-	root := map[string]string{"dev-ca/tls.crt": crt, "dev-ca/tls.key": key}
 	imported := nullConnection()
 	imported.Kubeconfig = types.StringValue(twoContextKubeconfig)
+	prevRef, prevToken := importedRefConnection, tokenAt
+	importedRefConnection = realImportedRefConnection
+	tokenAt = func(context.Context, *capi.Cluster, string, string) (string, string, error) {
+		return "dev-ca", "dev-token", nil
+	}
+	t.Cleanup(func() { importedRefConnection, tokenAt = prevRef, prevToken })
 
-	stubSelfHostedCluster(t, true, true, root, "https://10.0.0.100:6443")
-	ref, d := buildClusterRef(ctx, types.StringValue("dev"), "default", imported)
-	if d.HasError() {
-		t.Fatal(d)
-	}
-
-	// What capi_cluster exports once it has captured the same credential.
-	state := storedExternalCluster(t)
-	withCaptured(t, &state, root)
-	want, d := refValue(ctx, &state)
-	if d.HasError() {
-		t.Fatal(d)
-	}
-	if !ref.Equal(want) {
-		t.Errorf("imported cluster = %v\nwant capi_cluster's ref %v", ref, want)
-	}
-
-	// Anything short of a proven credential keeps the import's connection,
-	// and so does an object that names no cluster.
-	plain, d := types.ObjectValueFrom(ctx, connectionAttrTypes(), imported)
-	if d.HasError() {
-		t.Fatal(d)
-	}
 	for name, c := range map[string]struct {
-		stub    func()
-		cluster types.String
+		self         bool
+		endpoint     string
+		wantEndpoint string
 	}{
-		"managed from elsewhere": {
-			func() { stubSelfHostedCluster(t, false, true, root, "https://10.0.0.100:6443") },
-			types.StringValue("dev"),
-		},
-		"no root credential": {
-			func() { stubSelfHostedCluster(t, true, true, nil, "https://10.0.0.100:6443") },
-			types.StringValue("dev"),
-		},
-		"no endpoint": {
-			func() { stubSelfHostedCluster(t, true, true, root, "") },
-			types.StringValue("dev"),
-		},
-		"unproven": {
-			func() { stubSelfHostedCluster(t, true, false, root, "https://10.0.0.100:6443") },
-			types.StringValue("dev"),
-		},
-		"no cluster named": {
-			func() { stubSelfHostedCluster(t, true, true, root, "https://10.0.0.100:6443") },
-			types.StringNull(),
-		},
+		"manages itself":         {true, "https://10.0.0.100:6443", "https://10.0.0.100:6443"},
+		"managed from elsewhere": {false, "https://10.0.0.100:6443", "https://a:6443"},
+		"declares no endpoint":   {true, "", "https://a:6443"},
 	} {
-		c.stub()
-		ref, d := buildClusterRef(ctx, c.cluster, "default", imported)
+		stubSelfHostedCluster(t, c.self, c.self, nil, c.endpoint)
+		ref, d := buildClusterRef(ctx, types.StringValue("dev"), "default", imported)
 		if d.HasError() {
 			t.Fatal(d)
 		}
-		if got := ref.Attributes()["connection"]; !got.Equal(plain) {
-			t.Errorf("%s: connection = %v, want the import's own", name, got)
+		attrs := ref.Attributes()
+		if !attrs["endpoint"].Equal(types.StringValue(c.wantEndpoint)) ||
+			!attrs["ca_certificate"].Equal(types.StringValue("dev-ca")) ||
+			!attrs["token"].Equal(types.StringValue("dev-token")) {
+			t.Errorf("%s: ref = %v", name, ref)
 		}
+	}
+
+	ref, d := buildClusterRef(ctx, types.StringNull(), "default", imported)
+	if d.HasError() {
+		t.Fatal(d)
+	}
+	if attrs := ref.Attributes(); !attrs["token"].IsNull() || !attrs["endpoint"].IsNull() {
+		t.Errorf("an object naming no cluster records %v", ref)
 	}
 }

@@ -7,7 +7,6 @@ import (
 	"context"
 	"os"
 	"path/filepath"
-	"time"
 
 	"github.com/hashicorp/terraform-plugin-framework/action"
 	"github.com/hashicorp/terraform-plugin-framework/action/schema"
@@ -83,15 +82,10 @@ func (a *moveAction) Invoke(
 		p := filepath.Join(dir, name)
 		return p, os.WriteFile(p, []byte(content), 0o600)
 	}
-	ref, connection, d := readClusterRef(ctx, data.Cluster)
+	ref, conn, cleanup, d := openRef(ctx, data.Cluster)
+	defer cleanup()
 	resp.Diagnostics.Append(d...)
 	if d.HasError() {
-		return
-	}
-	conn, cleanup, err := connection.open(ctx, ref.Name.ValueString(), time.Hour)
-	defer cleanup()
-	if err != nil {
-		resp.Diagnostics.AddError("Cluster connection", err.Error())
 		return
 	}
 	from := &capi.Cluster{Name: "source", KubeconfigPath: conn.KubeconfigPath}

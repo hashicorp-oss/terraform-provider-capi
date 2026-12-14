@@ -8,7 +8,6 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
-	"time"
 
 	"github.com/hashicorp/terraform-plugin-framework-validators/stringvalidator"
 	"github.com/hashicorp/terraform-plugin-framework/ephemeral"
@@ -128,7 +127,8 @@ func (e *clusterSecretEphemeralResource) Open(
 	if resp.Diagnostics.HasError() {
 		return
 	}
-	ref, conn, d := readClusterRef(ctx, data.Cluster)
+	ref, opened, cleanup, d := openRef(ctx, data.Cluster)
+	defer cleanup()
 	resp.Diagnostics.Append(d...)
 	if resp.Diagnostics.HasError() {
 		return
@@ -140,12 +140,6 @@ func (e *clusterSecretEphemeralResource) Open(
 	}
 	name := cluster + "-" + data.Purpose.ValueString()
 
-	opened, cleanup, err := conn.open(ctx, cluster, time.Hour)
-	defer cleanup()
-	if err != nil {
-		resp.Diagnostics.AddError("Cluster connection", err.Error())
-		return
-	}
 	secret, err := capi.NewDynamicApplier().GetSecret(ctx, opened.Cluster, namespace, name)
 	if errors.Is(err, capi.ErrClusterNotFound) {
 		resp.Diagnostics.AddError(

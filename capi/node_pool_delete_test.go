@@ -254,13 +254,7 @@ func TestNodePoolDelete_UnreachableClusterErrors(t *testing.T) {
 	m := nullNodePoolModel()
 	m.Name = types.StringValue("amd64")
 	m.Class = types.StringValue("amd64")
-	m.Cluster = clusterRefValue(t, "talos", "tinkerbell", connectionModel{
-		Kubeconfig:     types.StringValue("x"),
-		Kubernetes:     types.ObjectNull(kubernetesConfigAttrTypes()),
-		Endpoint:       types.StringNull(),
-		Secrets:        types.MapNull(types.StringType),
-		SecretsCluster: types.StringNull(),
-	})
+	m.Cluster = clusterRefValue(t, "talos", "tinkerbell", "x")
 	diags := deleteViaServer(t, "capi_node_pool", s, modelRaw(t, s, &m))
 	if len(diags) == 0 || !strings.Contains(fmt.Sprint(diags[0].Detail), "connection refused") {
 		t.Errorf("diagnostics = %v, want the connection error", diags)

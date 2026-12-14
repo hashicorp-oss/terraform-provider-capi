@@ -35,7 +35,7 @@ func TestUpgradeClusterNameToRefJSON(t *testing.T) {
 	}
 	if got := string(
 		state["cluster"],
-	); got != `{"connection":null,"name":"talos","namespace":"tinkerbell"}` {
+	); got != `{"ca_certificate":null,"endpoint":null,"name":"talos","namespace":"tinkerbell","token":null}` {
 		t.Errorf("cluster = %s", got)
 	}
 
@@ -77,9 +77,8 @@ func TestDependents_ClusterRefSchema(t *testing.T) {
 					resp.Schema.Attributes["cluster"],
 				)
 			}
-			if conn, ok := c.Attributes["connection"].(schema.SingleNestedAttribute); !ok ||
-				!conn.Sensitive {
-				t.Error("cluster.connection must be sensitive")
+			if tok, ok := c.Attributes["token"].(schema.StringAttribute); !ok || !tok.Sensitive {
+				t.Error("cluster.token must be sensitive")
 			}
 			if resp.Schema.Version < 1 {
 				t.Errorf(
