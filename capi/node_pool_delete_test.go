@@ -260,3 +260,36 @@ func TestNodePoolDelete_UnreachableClusterErrors(t *testing.T) {
 		t.Errorf("diagnostics = %v, want the connection error", diags)
 	}
 }
+
+// An update that drops a machine CAPT still has claimed (a Machine runs on
+// it) leaves its Hardware and BMC Secret and fails, naming the claim; the
+// topology entry, which carries the lower replica count, is applied first,
+// so the next apply removes the machine once the scale-down frees it.
+func TestNodePool_UpdateKeepsClaimedHardware(t *testing.T) {
+	client, applies, fake := talosPoolClient(t)
+	poolHardware(t, fake, "talos-z", nodePoolFieldManager("amd64"))
+	stored, err := fake.Tracker().Get(gvrHardware, "tinkerbell", "talos-z")
+	if err != nil {
+		t.Fatal(err)
+	}
+	hw, _ := stored.(*unstructured.Unstructured)
+	hw.SetLabels(map[string]string{"v1alpha1.tinkerbell.org/ownerName": "talos-amd64-x9"})
+	if err := fake.Tracker().Update(gvrHardware, hw, "tinkerbell"); err != nil {
+		t.Fatal(err)
+	}
+	in := amd64PoolInputs()
+	in.Dropped = []string{"talos-z"}
+	_, err = (&nodePoolResource{}).apply(context.Background(), client, in, &templateRecord{}, nil)
+	if err == nil || !strings.Contains(err.Error(), "talos-amd64-x9") {
+		t.Fatalf("err = %v, want the claim named", err)
+	}
+	if _, err := fake.Tracker().Get(gvrHardware, "tinkerbell", "talos-z"); err != nil {
+		t.Errorf("the claimed Hardware was deleted: %v", err)
+	}
+	if _, err := fake.Tracker().Get(gvrSecret, "tinkerbell", "talos-z-auth"); err != nil {
+		t.Errorf("the claimed machine's BMC Secret was deleted: %v", err)
+	}
+	if len(poolAppliesOf(*applies, "Cluster")) == 0 {
+		t.Error("the topology entry was not applied before the machines were removed")
+	}
+}

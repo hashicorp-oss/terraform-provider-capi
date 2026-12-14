@@ -208,6 +208,22 @@ func claimedHardware(ctx context.Context, c *ObjectClient, id ObjectIdentity) (b
 	return owner != "", owner
 }
 
+// HardwareOwner is the TinkerbellMachine that has claimed the Hardware gvk
+// names, "" when none has (or it cannot be read: the caller's next step
+// reports that).
+func HardwareOwner(
+	ctx context.Context,
+	c *ObjectClient,
+	gvk schema.GroupVersionKind,
+	namespace, name string,
+) string {
+	obj, err := c.Get(ctx, gvk, namespace, name)
+	if err != nil {
+		return ""
+	}
+	return obj.GetLabels()[tinkerbellOwnerLabel]
+}
+
 // PreferredGVK resolves a group and kind to the version the cluster prefers,
 // for kinds outside the CAPI provider catalog (Tinkerbell's Hardware, say).
 func (c *ObjectClient) PreferredGVK(gk schema.GroupKind) (schema.GroupVersionKind, error) {

@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/hashicorp/terraform-plugin-framework/diag"
@@ -266,7 +267,14 @@ func releaseOrDeleteMachines(
 	namespace, manager string,
 	names []string,
 ) error {
+	var claimed []string
 	for _, name := range names {
+		// A machine CAPT still runs on keeps its Hardware and BMC Secret:
+		// the scale-down frees it, and the next apply removes it.
+		if owner := capi.HardwareOwner(ctx, client, hardwareV1alpha2, namespace, name); owner != "" {
+			claimed = append(claimed, fmt.Sprintf("%s (claimed by %s)", name, owner))
+			continue
+		}
 		for _, obj := range []struct {
 			gvk  k8sschema.GroupVersionKind
 			name string
@@ -285,6 +293,13 @@ func releaseOrDeleteMachines(
 				return fmt.Errorf("deleting %s %s/%s: %w", obj.gvk.Kind, namespace, obj.name, err)
 			}
 		}
+	}
+	if len(claimed) > 0 {
+		return fmt.Errorf(
+			"machines still in use were not removed: %s. Their Machines must go first (lower replicas, "+
+				"and let Cluster API drain them); apply again once they have",
+			strings.Join(claimed, ", "),
+		)
 	}
 	return nil
 }

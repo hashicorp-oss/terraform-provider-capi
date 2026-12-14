@@ -323,11 +323,6 @@ func (r *nodePoolResource) apply(
 	if err := applyPoolMachines(ctx, client, pool, in, live.cluster); err != nil {
 		return "", err
 	}
-	if err := releaseOrDeleteMachines(
-		ctx, client, in.Namespace, nodePoolFieldManager(in.Name), in.Dropped,
-	); err != nil {
-		return "", err
-	}
 
 	// The topology entry.
 	variables, err := live.stack.PoolVariables(in.Variables)
@@ -352,6 +347,14 @@ func (r *nodePoolResource) apply(
 		); err != nil {
 			return "", err
 		}
+	}
+
+	// Dropped machines, after the entry that carries the new replica count:
+	// one a Machine still runs on stays until the scale-down frees it.
+	if err := releaseOrDeleteMachines(
+		ctx, client, in.Namespace, nodePoolFieldManager(in.Name), in.Dropped,
+	); err != nil {
+		return "", err
 	}
 
 	// Replaced templates go once no MachineSet uses them.
