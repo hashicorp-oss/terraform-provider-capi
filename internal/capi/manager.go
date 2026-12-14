@@ -387,6 +387,12 @@ func (m *Manager) CreateCluster(
 	if err != nil {
 		return fail(fmt.Errorf("generating cluster manifest: %w", err))
 	}
+	// The live class's worker classes no pool has claimed stay (B1).
+	if generated.Manifest, err = m.keepWorkerEntries(
+		ctx, mgmtCluster, generated.Manifest,
+	); err != nil {
+		return fail(fmt.Errorf("keeping the class's worker classes: %w", err))
+	}
 
 	// Step 4a: the Tinkerbell inventory (Hardware, rufio Machine, BMC Secret)
 	// and the caller's management manifests, so CAPT has hardware to claim
