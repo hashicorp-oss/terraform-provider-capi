@@ -260,3 +260,15 @@ func TestV6FromV7_WaitFollowsTheStack(t *testing.T) {
 		t.Errorf("tinkerbell_talos waits for %v, want [%s]", got, defaultWaitCondition)
 	}
 }
+
+// A v7 cluster has no class block: its stack's ClusterClass carries the
+// cluster's name, which a destroy deletes with the templates.
+func TestGeneratedClassName_StackClassIsTheClusters(t *testing.T) {
+	ctx := context.Background()
+	data := baseModel(t, ctx)
+	data.Name = types.StringValue("dev")
+	data.Class = types.ObjectNull(classAttrTypes())
+	if got := generatedClassName(ctx, data); got != "dev" {
+		t.Errorf("generatedClassName = %q, want the cluster's name", got)
+	}
+}

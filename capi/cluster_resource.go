@@ -1254,6 +1254,16 @@ func (r *clusterResource) Delete(
 	}
 }
 
+// generatedClassName is the ClusterClass the cluster's objects were rendered
+// with: the class block's name, else the cluster's (a v7 stack has no class
+// block and names its class after the cluster).
+func generatedClassName(ctx context.Context, data *clusterV6Model) string {
+	if !data.Class.IsNull() {
+		return className(ctx, data)
+	}
+	return data.Name.ValueString()
+}
+
 // deleteGeneratedClass deletes, from an existing management cluster, the
 // ClusterClass the cluster generated (class mode) and every template it
 // recorded. A failure is a warning: the cluster itself is gone.
@@ -1265,10 +1275,7 @@ func (r *clusterResource) deleteGeneratedClass(
 ) {
 	rec, d := loadTemplateRecord(ctx, private)
 	diags.Append(d...)
-	name := ""
-	if !data.Class.IsNull() {
-		name = className(ctx, data)
-	}
+	name := generatedClassName(ctx, data)
 	templates := append(recordedTemplates(rec.Current), rec.Retired...)
 	if name == "" && len(templates) == 0 {
 		return
