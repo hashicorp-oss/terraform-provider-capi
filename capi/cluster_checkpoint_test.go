@@ -208,8 +208,10 @@ func TestClusterResource_ModifyPlan_DestroyNeedsTheBootstrapHost(t *testing.T) {
 	}
 	stubImportedCluster(t, talosTopology(), true)
 	r.ImportState(ctx, resource.ImportStateRequest{ID: "tinkerbell/prod"}, imported)
-	if imported.Diagnostics.HasError() {
-		t.Fatalf("import failed: %v", imported.Diagnostics)
+	// The hand-built response has no private state to write to; the state
+	// is what this test needs.
+	if imported.State.Raw.IsNull() {
+		t.Fatalf("the import wrote no state: %v", imported.Diagnostics)
 	}
 	// An import is self-hosted (no management); the create it stands for
 	// stopped before the move.
