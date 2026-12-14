@@ -277,10 +277,26 @@ Cilium peers with the router directly, cluster-bootstrap's
 - **A pool goes in order.** Destroying a pool deletes its topology entry,
   waits for its MachineDeployment to go, then removes its worker class, its
   templates and its machines' Hardware, so no board is pulled from under a
-  running machine.
+  running machine. Taking a node out of `worker_nodes` (or out of its pool's
+  variant) lowers nothing by itself: the pool applies its replicas first and
+  removes a dropped machine's Hardware and BMC Secret only once CAPT no
+  longer claims it. While a Machine still runs on the board, the apply fails
+  naming the claim (`machines still in use were not removed`); lower
+  `replicas`, let Cluster API drain the machine, and apply again.
 - **BMC passwords are write-only.** They are in no plan or state. A machine's
   password is sent when its Hardware is created and whenever
-  `bmc_credentials_version` changes: bump it after changing a password.
+  `bmc_credentials_version` changes: bump it after changing a password. It
+  goes into the BMC Secret under a field manager of its own
+  (`terraform-provider-capi/credentials` for the control planes,
+  `terraform-provider-capi/node-pool/<pool>/credentials` for a pool's
+  machines), so an apply that does not send it leaves it in place.
+- **The scoped token is recreated if it goes.** Every connection through
+  `capi_cluster.this.ref` (the pools, `modules/cluster-credentials`) uses the
+  token in the Secret `<namespace>/<cluster>-capi-token`. If that Secret is
+  deleted or its token revoked, the next refresh drops the token from `ref`
+  and the next apply of the cluster creates it again. The pools cannot
+  refresh until then, so apply the cluster on its own first:
+  `terraform apply -target=module.talos.capi_cluster.this`, then a full apply.
 - **`talos_version` is required and must be pinned.** This is checked on the
   variable instead of by a precondition on the Cluster. There is no `latest`
   default.
@@ -289,8 +305,16 @@ Cilium peers with the router directly, cluster-bootstrap's
 
 These are not covered yet:
 
-- **The v7 provider.** Everything above is the design; the open points the
-  example depends on are listed in the plan document named at the top.
+- **The v7 provider is not released.** It is built on the branch
+  `feat/cluster-node-pools-build`; nothing has been applied to talos with it.
+  The plan against talos is in
+  `docs/superpowers/specs/2026-12-03-talos-example-v7-plan.md` §3.1.
+- **Three control-plane values are not read back by the import:**
+  `control_plane.rollout.strategy`, the health check's
+  `remediation.enabled` and `stack.tinkerbell_talos.tinkerbell.address`. The
+  first plan shows them going from null to what the configuration says, and
+  the rollout change makes it warn that control-plane machines may be
+  replaced. They render what talos already runs, so no machine rolls.
 - **BMC readiness.** Nothing waits for the Hardware's `Contactable` condition.
 - **`topology_objects` output.** `capi_cluster` does not export the class's
   rendered manifests, so the multi-document YAML used as input to
@@ -448,10 +472,12 @@ operations reach the cluster through that.
 - **Secrets.** The UniFi credentials are a `manifests.secrets` entry of
   `capi_cluster.this`, the BMC Secrets go with the machines, and the first
   apply writes them over the live ones by server-side apply, with the same
-  values (the BMC passwords are write-only, so it sends them whatever state
-  holds). A state from an earlier revision of this module holds them as
-  `kubernetes_secret_v1` resources; drop those from the state before
-  planning, or the plan destroys the Secrets the cluster then owns:
+  values. The BMC passwords are write-only, so it sends them whatever state
+  holds, under the `.../credentials` field managers; the plan warning lists
+  each as `re-sends the BMC password in <namespace>/<secret>`. A state from
+  an earlier revision of this module holds them as `kubernetes_secret_v1`
+  resources; drop those from the state before planning, or the plan
+  destroys the Secrets the cluster then owns:
 
   ```sh
   terraform state rm 'module.talos.kubernetes_secret_v1.bmc_auth' 'module.talos.kubernetes_secret_v1.unifi_credentials'
@@ -465,7 +491,14 @@ operations reach the cluster through that.
   worker's BMC host (`talos-b8-ae-ed-7e-3f-6e`), which talos has wrong (a
   copy of `talos-b8-ae-ed-76-79-61`'s) and the first apply corrects. The
   install Task's reboot action, edited by hand on talos, is now the stack's
-  own.
+  own. Run against the build (2026-12-13, §3.1 of that document), the plan
+  also shows:
+  - each pool's warning `No connection recorded`, because the token does not
+    exist until this apply;
+  - the three control-plane values the import does not read back (see Gaps);
+  - `config_patches` as changed, only because the value is sensitive;
+  - `ip` removed on `talos-b8-ae-ed-76-79-61`, whose address CAPT claimed from
+    the pool. `ip` seeds only a new Hardware, so the live one is not touched.
 - **Field managers** (read 2026-12-03). This provider's v6 manager
   (`terraform-provider-capi`) owns the ClusterClass and its templates, the
   Cluster's topology fields, the install Task (whose reboot action

@@ -19,7 +19,8 @@ locals {
   # only the primary interface and the first disk are used, as before.
   #
   # The BMC password is write-only: it is in no plan or state, and the
-  # provider re-sends it when credentials_version changes. Redfish over
+  # provider re-sends it when credentials_version changes, under a field
+  # manager of its own so later applies leave it in the Secret. Redfish over
   # gofish with basic auth is the default protocol (KVM-class BMCs degrade
   # under bmclib's full provider gauntlet); a node whose provider_options
   # name intelAMT speaks Intel AMT, on the port its BMC entry gives.
