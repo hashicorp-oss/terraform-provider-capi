@@ -198,12 +198,22 @@ func (c *ObjectClient) getCore(
 	return obj, nil
 }
 
-// conflictOnlyWithAppliers reports whether err is a server-side-apply
-// conflict in which every conflicting manager is another tool's apply on the
-// object itself: the API server names such a manager as a bare quoted name,
-// and appends the subresource, or "using <version>" for an update, to any
-// other.
-func conflictOnlyWithAppliers(err error) bool {
+// storageMigrationManagers name the updates a provider's upgrade makes to
+// rewrite every stored object at a new API version (Tinkerbell v0.29 moves
+// Hardware, Templates and Workflows to v1alpha2 under
+// "tinkerbell-storage-migration"). Such a manager owns every field it
+// rewrote without meaning to keep any value, so it is no claim against an
+// apply.
+var storageMigrationManagers = map[string]bool{"tinkerbell-storage-migration": true}
+
+// conflictForceable reports whether err is a server-side-apply conflict an
+// apply may force past: every conflicting manager is a storage migration's
+// update on the object itself, or, when takingOver, another tool's apply on
+// the object itself. The API server names an apply's manager as a bare
+// quoted name and appends the subresource, or "using <version>" (and a
+// time) for an update, to any other; this provider's own managers are
+// never forced past.
+func conflictForceable(err error, takingOver bool) bool {
 	var status *apierrors.StatusError
 	if !apierrors.IsConflict(err) || !errors.As(err, &status) || status.ErrStatus.Details == nil {
 		return false
@@ -213,8 +223,20 @@ func conflictOnlyWithAppliers(err error) bool {
 		if cause.Type != meta_v1.CauseTypeFieldManagerConflict {
 			return false
 		}
-		manager, err := strconv.Unquote(strings.TrimPrefix(cause.Message, "conflict with "))
+		rest := strings.TrimPrefix(cause.Message, "conflict with ")
+		quoted, err := strconv.QuotedPrefix(rest)
+		if err != nil {
+			return false
+		}
+		manager, err := strconv.Unquote(quoted)
 		if err != nil || manager == "" || ownManager(manager) {
+			return false
+		}
+		tail := rest[len(quoted):]
+		switch {
+		case tail == "" && takingOver:
+		case strings.HasPrefix(tail, " using ") && storageMigrationManagers[manager]:
+		default:
 			return false
 		}
 		found = true
@@ -279,12 +301,12 @@ func (c *ObjectClient) Apply(
 		)
 	}
 	live, err := patch(force)
-	// Taking over (the first apply after an import) includes a field whose
-	// value this apply changes: the manager that applied it before would
-	// otherwise refuse the change. Only from managers that applied; a
-	// controller's update or one of this provider's own managers still
-	// conflicts.
-	if err != nil && !force && c.takeOver != nil && conflictOnlyWithAppliers(err) {
+	// A storage migration's ownership is no claim; and taking over (the
+	// first apply after an import) includes a field whose value this apply
+	// changes, which the manager that applied it before would otherwise
+	// refuse. Only from those managers: a controller's update or one of this
+	// provider's own managers still conflicts.
+	if err != nil && !force && conflictForceable(err, c.takeOver != nil) {
 		live, err = patch(true)
 	}
 	if err != nil {

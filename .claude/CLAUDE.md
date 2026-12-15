@@ -637,10 +637,14 @@ disk; after the move it is powered off and CAPT provisions it as a member.
   field it does not set (taking a whole foreign set would delete, say, a
   Hardware's user data on the next apply). The managedFields rewrite is a
   JSON patch with the resourceVersion. retried on a write conflict (8 attempts,
-  growing pause). In take-over mode an unforced `Apply` that conflicts only
-  with other tools' applies (`conflictOnlyWithAppliers`: the API server
-  names those as a bare quoted manager) is repeated with force, so a field
-  whose value the first update changes is taken too. capi_cluster and node groups (also on
+  growing pause). An unforced `Apply` that conflicts only
+  with a storage migration's update (`storageMigrationManagers`:
+  `tinkerbell-storage-migration`, which v0.29's upgrade leaves owning every
+  Hardware's bmc, interfaces, agent, platform and workflows) or, in
+  take-over mode, other tools' applies (`conflictForceable`: the API server
+  names an apply's manager bare, an update's with "using <version>") is
+  repeated with force, so a field whose value the update changes is taken
+  too. capi_cluster and node groups (also on
   delete) first re-apply the state (`AdoptCluster`, `adoptNodeGroup`) so a
   removal in that update takes effect.
 - **`capi_object` Read** projects live labels/annotations onto the configured

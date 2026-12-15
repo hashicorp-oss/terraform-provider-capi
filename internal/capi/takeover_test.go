@@ -616,3 +616,48 @@ func TestObjectClient_TakeOver_OutlastsRepeatedConflicts(t *testing.T) {
 		t.Errorf("conflicts = %d, taken = %v; want 5 and [terraform]", conflicts, taken)
 	}
 }
+
+// Tinkerbell v0.29's upgrade rewrites every stored object at v1alpha2 with
+// an update under "tinkerbell-storage-migration", which then owns every
+// field it rewrote. That ownership holds no value anyone means to keep: an
+// apply that conflicts with it alone takes the fields, after an import or
+// not. A controller's update beside it still conflicts.
+func TestObjectClient_ApplyForcesPastAStorageMigration(t *testing.T) {
+	ctx := context.Background()
+	obj := coOwnedCluster(t)
+	migration := `"tinkerbell-storage-migration" using tinkerbell.org/v1alpha2`
+	stamped := migration + ` at 2026-12-14T18:45:54Z`
+
+	for name, client := range map[string]func(*ObjectClient) *ObjectClient{
+		"an apply":             func(c *ObjectClient) *ObjectClient { return c },
+		"an apply taking over": func(c *ObjectClient) *ObjectClient { return c.WithTakeOver(&TakeOverReport{}) },
+	} {
+		for _, causes := range [][]string{{migration}, {stamped}} {
+			c, fake := newFakeObjectClient(t, coOwnedCluster(t))
+			forced := 0
+			applyConflicts(fake, &forced, causes...)
+			if _, err := client(c).Apply(ctx, obj, false); err != nil || forced != 1 {
+				t.Errorf(
+					"%s, %v: err = %v, forced = %d; want the fields taken",
+					name,
+					causes,
+					err,
+					forced,
+				)
+			}
+		}
+	}
+
+	for name, causes := range map[string][]string{
+		"beside a controller's update": {migration, `"capt-controller" using v1beta2`},
+		"beside another tool's apply":  {migration, `"kubectl"`},
+		"on a subresource":             {`"tinkerbell-storage-migration" with subresource "status"`},
+	} {
+		c, fake := newFakeObjectClient(t, coOwnedCluster(t))
+		forced := 0
+		applyConflicts(fake, &forced, causes...)
+		if _, err := c.Apply(ctx, obj, false); !apierrors.IsConflict(err) || forced != 0 {
+			t.Errorf("%s: err = %v, forced = %d; want the conflict", name, err, forced)
+		}
+	}
+}
