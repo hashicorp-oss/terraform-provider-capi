@@ -297,6 +297,10 @@ func v6TestSchema(ctx context.Context) schema.Schema {
 								"Addon providers, keyed by name (`helm`). An empty object installs the default release.",
 								providerMapConverged,
 							),
+							"installer": schema.StringAttribute{
+								MarkdownDescription: "What converges the providers: `clusterctl` or `operator`.",
+								Optional:            true,
+							},
 						},
 					},
 

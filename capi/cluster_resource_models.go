@@ -140,6 +140,9 @@ type providersModel struct {
 	ControlPlane   types.Map `tfsdk:"control_plane"`
 	IPAM           types.Map `tfsdk:"ipam"`
 	Addon          types.Map `tfsdk:"addon"`
+	// Installer is what converges the providers: "clusterctl" (null) or
+	// "operator" (Cluster API Operator provider objects).
+	Installer types.String `tfsdk:"installer"`
 }
 
 // managementBootstrapModel configures the transient bootstrap cluster.
@@ -633,6 +636,7 @@ func (data *clusterV6Model) providerMaps(ctx context.Context) []typedProviderMap
 		ControlPlane:   null,
 		IPAM:           null,
 		Addon:          null,
+		Installer:      types.StringNull(),
 	}
 	if mgmt, _ := extractManagement(
 		ctx,

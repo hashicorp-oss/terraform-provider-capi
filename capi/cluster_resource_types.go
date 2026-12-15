@@ -33,6 +33,7 @@ func providersAttrTypes() map[string]attr.Type {
 		"control_plane":  providerMapType(),
 		"ipam":           providerMapType(),
 		"addon":          providerMapType(),
+		"installer":      types.StringType,
 	}
 }
 

@@ -142,6 +142,11 @@ func (r *clusterResource) planWarnings(
 		rendered = append(rendered,
 			capi.TokenObjects(plan.Namespace.ValueString(), plan.Name.ValueString(), nil)...)
 	}
+	// The Cluster API Operator objects an operator-mode apply writes for the
+	// providers it adds or changes (an import's first apply: all of them).
+	if _, plan6, d := getV6(ctx, planned.Get); !d.HasError() {
+		rendered = append(rendered, operatorPlanObjects(ctx, state, plan6)...)
+	}
 	takeOver, _ := importPending(ctx, req.Private)
 	return clusterPlanWarnings(ctx, client, rendered, takeOver)
 }

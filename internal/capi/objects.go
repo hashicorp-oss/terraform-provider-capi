@@ -410,6 +410,34 @@ func (c *ObjectClient) List(
 	return list.Items, nil
 }
 
+// ListAllNamespaces lists objects of a kind across every namespace (a
+// cluster-scoped kind lists as List does). A missing kind lists nothing.
+func (c *ObjectClient) ListAllNamespaces(
+	ctx context.Context,
+	gvk schema.GroupVersionKind,
+	labelSelector string,
+) ([]unstructured.Unstructured, error) {
+	mapping, err := c.mapper.RESTMapping(gvk.GroupKind(), gvk.Version)
+	if c.retryMapping(err) {
+		mapping, err = c.mapper.RESTMapping(gvk.GroupKind(), gvk.Version)
+	}
+	if err != nil {
+		if meta.IsNoMatchError(err) {
+			return nil, nil
+		}
+		return nil, fmt.Errorf("resolving %s on %s: %w", gvk, c.cluster.Name, err)
+	}
+	list, err := c.dyn.Resource(mapping.Resource).List(
+		ctx, meta_v1.ListOptions{LabelSelector: labelSelector})
+	if err != nil {
+		if apierrors.IsNotFound(err) {
+			return nil, nil
+		}
+		return nil, fmt.Errorf("listing %s: %w", gvk.Kind, err)
+	}
+	return list.Items, nil
+}
+
 // Delete deletes one object with foreground propagation. A missing object
 // or kind is not an error.
 func (c *ObjectClient) Delete(

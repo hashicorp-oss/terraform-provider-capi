@@ -166,6 +166,14 @@ func (r *clusterResource) ModifyPlan(
 		return
 	}
 	plan := *pl6
+	if refusal := installerChangeRefusal(ctx, &state, &plan); refusal != "" {
+		resp.Diagnostics.AddAttributeError(
+			path.Root("providers").AtName("installer"),
+			"Provider installer cannot change",
+			refusal,
+		)
+		return
+	}
 	// An update is planned already (the configuration changed): phase,
 	// endpoint and CA certificate carry over unless this update sets them.
 	updating := !req.Plan.Raw.Equal(req.State.Raw)
@@ -554,6 +562,7 @@ func (r *clusterResource) run(
 		opts.RemovedProviders = capi.ProviderSet{}
 		opts.InitNoDefaults = true
 		opts.SelfManaged = false
+		opts.ProviderInstaller = providerInstallerKind(ctx, data)
 	case complete:
 		// The cluster manages itself: reach it through the credential the
 		// pivot captured, and converge its providers on management.providers.
@@ -570,6 +579,7 @@ func (r *clusterResource) run(
 		opts.UpgradeProviders = upgrade
 		opts.RemovedProviders = removed
 		opts.SkipInit = !added && len(upgrade) == 0 && removed.Empty()
+		opts.ProviderInstaller = providerInstallerKind(ctx, data)
 	default:
 		// A fresh self-managed create, or one resumed from the bootstrap
 		// cluster the last run left in place (or, after the move, from the
@@ -1096,6 +1106,7 @@ func (r *clusterResource) Delete(
 		set, d := uninstallSet(ctx, &data, adopted)
 		resp.Diagnostics.Append(d...)
 		deleteOpts.UninstallSet = set
+		deleteOpts.ProviderInstaller = providerInstallerKind(ctx, &data)
 	}
 
 	// A create that never moved management: whatever exists is on the

@@ -180,6 +180,9 @@ func (r *clusterResource) adoptProviders(
 	installer := r.installer
 	if installer == nil {
 		installer = capi.NewClusterctlInstaller("")
+		if providerInstallerKind(ctx, plan) == capi.InstallerOperator {
+			installer = capi.NewOperatorInstaller()
+		}
 	}
 	installed, err := installer.Installed(ctx, conn.Cluster)
 	if err != nil {

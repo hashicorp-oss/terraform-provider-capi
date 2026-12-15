@@ -346,6 +346,13 @@ func clusterSchemaV7(ctx context.Context) schema.Schema {
 						"Addon providers.",
 						providerMapConverged,
 					),
+					"installer": schema.StringAttribute{
+						MarkdownDescription: "What installs, upgrades and removes the providers on a running management cluster. `clusterctl` (the default): clusterctl init, upgrade apply and delete. `operator`: each entry becomes a Cluster API Operator provider object (`CoreProvider`, `BootstrapProvider`, ...: `operator.cluster.x-k8s.io/v1alpha2`) in the entry's `namespace` (default `capi-system` for the core provider, `<name>-<type>-system` for the others, the operator chart's convention), applied with server-side apply; the operator installs it and the apply waits until it reports the entry's version installed and `Ready`. The operator must already run on the cluster. `config_variables` and `secret_config_variables` go to a `<name>-<type>-variables` Secret (`configSecret`), `additional_manifests` to a ConfigMap (`additionalManifests`); clusterctl's global variables are not passed, so set feature gates through `manager.feature_gates`. A removed `ipam` or `addon` entry deletes its object, and the operator removes the provider. An imported cluster whose providers the operator runs adopts their objects on the first apply: an entry matching its object changes nothing. A create (or the resume of one) of a cluster that hosts itself installs with clusterctl and does not take `operator` yet. Changing the installer of a cluster whose providers are already listed is refused.",
+						Optional:            true,
+						Validators: []validator.String{
+							stringvalidator.OneOf("clusterctl", "operator"),
+						},
+					},
 				},
 			},
 			"management": schema.SingleNestedAttribute{

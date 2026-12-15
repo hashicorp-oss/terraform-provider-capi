@@ -388,6 +388,14 @@ func CheckAdoption(rendered []*unstructured.Unstructured, live *LiveCluster) err
 		if cc := byKind[schema.GroupKind{Group: clusterAPIGroup, Kind: "ClusterClass"}]; cc != nil &&
 			live.Class != nil {
 			for _, p := range classTemplatePaths(live.Class) {
+				// A worker class the cluster does not render is a node
+				// pool's (KeptWorkerEntries leaves those out): the
+				// cluster's apply leaves the entry alone, since
+				// machineDeployments is keyed by class, and the pool
+				// checks its own.
+				if p.worker != "" && !hasWorkerEntry(cc, p.worker) {
+					continue
+				}
 				want, got := readRef(cc.Object, p.path...), readRef(live.Class.Object, p.path...)
 				if p.worker != "" {
 					want = workerRef(cc, p.worker, p.path...)

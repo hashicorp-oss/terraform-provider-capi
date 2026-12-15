@@ -266,6 +266,12 @@ type CreateClusterOptions struct {
 	// management cluster installs exactly the providers it lists.
 	InitNoDefaults bool
 
+	// ProviderInstaller is what converges a running management cluster's
+	// providers (installs, upgrades, removals): clusterctl when empty.
+	// Providers on a bootstrap cluster, and on a cluster the pivot is
+	// about to move into, are always installed with clusterctl.
+	ProviderInstaller InstallerKind
+
 	// WaitForReady waits for the cluster to become ready.
 	WaitForReady bool
 
@@ -888,6 +894,9 @@ type DeleteClusterOptions struct {
 	// once the cluster is gone: those this cluster installed. Empty removes
 	// nothing.
 	UninstallSet ProviderSet
+
+	// ProviderInstaller removes UninstallSet: clusterctl when empty.
+	ProviderInstaller InstallerKind
 
 	// Checkpoint is the progress of an earlier, failed deletion of a
 	// self-managed cluster; the deletion records the move into it so the

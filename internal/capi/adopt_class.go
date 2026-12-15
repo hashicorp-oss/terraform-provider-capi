@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"reflect"
+	"slices"
 	"sort"
 	"strings"
 
@@ -84,6 +85,14 @@ func workerRef(cc *unstructured.Unstructured, class string, path ...string) *liv
 		}
 	}
 	return nil
+}
+
+// hasWorkerEntry reports whether cc has the worker class entry class.
+func hasWorkerEntry(cc *unstructured.Unstructured, class string) bool {
+	return slices.ContainsFunc(workerEntries(cc), func(w map[string]any) bool {
+		name, _, _ := unstructured.NestedString(w, "class")
+		return name == class
+	})
 }
 
 // readClass reads the ClusterClass a topology Cluster instantiates and every

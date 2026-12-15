@@ -5,6 +5,7 @@ package capi
 
 import (
 	"context"
+	"slices"
 	"strings"
 	"testing"
 
@@ -227,6 +228,64 @@ func TestCheckAdoption_TopologyTemplateRefs(t *testing.T) {
 	err = CheckAdoption(render(opts), live)
 	if err == nil || !strings.Contains(err.Error(), liveNames[RoleControlPlaneTemplate]) {
 		t.Fatalf("err = %v, want one naming the live control-plane template", err)
+	}
+}
+
+// A worker class the cluster does not render is a node pool's
+// (KeptWorkerEntries): the first update after an import neither compares
+// nor re-points it. A worker class it renders is still compared.
+func TestCheckAdoption_SkipsPoolWorkerClasses(t *testing.T) {
+	live, liveNames := liveTalosClass(t, nil)
+	gen := NewManifestGenerator(staticKindResolver{talosCatalog(t)})
+	opts := classOptions()
+	opts.Recorded = map[string]RecordedTemplate{}
+	in, err := live.Inputs()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for role, rec := range in.Recorded {
+		opts.Recorded[role] = rec
+	}
+	out, err := gen.Render(context.Background(), &Cluster{}, opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	objs, err := DecodeDocuments(out.Manifest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var class *unstructured.Unstructured
+	for _, o := range objs {
+		if o.GetKind() == "ClusterClass" {
+			class = o
+		}
+	}
+	if class == nil || !hasWorkerEntry(class, "gpu") {
+		t.Fatal("the rendered class has no gpu worker class")
+	}
+	mds, _, _ := unstructured.NestedSlice(class.Object, "spec", "workers", "machineDeployments")
+	withGPU := slices.Clone(mds)
+	mds = slices.DeleteFunc(mds, func(item any) bool {
+		md, _ := item.(map[string]any)
+		return md["class"] == "gpu"
+	})
+	_ = unstructured.SetNestedSlice(class.Object, mds, "spec", "workers", "machineDeployments")
+	if err := CheckAdoption(objs, live); err != nil {
+		t.Fatalf("a pool's worker class failed the adoption: %v", err)
+	}
+
+	_ = unstructured.SetNestedSlice(class.Object, withGPU, "spec", "workers", "machineDeployments")
+	delete(opts.Recorded, RoleWorkerMachine("gpu"))
+	out, err = gen.Render(context.Background(), &Cluster{}, opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if objs, err = DecodeDocuments(out.Manifest); err != nil {
+		t.Fatal(err)
+	}
+	err = CheckAdoption(objs, live)
+	if err == nil || !strings.Contains(err.Error(), liveNames[RoleWorkerMachine("gpu")]) {
+		t.Fatalf("err = %v, want one naming the live gpu machine template", err)
 	}
 }
 

@@ -445,6 +445,16 @@ func (r *clusterResource) validateLifecycleConfigFor(
 	mgmt, d := extractManagement(ctx, data)
 	diags.Append(d...)
 	selfManaged := mgmt != nil && mgmt.SelfManaged.ValueBool()
+	if selfManaged && bootstrap && providerInstallerKind(ctx, data) == capi.InstallerOperator {
+		diags.AddAttributeError(
+			path.Root("providers").AtName("installer"),
+			"Invalid management configuration",
+			"providers.installer = \"operator\" converges the providers of a running cluster; the create of a cluster "+
+				"that hosts itself (or the resume of one) installs them with clusterctl, on its bootstrap and on the cluster "+
+				"before the move. Leave installer unset until the create has finished.",
+		)
+		return
+	}
 	if selfManaged && bootstrap && data.Class.IsNull() &&
 		len(names[capi.ProviderTypeInfrastructure]) != 1 {
 		diags.AddError(

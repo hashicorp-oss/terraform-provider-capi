@@ -47,6 +47,7 @@ import (
 type Manager struct {
 	bootstrapper  Bootstrapper
 	installer     Installer
+	operator      Installer
 	generator     ManifestGenerator
 	applier       Applier
 	mover         Mover
@@ -101,6 +102,21 @@ func WithBootstrapper(b Bootstrapper) ManagerOption {
 // WithInstaller sets the installer implementation.
 func WithInstaller(i Installer) ManagerOption {
 	return func(m *Manager) { m.installer = i }
+}
+
+// WithOperatorInstaller sets the installer used for InstallerOperator.
+func WithOperatorInstaller(i Installer) ManagerOption {
+	return func(m *Manager) { m.operator = i }
+}
+
+// providerInstaller is the installer that converges a running management
+// cluster's providers for kind: the operator's for InstallerOperator,
+// clusterctl otherwise.
+func (m *Manager) providerInstaller(kind InstallerKind) Installer {
+	if kind == InstallerOperator {
+		return m.operator
+	}
+	return m.installer
 }
 
 // WithManifestGenerator sets the manifest generator implementation.
@@ -178,6 +194,7 @@ func NewManager(opts ...ManagerOption) *Manager {
 	m := &Manager{
 		bootstrapper:  NewKindBootstrapper(),
 		installer:     NewClusterctlInstaller(configPath),
+		operator:      NewOperatorInstaller(),
 		generator:     NewManifestGenerator(NewCRDKindResolver()),
 		applier:       applier,
 		secrets:       applier,
@@ -862,7 +879,12 @@ func (m *Manager) reconcileProviders(
 ) error {
 	m.logger.Info(ctx, fmt.Sprintf("Installing CAPI providers on %s", mgmtCluster.Name))
 	variables := initVariables(opts)
-	if err := m.installer.Init(
+	installer := m.providerInstaller(opts.ProviderInstaller)
+	how := "clusterctl"
+	if opts.ProviderInstaller == InstallerOperator {
+		how = "Cluster API Operator"
+	}
+	if err := installer.Init(
 		ctx,
 		mgmtCluster,
 		InitOptions{
@@ -879,7 +901,8 @@ func (m *Manager) reconcileProviders(
 		op.Eventf(
 			EventNormal,
 			"ProvidersInstalled",
-			"clusterctl init on %s for %s",
+			"%s init on %s for %s",
+			how,
 			mgmtCluster.Name,
 			providerList(keys),
 		)
@@ -895,13 +918,14 @@ func (m *Manager) reconcileProviders(
 			Targets:   opts.UpgradeProviders,
 			Variables: variables,
 		}
-		if err := m.installer.Upgrade(ctx, mgmtCluster, up); err != nil {
+		if err := installer.Upgrade(ctx, mgmtCluster, up); err != nil {
 			return fmt.Errorf("upgrading CAPI providers: %w", err)
 		}
 		op.Eventf(
 			EventNormal,
 			"ProvidersUpgraded",
-			"clusterctl upgrade apply on %s for %s",
+			"%s upgrade on %s for %s",
+			how,
 			mgmtCluster.Name,
 			providerList(opts.UpgradeProviders),
 		)
@@ -911,7 +935,7 @@ func (m *Manager) reconcileProviders(
 			opts.RemovedProviders.Keys(),
 			mgmtCluster.Name),
 		)
-		if err := m.installer.Uninstall(
+		if err := installer.Uninstall(
 			ctx,
 			mgmtCluster,
 			UninstallOptions{Providers: opts.RemovedProviders},
@@ -921,7 +945,8 @@ func (m *Manager) reconcileProviders(
 		op.Eventf(
 			EventNormal,
 			"ProvidersRemoved",
-			"clusterctl delete on %s for %s",
+			"%s delete on %s for %s",
+			how,
 			mgmtCluster.Name,
 			providerList(opts.RemovedProviders.Keys()),
 		)
@@ -987,7 +1012,7 @@ func (m *Manager) DeleteCluster(ctx context.Context, opts DeleteClusterOptions) 
 				opts.UninstallSet.Keys(),
 				mgmtCluster.Name),
 			)
-			if err := m.installer.Uninstall(
+			if err := m.providerInstaller(opts.ProviderInstaller).Uninstall(
 				ctx,
 				mgmtCluster,
 				UninstallOptions{Providers: opts.UninstallSet},
