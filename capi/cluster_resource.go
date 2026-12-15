@@ -394,7 +394,9 @@ func (r *clusterResource) Update(
 	ctx, cancel := context.WithTimeout(ctx, updateTimeout)
 	defer cancel()
 
-	r.validateLifecycleConfig(ctx, &plan, &resp.Diagnostics)
+	// An imported self-hosted cluster (providers left to Cluster API
+	// Operator) or a finished create installs no providers.
+	r.validateLifecycleConfigFor(ctx, &plan, bootstrapAhead(ctx, &state), &resp.Diagnostics)
 	if resp.Diagnostics.HasError() {
 		return
 	}

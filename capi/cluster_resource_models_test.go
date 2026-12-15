@@ -1160,3 +1160,62 @@ func TestBuildCreateOptions_NullSpecMembersReachTheMerge(t *testing.T) {
 		t.Errorf("control_plane.spec = %#v, want controlplane kept as nil", opts.ControlPlane.Spec)
 	}
 }
+
+// An imported self-hosted cluster (talos: no management, providers left to
+// Cluster API Operator) updates without management.providers: its create is
+// done, so nothing installs providers. A create, or the resume of one that
+// stopped short of ready, still needs the infrastructure provider.
+func TestValidateLifecycleConfig_FinishedSelfHostedNeedsNoProviders(t *testing.T) {
+	ctx := context.Background()
+	talosImportCluster(t, nil)
+	m, _, diags := importClusterViaServer(t)
+	if hasError(diags) {
+		t.Fatalf("import failed:\n%s", diagText(diags))
+	}
+	data, d := v6FromV7(ctx, &m)
+	if d.HasError() {
+		t.Fatal(d)
+	}
+	if !bootstrapAhead(ctx, nil) {
+		t.Error("a create has its bootstrap ahead")
+	}
+	if bootstrapAhead(ctx, data) {
+		t.Errorf("the imported cluster (phase %s) has no bootstrap ahead", m.Phase)
+	}
+	var after diag.Diagnostics
+	(&clusterResource{}).validateLifecycleConfigFor(ctx, data, bootstrapAhead(ctx, data), &after)
+	if after.HasError() {
+		t.Errorf("the imported self-hosted cluster's update was refused: %v", after)
+	}
+	resumed := *data
+	resumed.Status = statusWithPhase(t, ctx, data, capi.PhaseInitialized)
+	if !bootstrapAhead(ctx, &resumed) {
+		t.Error("a create stopped at initialized has its bootstrap ahead")
+	}
+	var create diag.Diagnostics
+	(&clusterResource{}).validateLifecycleConfigFor(ctx, data, true, &create)
+	if !hasErrorContaining(create, "exactly one provider") {
+		t.Errorf("a self-hosted create without providers must be refused: %v", create)
+	}
+}
+
+// statusWithPhase is data's status with its phase replaced.
+func statusWithPhase(
+	t *testing.T,
+	ctx context.Context,
+	data *clusterV6Model,
+	phase capi.Phase,
+) types.Object {
+	t.Helper()
+	attrs := data.Status.Attributes()
+	out := make(map[string]attr.Value, len(attrs))
+	for k, v := range attrs {
+		out[k] = v
+	}
+	out["phase"] = types.StringValue(string(phase))
+	obj, d := types.ObjectValue(data.Status.AttributeTypes(ctx), out)
+	if d.HasError() {
+		t.Fatal(d)
+	}
+	return obj
+}

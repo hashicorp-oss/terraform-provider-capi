@@ -91,6 +91,7 @@ All notable changes to this project will be documented in this file.
 
 ### 🐛 Bug Fixes
 
+- **An imported self-hosted cluster updates without `providers`.** The first apply after importing a cluster that manages itself, with its providers left to Cluster API Operator, failed with "management.providers.infrastructure must contain exactly one provider for a self-managed cluster, got 0." That provider is now required only while a bootstrap is ahead: a create, or the resume of one that stopped short of the pivot.
 - **The pivot's handover waits on v1alpha2 Workflows**: a Workflow is running until its `Succeeded` condition is True or False. v1alpha1's `status.state` is read only where v1alpha2 is not served (Tinkerbell before v0.28).
 - **A BMC password stays in its Secret.** The password is write-only and sent only when `credentials_version` changes; it was part of the machine's own server-side apply, so the next apply that did not send it deleted it. It is now applied under a manager of its own (`<manager>/credentials`).
 - **`deletion_protection` unset refuses to destroy or replace a cluster that hosts itself once its create has finished**, as documented.

@@ -402,12 +402,32 @@ var supportedInfrastructure = map[string]struct{}{
 	"aws": {}, "azure": {}, "docker": {}, "openstack": {}, "tinkerbell": {}, "vsphere": {},
 }
 
-// validateLifecycleConfig checks what the schema cannot: the provider maps
-// of a self-managed cluster, the infrastructure provider, the inventory
-// against the control plane size, and the bootstrap configuration.
+// validateLifecycleConfig validates a create (validateLifecycleConfigFor),
+// whose bootstrap is ahead.
 func (r *clusterResource) validateLifecycleConfig(
 	ctx context.Context,
 	data *clusterV6Model,
+	diags *diag.Diagnostics,
+) {
+	r.validateLifecycleConfigFor(ctx, data, true, diags)
+}
+
+// bootstrapAhead reports that an apply over state may still bootstrap the
+// cluster: a create (no state), or the resume of a self-managed create that
+// stopped short of the pivot's tail. An imported self-hosted cluster, or one
+// whose create finished, installs no providers again.
+func bootstrapAhead(ctx context.Context, state *clusterV6Model) bool {
+	return state == nil || !pivotComplete(extractStatus(ctx, state))
+}
+
+// validateLifecycleConfigFor checks what the schema cannot: the provider
+// maps of a self-managed cluster, the infrastructure provider (only while
+// its bootstrap is ahead: clusterctl installs it there), the inventory
+// against the control plane size, and the bootstrap configuration.
+func (r *clusterResource) validateLifecycleConfigFor(
+	ctx context.Context,
+	data *clusterV6Model,
+	bootstrap bool,
 	diags *diag.Diagnostics,
 ) {
 	names := map[capi.ProviderType][]string{}
@@ -425,7 +445,8 @@ func (r *clusterResource) validateLifecycleConfig(
 	mgmt, d := extractManagement(ctx, data)
 	diags.Append(d...)
 	selfManaged := mgmt != nil && mgmt.SelfManaged.ValueBool()
-	if selfManaged && data.Class.IsNull() && len(names[capi.ProviderTypeInfrastructure]) != 1 {
+	if selfManaged && bootstrap && data.Class.IsNull() &&
+		len(names[capi.ProviderTypeInfrastructure]) != 1 {
 		diags.AddError(
 			"Invalid management configuration",
 			fmt.Sprintf(
