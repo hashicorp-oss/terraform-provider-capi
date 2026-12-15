@@ -163,11 +163,12 @@ func warningText(t *testing.T, diags diag.Diagnostics) string {
 func TestClusterPlanWarnings_TalosFirstApply(t *testing.T) {
 	client, rendered := talosFirstApply(t)
 	text := warningText(t, clusterPlanWarnings(context.Background(), client, rendered, true))
+	// The live worker classes stand in for the placeholder: no worker class
+	// and none of its templates are added.
+	if strings.Contains(text, capi.PlaceholderWorkerClass) {
+		t.Errorf("warning names the placeholder beside the live worker classes:\n%s", text)
+	}
 	for _, want := range []string{
-		// The placeholder and its two templates.
-		"worker class " + capi.PlaceholderWorkerClass,
-		"TinkerbellMachineTemplate tinkerbell/talos-" + capi.PlaceholderWorkerClass + "-",
-		"TalosConfigTemplate tinkerbell/talos-" + capi.PlaceholderWorkerClass + "-",
 		// The "*" selectors.
 		`"*"`,
 		// The token objects.

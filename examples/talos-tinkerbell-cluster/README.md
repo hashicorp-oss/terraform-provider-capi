@@ -215,7 +215,7 @@ Cilium peers with the router directly, cluster-bootstrap's
 
 | cluster-bootstrap (`kubectl_manifest` unless noted) | Here |
 | --- | --- |
-| `ClusterClass` with 5 variables and 5 patches, deletion and health checks | rendered by `capi_cluster.this` from `stack.tinkerbell_talos`; each worker class entry by its `capi_node_pool`, beside one placeholder worker class the cluster keeps (design §5.2) |
+| `ClusterClass` with 5 variables and 5 patches, deletion and health checks | rendered by `capi_cluster.this` from `stack.tinkerbell_talos`; each worker class entry by its `capi_node_pool`; the cluster adds a placeholder worker class only while the class has no other (design §5.3) |
 | `TinkerbellClusterTemplate`, `TalosControlPlaneTemplate`, control-plane `TinkerbellMachineTemplate` | rendered by `capi_cluster.this` (`control_plane.rollout`, `addresses`; CACPPT's remediation defaults) |
 | worker `TinkerbellMachineTemplate` and `TalosConfigTemplate` per deployment | rendered by `capi_node_pool.worker[*]` (`variant`, `allow_discovered`) |
 | `Cluster` with `spec.topology` and inline `workers.machineDeployments` | `capi_cluster.this` (the topology variables) and one entry per `capi_node_pool.worker[*]` |
@@ -497,8 +497,9 @@ operations reach the cluster through that.
   ```
 - **What the first plan shows.** The plan document named at the top derives
   it and checks it against live talos (2026-12-03). In short: 4 to import;
-  `capi_cluster.this` changes in place, because its first apply adds the
-  placeholder worker class and creates the scoped token, so `ref` is unknown;
+  `capi_cluster.this` changes in place, because its first apply creates the
+  scoped token (the live worker classes stand in for the placeholder worker
+  class, which it does not add), so `ref` is unknown;
   every pool records the new `ref`; no template is renamed and no machine
   rolls. Every value this module passes matched the live objects except one
   worker's BMC host (`talos-b8-ae-ed-7e-3f-6e`), which talos has wrong (a

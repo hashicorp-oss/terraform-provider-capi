@@ -387,10 +387,9 @@ func (m *Manager) CreateCluster(
 	if err != nil {
 		return fail(fmt.Errorf("generating cluster manifest: %w", err))
 	}
-	// The live class's worker classes no pool has claimed stay (B1).
-	if generated.Manifest, err = m.keepWorkerEntries(
-		ctx, mgmtCluster, generated.Manifest,
-	); err != nil {
+	// The live class's worker classes no pool has claimed stay (B1); the
+	// placeholder goes once the class has another worker class.
+	if err := m.keepWorkerEntries(ctx, mgmtCluster, generated); err != nil {
 		return fail(fmt.Errorf("keeping the class's worker classes: %w", err))
 	}
 
@@ -2101,9 +2100,8 @@ func (m *Manager) RenderCluster(
 	if err != nil {
 		return nil, fmt.Errorf("rendering cluster %s: %w", opts.Name, err)
 	}
-	manifest, err := m.keepWorkerEntries(ctx, mgmt, generated.Manifest)
-	if err != nil {
+	if err := m.keepWorkerEntries(ctx, mgmt, generated); err != nil {
 		return nil, fmt.Errorf("keeping the class's worker classes: %w", err)
 	}
-	return DecodeDocuments(manifest)
+	return DecodeDocuments(generated.Manifest)
 }

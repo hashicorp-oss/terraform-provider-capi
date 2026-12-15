@@ -54,6 +54,11 @@ provider block names no cluster. Current design (v7, typed stacks and
   under its own field manager; `class` (defaults to `name`), `variant`,
   `allow_discovered`, `talos.config_patches`, `replicas` or `autoscaling
   {min, max}`, `rollout`, `overrides`, computed `object_name`.
+  The placeholder worker class `capi-placeholder` is on the class only while
+  it has no other worker class: `keepWorkerEntries` drops it (entry,
+  templates, recorded roles) beside a live worker class, a pool's apply
+  removes it (`ObjectClient.RemoveWorkerEntry`, `removePlaceholder`), the
+  last pool's delete swaps its entry for it (`RenderPlaceholderClass`).
   `ResourceWithMoveState` accepts `capi_machine_deployment` states v1..v2
   (`node_pool_move.go`: v1 is decoded with the v2 schema); Read of a pool
   imported before the token exists keeps state. Delete waits for the

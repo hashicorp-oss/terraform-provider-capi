@@ -127,8 +127,11 @@ func (d Deletion) Render() map[string]any {
 // cluster itself. The ClusterClass webhook refuses a worker patch selector
 // that matches no worker class, "*" included (proofs report §2), so the
 // placeholder keeps the stack's "*" patches matched while the cluster has no
-// pool. No topology entry uses it, so it never has a machine, and
-// capi_node_pool refuses its name.
+// pool. The class carries it only then: the cluster's apply leaves it out
+// beside any other worker class (keepWorkerEntries), a pool's apply removes
+// it (ObjectClient.RemoveWorkerEntry) and the last pool's delete puts it back
+// (RenderPlaceholderClass). No topology entry uses it, so it never has a
+// machine, and capi_node_pool refuses its name.
 const PlaceholderWorkerClass = "capi-placeholder"
 
 // PoolSpec is a pool's worker class: the boards it selects (a stack that

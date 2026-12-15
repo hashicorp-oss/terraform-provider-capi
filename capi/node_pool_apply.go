@@ -309,13 +309,17 @@ func (r *nodePoolResource) apply(
 	classPatch.Object["spec"] = map[string]any{
 		"workers": map[string]any{"machineDeployments": []any{rendered.Entry}},
 	}
-	if _, err := pool.Apply(ctx, classPatch, false); err != nil {
+	applied, err := pool.Apply(ctx, classPatch, false)
+	if err != nil {
 		return "", fmt.Errorf("applying worker class %s: %w", in.Spec.Class, err)
 	}
 	if _, err := client.ReleaseEntry(
 		ctx, live.classGVK, live.class.GetNamespace(), live.class.GetName(),
 		capi.DefaultFieldManager, classEntryPath(in.Spec.Class),
 	); err != nil {
+		return "", err
+	}
+	if err := removePlaceholder(ctx, client, live.catalog, applied); err != nil {
 		return "", err
 	}
 
@@ -383,6 +387,29 @@ func (r *nodePoolResource) apply(
 		return "", err
 	}
 	return md.GetName(), nil
+}
+
+// removePlaceholder removes the stack's placeholder worker class from class
+// now that it holds a pool's: the placeholder only keeps the stack's "*"
+// worker patches matched while the class has no other worker class (left by
+// the cluster's create or by the last pool's delete). Its templates go when
+// nothing else uses them; one that cannot go yet only lingers.
+func removePlaceholder(
+	ctx context.Context,
+	client *capi.ObjectClient,
+	catalog *capi.KindCatalog,
+	class *unstructured.Unstructured,
+) error {
+	refs, err := client.RemoveWorkerEntry(ctx, class, capi.PlaceholderWorkerClass)
+	if err != nil || len(refs) == 0 {
+		return err
+	}
+	var templates []capi.RecordedTemplate
+	for _, ref := range refs {
+		templates = appendTemplateRef(templates, ref)
+	}
+	_, _ = capi.CollectRetiredTemplates(ctx, client, catalog, class.GetNamespace(), templates)
+	return nil
 }
 
 // applyPoolMachines applies each machine's BMC Secret and Hardware; only a

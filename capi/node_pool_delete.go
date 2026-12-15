@@ -89,7 +89,7 @@ func (r *nodePoolResource) delete(
 			for _, ref := range capi.ClassEntryTemplateRefs(class, in.Spec.Class) {
 				templates = appendTemplateRef(templates, ref)
 			}
-			if err := removeClassEntry(ctx, client, pool, class, in.Spec.Class); err != nil {
+			if err := removeClassEntry(ctx, client, pool, in, class); err != nil {
 				return err
 			}
 		}
@@ -183,15 +183,42 @@ func poolClassOf(
 }
 
 // removeClassEntry removes the pool's worker class entry as
-// removeTopologyEntry removes its topology entry.
+// removeTopologyEntry removes its topology entry. The last worker class
+// leaves the stack's placeholder in its place, in the same apply: the
+// ClusterClass webhook refuses the stack's "*" worker patches on a class
+// with no worker class.
 func removeClassEntry(
 	ctx context.Context,
 	client, pool *capi.ObjectClient,
+	in nodePoolInputs,
 	class *unstructured.Unstructured,
-	className string,
 ) error {
+	className := in.Spec.Class
 	if !hasClassEntry(class, className) {
 		return nil
+	}
+	entries := []any{}
+	if lastWorkerClass(class, className) {
+		live, err := readPoolCluster(ctx, client, in.Namespace, in.Cluster)
+		if err != nil {
+			return err
+		}
+		placeholder, err := capi.RenderPlaceholderClass(
+			ctx,
+			live.catalog,
+			live.stack,
+			live.stackCtx,
+		)
+		if err != nil {
+			return fmt.Errorf("rendering the placeholder worker class: %w", err)
+		}
+		for i := range placeholder.Templates {
+			if _, err := pool.Apply(ctx, &placeholder.Templates[i], false); err != nil {
+				return fmt.Errorf("applying %s %s: %w", placeholder.Templates[i].GetKind(),
+					placeholder.Templates[i].GetName(), err)
+			}
+		}
+		entries = append(entries, placeholder.Entry)
 	}
 	gvk := class.GroupVersionKind()
 	if _, err := client.ReleaseEntry(
@@ -202,12 +229,23 @@ func removeClassEntry(
 	}
 	patch := newObject(gvk, class.GetNamespace(), class.GetName(), nil, nil)
 	patch.Object["spec"] = map[string]any{
-		"workers": map[string]any{"machineDeployments": []any{}},
+		"workers": map[string]any{"machineDeployments": entries},
 	}
 	if _, err := pool.Apply(ctx, patch, false); err != nil {
 		return fmt.Errorf("removing worker class %s: %w", className, err)
 	}
 	return nil
+}
+
+// lastWorkerClass reports that className is class's only worker class.
+func lastWorkerClass(class *unstructured.Unstructured, className string) bool {
+	mds, _, _ := unstructured.NestedSlice(class.Object, "spec", "workers", "machineDeployments")
+	for _, md := range mds {
+		if m, ok := md.(map[string]any); ok && m["class"] != className {
+			return false
+		}
+	}
+	return true
 }
 
 func hasClassEntry(class *unstructured.Unstructured, className string) bool {

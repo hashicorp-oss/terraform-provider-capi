@@ -563,3 +563,62 @@ func appliedFieldSet(v any) map[string]any {
 	}
 	return out
 }
+
+// A pool's apply removes the placeholder its class makes redundant (left by
+// the cluster's create or by the last pool's delete), with the templates
+// only the placeholder used.
+func TestNodePoolApply_RemovesThePlaceholder(t *testing.T) {
+	client, _, fake := talosPoolClient(t)
+	editClassEntries(t, fake, func(entries []any) []any {
+		return append(entries, map[string]any{
+			"class": capi.PlaceholderWorkerClass,
+			"infrastructure": map[string]any{"templateRef": map[string]any{
+				"apiVersion": "infrastructure.cluster.x-k8s.io/v1beta2",
+				"kind":       "TinkerbellMachineTemplate",
+				"name":       "talos-capi-placeholder-aaaa",
+			}},
+			"bootstrap": map[string]any{"templateRef": map[string]any{
+				"apiVersion": "bootstrap.cluster.x-k8s.io/v1beta1",
+				"kind":       "TalosConfigTemplate",
+				"name":       "talos-capi-placeholder-bbbb",
+			}},
+		})
+	})
+	placeholderTemplates := map[schema.GroupVersionResource]string{
+		{Group: "infrastructure.cluster.x-k8s.io", Version: "v1beta2", Resource: "tinkerbellmachinetemplates"}: "talos-capi-placeholder-aaaa",
+		{Group: "bootstrap.cluster.x-k8s.io", Version: "v1beta1", Resource: "talosconfigtemplates"}:            "talos-capi-placeholder-bbbb",
+	}
+	for gvr, name := range placeholderTemplates {
+		tmpl := &unstructured.Unstructured{Object: map[string]any{"spec": map[string]any{}}}
+		tmpl.SetAPIVersion(gvr.GroupVersion().String())
+		tmpl.SetKind(map[string]string{
+			"tinkerbellmachinetemplates": "TinkerbellMachineTemplate",
+			"talosconfigtemplates":       "TalosConfigTemplate",
+		}[gvr.Resource])
+		tmpl.SetNamespace("tinkerbell")
+		tmpl.SetName(name)
+		if err := fake.Tracker().Create(gvr, tmpl, "tinkerbell"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := (&nodePoolResource{}).apply(
+		context.Background(), client, amd64PoolInputs(), &templateRecord{}, nil,
+	); err != nil {
+		t.Fatal(err)
+	}
+	stored, err := fake.Tracker().Get(gvrClusterClass, "tinkerbell", "talos")
+	if err != nil {
+		t.Fatal(err)
+	}
+	class, _ := stored.(*unstructured.Unstructured)
+	for _, e := range entriesOf(class, "spec", "workers", "machineDeployments") {
+		if entryField(e, "class") == capi.PlaceholderWorkerClass {
+			t.Error("the placeholder stays beside the pool's worker class")
+		}
+	}
+	for gvr, name := range placeholderTemplates {
+		if _, err := fake.Tracker().Get(gvr, "tinkerbell", name); !apierrors.IsNotFound(err) {
+			t.Errorf("%s %s: err = %v, want it deleted", gvr.Resource, name, err)
+		}
+	}
+}

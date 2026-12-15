@@ -112,7 +112,9 @@ func (m *MockInstaller) Init(ctx context.Context, cluster *Cluster, opts InitOpt
 
 // MockManifestGenerator is a test double for the ManifestGenerator interface.
 type MockManifestGenerator struct {
-	GenerateFunc  func(ctx context.Context, cluster *Cluster, opts GenerateOptions) ([]byte, error)
+	GenerateFunc func(ctx context.Context, cluster *Cluster, opts GenerateOptions) ([]byte, error)
+	// Templates are the templates a GenerateFunc manifest names, by role.
+	Templates     map[string]RecordedTemplate
 	GenerateCalls []struct {
 		Cluster *Cluster
 		Opts    GenerateOptions
@@ -130,7 +132,7 @@ func (m *MockManifestGenerator) Render(
 	}{cluster, opts})
 	if m.GenerateFunc != nil {
 		out, err := m.GenerateFunc(ctx, cluster, opts)
-		return &Generated{Manifest: out}, err
+		return &Generated{Manifest: out, Templates: m.Templates}, err
 	}
 	return &Generated{Manifest: []byte(
 		"apiVersion: cluster.x-k8s.io/v1beta1\nkind: Cluster\nmetadata:\n  name: test\n",

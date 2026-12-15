@@ -758,7 +758,8 @@ func TestClusterResource_AdoptImportedStack(t *testing.T) {
 		}
 	}
 	slices.Sort(classes)
-	want := []string{"amd64", "amd64_amd", "amd64_intel", capi.PlaceholderWorkerClass}
+	// The live worker classes stand in for the placeholder.
+	want := []string{"amd64", "amd64_amd", "amd64_intel"}
 	slices.Sort(want)
 	if !slices.Equal(classes, want) {
 		t.Errorf("re-applied class carries worker classes %v, want %v", classes, want)

@@ -37,11 +37,12 @@ var (
 	gvrSecret = schema.GroupVersionResource{Version: "v1", Resource: "secrets"}
 )
 
-// removeOnEmptyApply makes an apply of an empty worker list by the pool's
-// manager remove the pool's entry, as server-side apply does for the list
+// removeOnEmptyApply makes an apply of an empty worker list by the amd64
+// pool's manager remove the pool's entry, as server-side apply does for the list
 // item that manager alone owns; the topology controller then deletes the
 // realised MachineDeployment.
-func removeOnEmptyApply(fake *dynamicfake.FakeDynamicClient, pool string) {
+func removeOnEmptyApply(fake *dynamicfake.FakeDynamicClient) {
+	const pool = "amd64"
 	fake.PrependReactor("patch", "*", func(action k8stesting.Action) (bool, runtime.Object, error) {
 		pa, ok := action.(k8stesting.PatchActionImpl)
 		if !ok || pa.GetPatchType() != k8stypes.ApplyPatchType {
@@ -155,7 +156,7 @@ func indexOf(t *testing.T, list []string, prefix string) int {
 
 func TestNodePoolDelete_Order(t *testing.T) {
 	client, _, fake := talosPoolClient(t)
-	removeOnEmptyApply(fake, "amd64")
+	removeOnEmptyApply(fake)
 	poolHardware(t, fake, "talos-x", nodePoolFieldManager("amd64"))
 	in := amd64PoolInputs()
 	in.Machines = []capi.StackMachine{{Name: "talos-x", MAC: "aa:bb:cc:dd:ee:ff"}}
@@ -193,7 +194,7 @@ func TestNodePoolDelete_Order(t *testing.T) {
 // deleted, by a pool's delete and by an update that drops the machine.
 func TestNodePool_DeleteSkipsHardwareAnotherPoolOwns(t *testing.T) {
 	client, _, fake := talosPoolClient(t)
-	removeOnEmptyApply(fake, "amd64")
+	removeOnEmptyApply(fake)
 	poolHardware(t, fake, "talos-x", nodePoolFieldManager("amd64"), nodePoolFieldManager("b"))
 	in := amd64PoolInputs()
 	in.Machines = []capi.StackMachine{{Name: "talos-x", MAC: "aa:bb:cc:dd:ee:ff"}}
@@ -291,5 +292,116 @@ func TestNodePool_UpdateKeepsClaimedHardware(t *testing.T) {
 	}
 	if len(poolAppliesOf(*applies, "Cluster")) == 0 {
 		t.Error("the topology entry was not applied before the machines were removed")
+	}
+}
+
+var gvrClusterClass = schema.GroupVersionResource{
+	Group:    "cluster.x-k8s.io",
+	Version:  "v1beta2",
+	Resource: "clusterclasss",
+}
+
+// editClassEntries rewrites the worker class entries of the fixture's
+// ClusterClass talos.
+func editClassEntries(
+	t *testing.T,
+	fake *dynamicfake.FakeDynamicClient,
+	edit func([]any) []any,
+) {
+	t.Helper()
+	stored, err := fake.Tracker().Get(gvrClusterClass, "tinkerbell", "talos")
+	if err != nil {
+		t.Fatal(err)
+	}
+	class, _ := stored.(*unstructured.Unstructured)
+	entries, _, _ := unstructured.NestedSlice(class.Object, "spec", "workers", "machineDeployments")
+	if err := unstructured.SetNestedSlice(
+		class.Object, edit(entries), "spec", "workers", "machineDeployments",
+	); err != nil {
+		t.Fatal(err)
+	}
+	if err := fake.Tracker().Update(gvrClusterClass, class, "tinkerbell"); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// The last pool's delete leaves the placeholder in its place, in the same
+// apply: the ClusterClass webhook refuses the stack's "*" worker patches on
+// a class with no worker class.
+func TestNodePoolDelete_LastPoolLeavesThePlaceholder(t *testing.T) {
+	client, applies, fake := talosPoolClient(t)
+	removeOnEmptyApply(fake)
+	editClassEntries(t, fake, func(entries []any) []any {
+		return slices.DeleteFunc(entries, func(e any) bool {
+			m, _ := e.(map[string]any)
+			return m["class"] != "amd64"
+		})
+	})
+	// Server-side apply drops the entry the pool's manager, its only owner,
+	// stops applying; the recording reactor then merges what it applied.
+	fake.PrependReactor(
+		"patch",
+		"clusterclasss",
+		func(action k8stesting.Action) (bool, runtime.Object, error) {
+			pa, ok := action.(k8stesting.PatchActionImpl)
+			if !ok || pa.GetPatchType() != k8stypes.ApplyPatchType {
+				return false, nil, nil
+			}
+			editClassEntries(t, fake, func(entries []any) []any {
+				return slices.DeleteFunc(entries, func(e any) bool {
+					m, _ := e.(map[string]any)
+					return m["class"] == "amd64"
+				})
+			})
+			return false, nil, nil
+		},
+	)
+	if err := (&nodePoolResource{}).delete(
+		context.Background(), client, amd64PoolInputs(), "talos-amd64-abcde", &templateRecord{},
+	); err != nil {
+		t.Fatal(err)
+	}
+	class := poolAppliesOf(*applies, "ClusterClass")
+	if len(class) != 1 {
+		t.Fatalf("ClusterClass applies = %d", len(class))
+	}
+	entries := entriesOf(class[0].Object, "spec", "workers", "machineDeployments")
+	if len(entries) != 1 || entryField(entries[0], "class") != capi.PlaceholderWorkerClass {
+		t.Fatalf("the last pool's class apply carries %v, want the placeholder alone", entries)
+	}
+	for _, kind := range []string{"TinkerbellMachineTemplate", "TalosConfigTemplate"} {
+		templates := poolAppliesOf(*applies, kind)
+		if len(templates) != 1 ||
+			!strings.HasPrefix(templates[0].Object.GetName(), "talos-capi-placeholder-") {
+			t.Errorf("%s applies = %d, want the placeholder's", kind, len(templates))
+		}
+	}
+}
+
+// A delete that leaves another worker class adds no placeholder.
+func TestNodePoolDelete_OtherClassesNeedNoPlaceholder(t *testing.T) {
+	client, applies, fake := talosPoolClient(t)
+	removeOnEmptyApply(fake)
+	if err := (&nodePoolResource{}).delete(
+		context.Background(), client, amd64PoolInputs(), "talos-amd64-abcde", &templateRecord{},
+	); err != nil {
+		t.Fatal(err)
+	}
+	for _, a := range poolAppliesOf(*applies, "ClusterClass") {
+		if entries := entriesOf(
+			a.Object,
+			"spec",
+			"workers",
+			"machineDeployments",
+		); len(
+			entries,
+		) != 0 {
+			t.Errorf("class apply carries %v, want no entry", entries)
+		}
+	}
+	for _, kind := range []string{"TinkerbellMachineTemplate", "TalosConfigTemplate"} {
+		if n := len(poolAppliesOf(*applies, kind)); n != 0 {
+			t.Errorf("%s applies = %d, want none", kind, n)
+		}
 	}
 }

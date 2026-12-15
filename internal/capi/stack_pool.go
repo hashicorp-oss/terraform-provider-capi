@@ -165,6 +165,18 @@ func RecordedFromClassEntry(
 	return nil, nil
 }
 
+// RenderPlaceholderClass renders s's placeholder worker class for c the way
+// RenderPoolClass renders a pool's: what the last pool's delete leaves on the
+// class in its place.
+func RenderPlaceholderClass(
+	ctx context.Context,
+	kinds *KindCatalog,
+	s Stack,
+	c StackCluster,
+) (PoolClass, error) {
+	return RenderPoolClass(ctx, kinds, s, c, placeholderPool(), nil, PoolTemplateOverrides{})
+}
+
 // ClassEntryTemplateRefs are the template references of a live worker class
 // entry (infrastructure, then bootstrap); nil when the class has no entry.
 func ClassEntryTemplateRefs(class *unstructured.Unstructured, className string) []map[string]any {

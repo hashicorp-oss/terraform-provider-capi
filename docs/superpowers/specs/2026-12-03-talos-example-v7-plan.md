@@ -180,6 +180,12 @@ renders byte for byte as stored (`internal/capi/testdata/live/talos/install-task
 The example pins `talosmeta` cc07c6e, Tinkerbell v0.29.0 and CAPT v0.12.0.
 §3.1's plan has not been run again since.
 
+A plan saved on 2026-12-14 (4 to import, 4 to change) still listed the
+placeholder worker class, its two templates and the selectors going to `"*"`.
+Branch `feat/placeholder-without-pools` keeps the placeholder off a class that
+has worker classes of its own (design §5.3, amended), so on talos the first
+apply adds no worker class and no template; the selectors still go to `"*"`.
+
 ## 4. What the example passes, against live talos
 
 The same, value for value:

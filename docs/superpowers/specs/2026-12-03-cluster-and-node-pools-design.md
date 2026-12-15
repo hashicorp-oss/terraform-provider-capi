@@ -259,7 +259,8 @@ not Computed, so `machines` is Required or Optional, never Optional+Computed (pr
   and one patch per variable. Worker selectors use `machineDeploymentClass.names = ["*"]`,
   so the class's patches never name a pool (§5.3).
 - One placeholder worker class on the stack's worker templates, which no topology entry
-  uses. It keeps the `"*"` selectors valid with no pool (§5.3, proofs §2).
+  uses. It keeps the `"*"` selectors valid with no pool (§5.3, proofs §2). Amended
+  2026-12-14: the class carries it only while it has no other worker class (§5.3).
 - The `TinkerbellClusterTemplate`, the `TalosControlPlaneTemplate` (the example's
   `control_plane_spec`: rollout, CACPPT remediation defaults) and the control plane's
   `TinkerbellMachineTemplate` (install Task by reference, netboot, hardware affinity on the
@@ -284,7 +285,7 @@ Checked against the live CRDs on talos (Cluster API v1.14.4) and the v1.14.0 sou
 
 | Field | List type | Who owns it |
 | --- | --- | --- |
-| ClusterClass `spec.workers.machineDeployments` | map keyed by `class` | each pool its own entry; `capi_cluster` the placeholder |
+| ClusterClass `spec.workers.machineDeployments` | map keyed by `class` | each pool its own entry; the placeholder `capi_cluster` or the last pool's delete, only while no other entry exists |
 | ClusterClass `spec.variables`, `spec.patches` | atomic | `capi_cluster` only |
 | Cluster `spec.topology.workers.machineDeployments` | map keyed by `name` | each pool its own entry |
 | Cluster `spec.topology.variables` | map keyed by `name` | `capi_cluster` |
@@ -299,7 +300,12 @@ Checked against the live CRDs on talos (Cluster API v1.14.4) and the v1.14.0 sou
   matches no worker class. A class with no worker class therefore cannot carry the worker
   patches, and the last pool could not remove its entry while they remain. `capi_cluster`
   renders one placeholder worker class that no topology entry uses, and `capi_node_pool`
-  refuses its name (proofs §2).
+  refuses its name (proofs §2). Amended 2026-12-14: the placeholder is on the class only
+  while it has no other worker class. `capi_cluster` leaves it out (entry and templates)
+  when the live class holds another worker class, so an imported class with worker classes
+  of its own, as on talos, never gets one; a pool's apply removes it (a JSON patch that
+  tests the entry's index, whichever manager applied it) with the templates nothing else
+  uses; the last pool's delete swaps its own entry for the placeholder in one apply.
 - The ClusterClass webhook (`validateRemovedMachineDeploymentClassesAreNotUsed`) refuses to
   remove a worker class a Cluster still uses. A pool deletes its topology entry, waits for
   the MachineDeployment to go, then removes its class entry and its templates. It creates in
@@ -442,7 +448,8 @@ question 3.)
   a typed stack. The v7 upgrader refuses v6 state and names the path, as v6 does for a v5
   class reference: `terraform state rm`, then the import block. When the typed configuration
   renders the live class (§11 S1), import plans one change: it adds the placeholder worker
-  class and its two templates (§5.2). That rolls no running pool on CAPD (proofs §2, step f2).
+  class and its two templates (§5.2). Amended 2026-12-14: not when the live class has
+  worker classes of its own (§5.3); the import then adds no worker class. That rolls no running pool on CAPD (proofs §2, step f2).
 - **The live talos cluster.**
   - Every write against it is planned and shown first and needs the owner's approval.
   - Switching the worker patch selectors from three names to `"*"` changes the ClusterClass
