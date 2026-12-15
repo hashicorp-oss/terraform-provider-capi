@@ -35,6 +35,10 @@ var TinkerbellMachineResources = []schema.GroupVersionResource{
 // tokenWait bounds ReadToken's wait for the token controller.
 var tokenWait = 2 * time.Minute
 
+// addonsAPIGroup holds CAAPH's HelmChartProxies and HelmReleaseProxies and
+// Cluster API's ClusterResourceSets and their bindings.
+const addonsAPIGroup = "addons.cluster.x-k8s.io"
+
 var (
 	tokenWriteVerbs = []any{"get", "list", "watch", "create", "patch", "update", "delete"}
 	tokenReadVerbs  = []any{"get", "list", "watch"}
@@ -57,7 +61,12 @@ func tokenCRDRead(namespace, cluster string) string {
 // ClusterRoleBinding, then the token Secret. The Role writes
 // stackResources (the templates and machines the cluster's pools apply),
 // Clusters, ClusterClasses and Secrets, and reads what a pool watches and
-// IP addresses.
+// IP addresses. It also writes the addon kinds a configuration builds from
+// the cluster's ref (capi_helm_chart_proxy, capi_cluster_resource_set):
+// HelmChartProxies, ClusterResourceSets and the ConfigMaps that hold a
+// resource set's manifests, and reads what they wait on, HelmReleaseProxies
+// and ClusterResourceSetBindings. Without them every addon of a cluster
+// reached through its ref is refused, the first read included.
 func TokenObjects(
 	namespace, cluster string,
 	stackResources []schema.GroupVersionResource,
@@ -83,8 +92,10 @@ func TokenObjects(
 		rules = append(rules, tokenRule(group, tokenWriteVerbs, resources...))
 	}
 	rules = append(rules,
-		tokenRule("", tokenWriteVerbs, "secrets"),
+		tokenRule("", tokenWriteVerbs, "configmaps", "secrets"),
 		tokenRule("ipam.cluster.x-k8s.io", tokenReadVerbs, "ipaddressclaims", "ipaddresses"),
+		tokenRule(addonsAPIGroup, tokenWriteVerbs, "clusterresourcesets", "helmchartproxies"),
+		tokenRule(addonsAPIGroup, tokenReadVerbs, "clusterresourcesetbindings", "helmreleaseproxies"),
 	)
 	crdRead := tokenCRDRead(namespace, cluster)
 

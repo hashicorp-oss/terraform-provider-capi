@@ -158,12 +158,20 @@ func TestTokenObjects_RoleCoversTheStackKinds(t *testing.T) {
 		{"cluster.x-k8s.io", "machinehealthchecks", []string{"get", "list", "watch"}},
 		{"ipam.cluster.x-k8s.io", "ipaddressclaims", []string{"get", "list", "watch"}},
 		{"ipam.cluster.x-k8s.io", "ipaddresses", []string{"get", "list", "watch"}},
+		{"", "configmaps", write},
+		{"addons.cluster.x-k8s.io", "helmchartproxies", write},
+		{"addons.cluster.x-k8s.io", "clusterresourcesets", write},
+		{"addons.cluster.x-k8s.io", "helmreleaseproxies", []string{"get", "list", "watch"}},
+		{"addons.cluster.x-k8s.io", "clusterresourcesetbindings", []string{"get", "list", "watch"}},
 	} {
 		for _, verb := range want.verbs {
 			if !roleGrants(role, want.group, want.resource, verb) {
 				t.Errorf("the Role does not grant %s on %s/%s", verb, want.group, want.resource)
 			}
 		}
+	}
+	if roleGrants(role, "addons.cluster.x-k8s.io", "helmreleaseproxies", "create") {
+		t.Error("the Role writes HelmReleaseProxies; CAAPH owns them")
 	}
 	if roleGrants(role, "ipam.cluster.x-k8s.io", "ipaddressclaims", "create") {
 		t.Error("the Role writes IP address claims; pools only read them")
