@@ -41,7 +41,7 @@ func TestDynamicApplier_DeleteUsesBackgroundPropagation(t *testing.T) {
 	ctx := context.Background()
 	client, fake := newFakeObjectClient(
 		t,
-		testCRD(coreCRDName, "cluster.x-k8s.io", "cluster-api", "Cluster", "1"),
+		testCRD(coreCRDName, "cluster.x-k8s.io", "cluster-api", "Cluster"),
 	)
 	applier := NewDynamicApplier().WithClients(func(*Cluster, string) (*ObjectClient, error) {
 		return client, nil

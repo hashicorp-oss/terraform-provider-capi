@@ -91,11 +91,17 @@ func TokenObjects(
 		slices.Sort(resources)
 		rules = append(rules, tokenRule(group, tokenWriteVerbs, resources...))
 	}
-	rules = append(rules,
+	rules = append(
+		rules,
 		tokenRule("", tokenWriteVerbs, "configmaps", "secrets"),
 		tokenRule("ipam.cluster.x-k8s.io", tokenReadVerbs, "ipaddressclaims", "ipaddresses"),
 		tokenRule(addonsAPIGroup, tokenWriteVerbs, "clusterresourcesets", "helmchartproxies"),
-		tokenRule(addonsAPIGroup, tokenReadVerbs, "clusterresourcesetbindings", "helmreleaseproxies"),
+		tokenRule(
+			addonsAPIGroup,
+			tokenReadVerbs,
+			"clusterresourcesetbindings",
+			"helmreleaseproxies",
+		),
 	)
 	crdRead := tokenCRDRead(namespace, cluster)
 

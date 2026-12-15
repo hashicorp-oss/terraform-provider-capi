@@ -87,13 +87,13 @@ func TestClientCache_SharesConnections(t *testing.T) {
 }
 
 // testCRD is a provider CRD as the dynamic fake serves it.
-func testCRD(name, group, label, kind, rv string) *unstructured.Unstructured {
+func testCRD(name, group, label, kind string) *unstructured.Unstructured {
 	obj := &unstructured.Unstructured{Object: map[string]any{
 		"apiVersion": "apiextensions.k8s.io/v1",
 		"kind":       "CustomResourceDefinition",
 		"metadata": map[string]any{
 			"name":            name,
-			"resourceVersion": rv,
+			"resourceVersion": "1",
 			"labels":          map[string]any{providerLabel: label},
 		},
 		"spec": map[string]any{
@@ -133,13 +133,12 @@ func TestClientCache_CatalogRevalidatesByMetadata(t *testing.T) {
 	ctx := context.Background()
 	client, dyn := newFakeObjectClient(
 		t,
-		testCRD(coreCRDName, "cluster.x-k8s.io", "cluster-api", "Cluster", "1"),
+		testCRD(coreCRDName, "cluster.x-k8s.io", "cluster-api", "Cluster"),
 		testCRD(
 			dockerCRDName,
 			"infrastructure.cluster.x-k8s.io",
 			"infrastructure-docker",
 			"DockerCluster",
-			"1",
 		),
 	)
 	scheme := metadatafake.NewTestScheme()
